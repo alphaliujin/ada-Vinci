@@ -247,24 +247,26 @@ AdaLocal.app（SwiftUI 菜单栏应用）
 
 ## 8. 仓库结构
 
-仓库根目录为 `ada-vinci`（无空格，规避 Xcode/SwiftPM/脚本路径坑；产品名仍是 ada Vinci）：
+仓库根目录为 `ada-vinci`（无空格，规避 Xcode/SwiftPM/脚本路径坑；产品名仍是 ada Vinci）。
+五个软件工程分列，远端按操作系统分三个子目录：
 
 ```
 ada-vinci/
-  go.mod                      # 中继 + Win/Linux agent
-  cmd/ada-relay/  cmd/ada-agent/
-  internal/
-    proto/                    # 帧编解码 + 通道多路复用（Go 实现）
+  go.mod                      # Go 单模块：relay + agent/windows + agent/linux
+  internal/                   # Go 共享库（三个 Go 组件共用）
+    proto/                    # 帧编解码 + 通道多路复用（P0）
     transport/                # wss 连接、心跳、重连退避
-    execengine/               # 命令执行 + 文件操作
-    relay/                    # 注册表 + 桥接 + admin API + SSE
-  mac/                        # Xcode workspace
-    AdaCore/                  # Swift 包：双角色共享核心
-    AdaAgent/                 # 远端 agent 应用工程
-    AdaLocal/                 # 本地客户端应用工程
-  web/                        # 中继仪表盘静态页（go:embed）
+    execengine/               # 命令执行 + 文件操作（agent 共享）
+  relay/                      # ① 中转平台（Go 单二进制；web/ 仪表盘 go:embed）
+  agent/                      # 远端（三 OS 子目录）
+    windows/                  # ② Go + Win32 原生窗口（单 exe）
+    macos/                    # ③ Xcode 工程：AdaAgent.app（Swift+SwiftUI）
+    linux/                    # ④ Go + Bubble Tea TUI
+  local/                      # ⑤ 本地客户端：AdaLocal.app（Xcode，Swift+SwiftUI）
+  AdaCore/                    # Swift 共享包（agent/macos 与 local 以相对路径引用）
+  ada-vinci.xcworkspace       # 聚合 agent/macos 与 local 两个工程 + AdaCore
   protocol.md                 # 协议规范 —— Go ↔ Swift 双实现契约
-  docs/superpowers/specs/     # 设计文档
+  docs/superpowers/           # spec 与实现计划
 ```
 
 ## 9. 实现阶段建议
