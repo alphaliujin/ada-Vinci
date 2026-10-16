@@ -1,0 +1,346 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/alpha/ada-vinci/internal/proto"
+	"github.com/alpha/ada-vinci/internal/transport"
+)
+
+// 连接角色（与注册事件的 role 字段同值）。
+const (
+	roleAgent  = "agent"
+	roleClient = "client"
+)
+
+var (
+	errNotRegistered  = errors.New("relay: 注册前收到 OPEN")
+	errUnknownMachine = errors.New("relay: 目标机器未注册或离线")
+	errChannelLimit   = errors.New("relay: 连接通道数超限")
+)
+
+// connState 一条 client 连接的会话级状态（注册后填充 entry）。
+type connState struct {
+	sess       *proto.Session
+	registered atomic.Bool
+	entry      *clientEntry
+
+	// sessMu 串行化 sess 的写入（连接建立，handleWS）与读取（入站 OPEN 处理器
+	// goroutine）。proto.NewSession 返回前即启动读循环，读循环可能在 cs.sess
+	// 赋值之前就派生 OPEN 处理器——不加锁时这对读写构成数据竞争（-race 可检出）。
+	// 后续任务访问 cs.sess 必须持有本锁（或经 closeSess）。
+	sessMu sync.Mutex
+}
+
+// closeSess 关闭整条会话（注册门禁违规路径；加锁读取 sess）。
+func (cs *connState) closeSess() {
+	cs.sessMu.Lock()
+	sess := cs.sess
+	cs.sessMu.Unlock()
+	sess.Close()
+}
+
+// Server 中继服务。测试可直接以 127.0.0.1:0 明文驱动（TLS 由 main.go 套 tls.NewListener）。
+type Server struct {
+	cfg *Config
+	log *slog.Logger
+	reg *Registry
+
+	conns atomic.Int64 // 当前连接数（全局上限）
+
+	mu       sync.Mutex
+	sessions map[*proto.Session]struct{}
+	srvWS    *http.Server
+	srvAdmin *http.Server // Task 8 起赋值
+}
+
+func NewServer(cfg *Config, logger *slog.Logger) *Server {
+	return &Server{
+		cfg:      cfg,
+		log:      logger,
+		reg:      NewRegistry(),
+		sessions: map[*proto.Session]struct{}{},
+	}
+}
+
+func (s *Server) trackSession(sess *proto.Session) {
+	s.mu.Lock()
+	s.sessions[sess] = struct{}{}
+	s.mu.Unlock()
+}
+
+func (s *Server) untrackSession(sess *proto.Session) {
+	s.mu.Lock()
+	delete(s.sessions, sess)
+	s.mu.Unlock()
+}
+
+// Close 优雅关停：停收新连接、关闭全部会话、等待 HTTP 服务退出。
+func (s *Server) Close() {
+	s.mu.Lock()
+	srvs := make([]*http.Server, 0, 2)
+	if s.srvWS != nil {
+		srvs = append(srvs, s.srvWS)
+	}
+	if s.srvAdmin != nil {
+		srvs = append(srvs, s.srvAdmin)
+	}
+	sessions := make([]*proto.Session, 0, len(s.sessions))
+	for sess := range s.sessions {
+		sessions = append(sessions, sess)
+	}
+	s.mu.Unlock()
+
+	for _, srv := range srvs {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = srv.Shutdown(ctx)
+		cancel()
+	}
+	for _, sess := range sessions {
+		sess.Close()
+	}
+}
+
+// ServeWS 在 ln 上服务 /agent 与 /client。阻塞直到监听器关闭。
+func (s *Server) ServeWS(ln net.Listener) error {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /agent", s.handleWS(roleAgent))
+	mux.HandleFunc("GET /client", s.handleWS(roleClient))
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	s.mu.Lock()
+	s.srvWS = srv
+	s.mu.Unlock()
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+// bearerToken 从 Authorization 头提取 Bearer token；缺失或格式不符返回 ""。
+func bearerToken(r *http.Request) string {
+	const prefix = "Bearer "
+	h := r.Header.Get("Authorization")
+	if !strings.HasPrefix(h, prefix) {
+		return ""
+	}
+	return strings.TrimSpace(h[len(prefix):])
+}
+
+// classify 按 token 判定角色与归属机器（常量时间比较，§2）。
+func (s *Server) classify(token string) (role, machineName string, ok bool) {
+	if token == "" {
+		return "", "", false
+	}
+	if constantTimeEqual(token, s.cfg.Auth.ClientToken) {
+		return roleClient, "", true
+	}
+	for name, tok := range s.cfg.Auth.Machines {
+		if constantTimeEqual(token, tok) {
+			return roleAgent, name, true
+		}
+	}
+	return "", "", false
+}
+
+func constantTimeEqual(a, b string) bool {
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+// handleWS 端点处理器：认证在升级前完成（§2），注册在会话建立后（§5）。
+func (s *Server) handleWS(endpointRole string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		token := bearerToken(r)
+		role, machineName, ok := s.classify(token)
+		if !ok {
+			http.Error(w, "invalid token", http.StatusUnauthorized)
+			return
+		}
+		if role != endpointRole {
+			http.Error(w, "role mismatch", http.StatusForbidden)
+			return
+		}
+		if n := s.conns.Add(1); n > int64(s.cfg.Limits.MaxConnections) {
+			s.conns.Add(-1)
+			http.Error(w, "relay overloaded", http.StatusServiceUnavailable)
+			return
+		}
+		defer s.conns.Add(-1)
+
+		tr, err := transport.Upgrade(w, r)
+		if err != nil {
+			s.log.Warn("WebSocket 升级失败", "remote", r.RemoteAddr, "err", err)
+			return
+		}
+		remoteAddr := r.RemoteAddr
+
+		// 会话角色（§6.1）：agent 连接上只有 relay 发起 OPEN；client 连接上只有 client 发起 OPEN。
+		sessRole := proto.RoleInitiator
+		var cs *connState
+		if endpointRole == roleClient {
+			sessRole = proto.RoleAcceptor
+			cs = &connState{}
+		}
+		// client 连接挂桥接处理器（nil handler：底库对入站 OPEN 自动回 CLOSE(0x0003)）。
+		var handler proto.Handler
+		if cs != nil {
+			handler = s.clientConnHandler(cs)
+		}
+		sess := proto.NewSession(tr, sessRole, handler)
+		if cs != nil {
+			cs.sessMu.Lock()
+			cs.sess = sess
+			cs.sessMu.Unlock()
+		}
+		s.trackSession(sess)
+		defer s.untrackSession(sess)
+
+		connID := randomID()
+		s.log.Info("连接建立", "role", endpointRole, "remote", remoteAddr, "conn", connID)
+
+		if err := s.awaitRegister(sess, endpointRole, machineName, connID, remoteAddr, cs); err != nil {
+			s.log.Info("注册失败", "role", endpointRole, "remote", remoteAddr, "err", err)
+			return
+		}
+
+		<-sess.Done()
+		// 清理：归属校验保证旧连接的迟到清理不误删顶替条目。
+		if endpointRole == roleAgent {
+			s.reg.RemoveMachine(machineName, connID)
+		} else {
+			s.reg.RemoveClient(cs.entry.id)
+		}
+		s.log.Info("连接断开", "role", endpointRole, "remote", remoteAddr, "conn", connID)
+	}
+}
+
+// awaitRegister 等待并校验首条 register 事件（§5）。失败路径统一：发 error 事件（尽力）后关闭会话。
+func (s *Server) awaitRegister(sess *proto.Session, role, tokenMachine, connID, remoteAddr string, cs *connState) error {
+	timer := time.NewTimer(s.cfg.Keepalive.RegisterTimeout.Std())
+	defer timer.Stop()
+
+	var payload []byte
+	select {
+	case payload = <-sess.Events():
+	case <-timer.C:
+		s.sendEvent(sess, proto.ErrorEvent{Type: "error", Code: "REGISTER_TIMEOUT"})
+		sess.Close()
+		return errors.New("注册超时")
+	case <-sess.Done():
+		return fmt.Errorf("注册前断开: %w", sess.Err())
+	}
+
+	var ev proto.RegisterEvent
+	if err := json.Unmarshal(payload, &ev); err != nil || ev.Type != "register" {
+		// §5：注册前收到其他帧 → 协议错误断开（不礼貌地对端，无需 error 事件）
+		sess.Close()
+		return fmt.Errorf("首条事件非法: %v", err)
+	}
+	if ev.ProtoVersion != proto.ProtoVersion {
+		s.sendEvent(sess, proto.ErrorEvent{Type: "error", Code: "VERSION_MISMATCH", Supported: []int{proto.ProtoVersion}})
+		sess.Close()
+		return fmt.Errorf("版本不兼容: %d", ev.ProtoVersion)
+	}
+	if ev.Role != role {
+		s.sendEvent(sess, proto.ErrorEvent{Type: "error", Code: "ROLE_MISMATCH"})
+		sess.Close()
+		return fmt.Errorf("角色不符: %q", ev.Role)
+	}
+	if role == roleAgent && ev.MachineName != tokenMachine {
+		s.sendEvent(sess, proto.ErrorEvent{Type: "error", Code: "MACHINE_MISMATCH"})
+		sess.Close()
+		return fmt.Errorf("机器名不符: %q ≠ token 归属 %q", ev.MachineName, tokenMachine)
+	}
+
+	if role == roleAgent {
+		entry := newMachineEntry(tokenMachine, sess, connID, remoteAddr, ev)
+		if old := s.reg.AddMachine(entry); old != nil {
+			// 重连顶替：新连接获胜，旧连接踢下线（旧通道全部作废 → client 侧收 0x0001）
+			s.log.Info("机器重连顶替", "machine", tokenMachine, "oldConn", old.connID)
+			old.sess.Close()
+		}
+		s.sendEvent(sess, proto.RegisteredEvent{
+			Type: "registered", ProtoVersion: proto.ProtoVersion,
+			MachineName: tokenMachine, Attached: entry.hasChannels(),
+		})
+		go func() {
+			err := transport.Keepalive(sess, s.cfg.Keepalive.Interval.Std(), s.cfg.Keepalive.Timeout.Std(), entry.markPong)
+			if err != nil {
+				s.log.Info("心跳失败，断开机器", "machine", tokenMachine, "err", err)
+				sess.Close()
+			}
+		}()
+	} else {
+		entry := newClientEntry("client-"+randomID4(), sess, remoteAddr)
+		s.reg.AddClient(entry)
+		cs.entry = entry
+		s.sendEvent(sess, proto.RegisteredEvent{Type: "registered", ProtoVersion: proto.ProtoVersion})
+		go func() {
+			if err := transport.Keepalive(sess, s.cfg.Keepalive.Interval.Std(), s.cfg.Keepalive.Timeout.Std(), nil); err != nil {
+				s.log.Info("心跳失败，断开客户端", "client", entry.id, "err", err)
+				sess.Close()
+			}
+		}()
+	}
+	if cs != nil {
+		cs.registered.Store(true)
+	}
+	return nil
+}
+
+// sendEvent 在 channel 0 发送 JSON 控制事件；失败仅记日志（会话可能正在消亡）。
+func (s *Server) sendEvent(sess *proto.Session, v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		s.log.Error("事件序列化失败", "err", err)
+		return
+	}
+	if err := sess.SendEvent(b); err != nil {
+		s.log.Debug("事件发送失败", "err", err)
+	}
+}
+
+// clientConnHandler client 连接入站 OPEN 的处理器。
+// 注册门禁在本任务落地；完整桥接（拒绝矩阵 + 双向泵）自 Task 6 起替换本例的拒绝分支。
+func (s *Server) clientConnHandler(cs *connState) proto.HandlerFunc {
+	return func(ch *proto.Channel, open []byte) error {
+		if !cs.registered.Load() {
+			// §5 严格门禁：注册前的 OPEN 视为协议错误，整条会话关闭
+			cs.closeSess()
+			return errNotRegistered
+		}
+		// Task 6 替换为完整桥接；当前一律拒绝
+		ch.CloseReason(proto.CloseRejected)
+		return errUnknownMachine
+	}
+}
+
+// randomID 8 字节随机 hex：连接实例标识（清理归属校验用）。
+func randomID() string {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		panic(err) // crypto/rand 故障属系统级，panic 即让进程退出
+	}
+	return hex.EncodeToString(b)
+}
+
+// randomID4 2 字节随机 hex：client 展示 ID 后缀（如 client-7f3a）。
+func randomID4() string {
+	b := make([]byte, 2)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b)
+}
