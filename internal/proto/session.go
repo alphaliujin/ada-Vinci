@@ -221,7 +221,7 @@ func (s *Session) route(f Frame) error {
 
 	case KindPing:
 		if f.Channel != 0 {
-			return nil
+			return ErrProtocol // §6.3：非 0 通道上的 PING → 协议错误断开
 		}
 		return s.sendFrame(Frame{Kind: KindPong, Payload: f.Payload})
 

@@ -1,6 +1,7 @@
 package proto
 
 import (
+	"errors"
 	"io"
 	"testing"
 	"time"
@@ -53,6 +54,62 @@ func TestOpenOnInitiatorKilled(t *testing.T) {
 		// 预期：ErrProtocol
 	case <-time.After(testTimeout):
 		t.Fatal("非法 OPEN 未终止会话")
+	}
+}
+
+// TestProtocolViolationsKillSession §6.3 违规帧——channel 0 上的 DATA、非 0 通道上的
+// PING/EVENT、重复 ID OPEN——一律协议错误断开。断言 Err() 为 ErrProtocol 而非仅 Done。
+func TestProtocolViolationsKillSession(t *testing.T) {
+	cases := []struct {
+		name  string  // 子测试名
+		setup []Frame // 违规帧前的先行注入（如重复 ID 需先注册通道）
+		bad   Frame   // 违规帧
+	}{
+		{
+			name: "PING 在非 0 通道",
+			bad:  Frame{Kind: KindPing, Channel: 1, Payload: []byte{1, 2, 3, 4, 5, 6, 7, 8}},
+		},
+		{
+			name: "DATA 在 channel 0",
+			bad:  Frame{Kind: KindData, Channel: 0, Payload: []byte("x")},
+		},
+		{
+			name: "EVENT 在非 0 通道",
+			bad:  Frame{Kind: KindEvent, Channel: 1, Payload: []byte(`{"type":"attach","client":"c1","channels":1}`)},
+		},
+		{
+			name: "重复 ID OPEN",
+			setup: []Frame{
+				{Kind: KindOpen, Channel: 1, Payload: []byte(`{"type":"exec"}`)},
+			},
+			bad: Frame{Kind: KindOpen, Channel: 1, Payload: []byte(`{"type":"exec"}`)},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ti, ta := PipePair()
+			acc := NewSession(ta, RoleAcceptor, nil)
+			init := NewSession(ti, RoleInitiator, nil)
+			t.Cleanup(func() { init.Close(); acc.Close() })
+
+			// 管道 FIFO + 读循环顺序路由：setup 帧的注册先于违规帧的检查，无需 sleep
+			for _, f := range tc.setup {
+				if err := rawSend(ti, f); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := rawSend(ti, tc.bad); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-acc.Done():
+				if !errors.Is(acc.Err(), ErrProtocol) {
+					t.Fatalf("Err()=%v, want ErrProtocol", acc.Err())
+				}
+			case <-time.After(testTimeout):
+				t.Fatal("违规帧未终止会话")
+			}
+		})
 	}
 }
 
