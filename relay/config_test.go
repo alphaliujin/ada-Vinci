@@ -1,0 +1,122 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func writeCfg(t *testing.T, yaml string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "relay.yaml")
+	if err := os.WriteFile(p, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+const validAutocertYAML = `
+listen: ":443"
+tls:
+  mode: autocert
+  hosts: ["relay.example.com"]
+  cache_dir: "./acme"
+auth:
+  client_token: "client-token-0123456789abcdef"
+  admin_token: "admin-token-0123456789abcdef"
+  machines:
+    web-server: "machine-token-0123456789abcdef"
+`
+
+func TestLoadConfigDefaults(t *testing.T) {
+	cfg, err := LoadConfig(writeCfg(t, validAutocertYAML))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	checks := []struct {
+		name string
+		got  any
+		want any
+	}{
+		{"admin_listen", cfg.AdminListen, "127.0.0.1:8080"},
+		{"max_connections", cfg.Limits.MaxConnections, 64},
+		{"max_channels_per_conn", cfg.Limits.MaxChannelsPerConn, 256},
+		{"keepalive.interval", cfg.Keepalive.Interval.Std(), 30 * time.Second},
+		{"keepalive.timeout", cfg.Keepalive.Timeout.Std(), 60 * time.Second},
+		{"keepalive.register_timeout", cfg.Keepalive.RegisterTimeout.Std(), 10 * time.Second},
+		{"log.level", cfg.Log.Level, "info"},
+	}
+	for _, c := range checks {
+		if c.got != c.want {
+			t.Errorf("%s = %v, want %v", c.name, c.got, c.want)
+		}
+	}
+	if cfg.TLS.Mode != TLSModeAutocert || len(cfg.TLS.Hosts) != 1 {
+		t.Errorf("tls 解析异常: %+v", cfg.TLS)
+	}
+}
+
+func TestLoadConfigExplicitDurations(t *testing.T) {
+	y := validAutocertYAML + `
+keepalive:
+  interval: 5s
+  timeout: 12s
+  register_timeout: 3s
+`
+	cfg, err := LoadConfig(writeCfg(t, y))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.Keepalive.Interval.Std() != 5*time.Second ||
+		cfg.Keepalive.Timeout.Std() != 12*time.Second ||
+		cfg.Keepalive.RegisterTimeout.Std() != 3*time.Second {
+		t.Errorf("显式时长解析异常: %+v", cfg.Keepalive)
+	}
+}
+
+func TestLoadConfigInvalid(t *testing.T) {
+	tests := []struct {
+		name string
+		yaml string
+		want string // 错误信息须包含的子串
+	}{
+		{"未知字段", validAutocertYAML + "\nbogus: 1\n", "bogus"},
+		{"非法时长", validAutocertYAML + "\nkeepalive:\n  interval: \"30xx\"\n", "非法时长"},
+		{"未知 tls.mode", strings.Replace(validAutocertYAML, "autocert", "weird", 1), "tls.mode 必须"},
+		{"files 缺 cert", `
+listen: ":443"
+tls: {mode: files}
+auth:
+  client_token: "client-token-0123456789abcdef"
+  admin_token: "admin-token-0123456789abcdef"
+  machines: {web-server: "machine-token-0123456789abcdef"}
+`, "tls.cert_file"},
+		{"client token 过短", strings.Replace(validAutocertYAML,
+			"client-token-0123456789abcdef", "short", 1), "auth.client_token"},
+		{"machine token 过短", strings.Replace(validAutocertYAML,
+			"machine-token-0123456789abcdef", "short", 1), "auth.machines"},
+		{"machines 为空", `
+listen: ":443"
+tls: {mode: off}
+auth:
+  client_token: "client-token-0123456789abcdef"
+  admin_token: "admin-token-0123456789abcdef"
+  machines: {}
+`, "auth.machines 不能为空"},
+		{"负数限制", validAutocertYAML + "\nlimits:\n  max_connections: -1\n", "limits.max_connections"},
+		{"非法日志级别", validAutocertYAML + "\nlog:\n  level: verbose\n", "log.level"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := LoadConfig(writeCfg(t, tt.yaml))
+			if err == nil {
+				t.Fatal("期望报错，实际通过")
+			}
+			if !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("错误信息 %q 不含 %q", err.Error(), tt.want)
+			}
+		})
+	}
+}

@@ -1,0 +1,194 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Duration 支持 "30s" 形式的时长（yaml.v3 原生不解析 time.Duration）。
+type Duration time.Duration
+
+func (d *Duration) UnmarshalYAML(value *yaml.Node) error {
+	var s string
+	if err := value.Decode(&s); err != nil {
+		return err
+	}
+	dd, err := time.ParseDuration(s)
+	if err != nil {
+		return fmt.Errorf("非法时长 %q（示例 \"30s\"）: %w", s, err)
+	}
+	*d = Duration(dd)
+	return nil
+}
+
+// Std 转回标准库 time.Duration。
+func (d Duration) Std() time.Duration { return time.Duration(d) }
+
+// TLS 模式。
+const (
+	TLSModeAutocert = "autocert" // Let's Encrypt 自动签发/续期
+	TLSModeFiles    = "files"    // 证书文件
+	TLSModeOff      = "off"      // 明文，仅限本地开发
+)
+
+// minTokenLen 高熵 token 的最小长度（gen 建议：openssl rand -hex 32）。
+const minTokenLen = 16
+
+type Config struct {
+	Listen      string          `yaml:"listen"`
+	AdminListen string          `yaml:"admin_listen"`
+	TLS         TLSConfig       `yaml:"tls"`
+	Auth        AuthConfig      `yaml:"auth"`
+	Limits      LimitsConfig    `yaml:"limits"`
+	Keepalive   KeepaliveConfig `yaml:"keepalive"`
+	Log         LogConfig       `yaml:"log"`
+}
+
+type TLSConfig struct {
+	Mode     string   `yaml:"mode"` // autocert | files | off
+	Hosts    []string `yaml:"hosts"`
+	CertFile string   `yaml:"cert_file"`
+	KeyFile  string   `yaml:"key_file"`
+	CacheDir string   `yaml:"cache_dir"`
+}
+
+type AuthConfig struct {
+	ClientToken string            `yaml:"client_token"`
+	AdminToken  string            `yaml:"admin_token"`
+	Machines    map[string]string `yaml:"machines"` // 机器名 → 设备 token
+}
+
+type LimitsConfig struct {
+	MaxConnections     int `yaml:"max_connections"`
+	MaxChannelsPerConn int `yaml:"max_channels_per_conn"`
+}
+
+type KeepaliveConfig struct {
+	Interval        Duration `yaml:"interval"`
+	Timeout         Duration `yaml:"timeout"`
+	RegisterTimeout Duration `yaml:"register_timeout"`
+}
+
+type LogConfig struct {
+	Level string `yaml:"level"` // debug | info | warn | error
+}
+
+// LoadConfig 读取、补默认值并校验；未知字段直接报错（防拼写错误静默生效）。
+func LoadConfig(path string) (*Config, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	dec := yaml.NewDecoder(f)
+	dec.KnownFields(true)
+	var cfg Config
+	if err := dec.Decode(&cfg); err != nil {
+		return nil, fmt.Errorf("解析配置 %s: %w", path, err)
+	}
+	cfg.applyDefaults()
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
+// applyDefaults 仅对零值字段填默认。
+func (c *Config) applyDefaults() {
+	if c.AdminListen == "" {
+		c.AdminListen = "127.0.0.1:8080"
+	}
+	if c.TLS.CacheDir == "" {
+		c.TLS.CacheDir = "./autocert-cache"
+	}
+	if c.Limits.MaxConnections == 0 {
+		c.Limits.MaxConnections = 64
+	}
+	if c.Limits.MaxChannelsPerConn == 0 {
+		c.Limits.MaxChannelsPerConn = 256
+	}
+	if c.Keepalive.Interval == 0 {
+		c.Keepalive.Interval = Duration(30 * time.Second)
+	}
+	if c.Keepalive.Timeout == 0 {
+		c.Keepalive.Timeout = Duration(60 * time.Second)
+	}
+	if c.Keepalive.RegisterTimeout == 0 {
+		c.Keepalive.RegisterTimeout = Duration(10 * time.Second)
+	}
+	if c.Log.Level == "" {
+		c.Log.Level = "info"
+	}
+}
+
+// Validate 收集全部问题一次性报告（配置错误一次看完，不用反复试错）。
+func (c *Config) Validate() error {
+	var issues []string
+	add := func(format string, args ...any) { issues = append(issues, fmt.Sprintf(format, args...)) }
+
+	if c.Listen == "" {
+		add("listen 不能为空")
+	}
+	switch c.TLS.Mode {
+	case TLSModeAutocert:
+		if len(c.TLS.Hosts) == 0 {
+			add("tls.hosts 不能为空（autocert 模式）")
+		}
+	case TLSModeFiles:
+		if c.TLS.CertFile == "" {
+			add("tls.cert_file 不能为空（files 模式）")
+		}
+		if c.TLS.KeyFile == "" {
+			add("tls.key_file 不能为空（files 模式）")
+		}
+	case TLSModeOff:
+		// 显式允许：本地开发；启动时打警告。
+	default:
+		add("tls.mode 必须是 autocert | files | off，得到 %q", c.TLS.Mode)
+	}
+	if len(c.Auth.ClientToken) < minTokenLen {
+		add("auth.client_token 长度须 ≥ %d（openssl rand -hex 32）", minTokenLen)
+	}
+	if len(c.Auth.AdminToken) < minTokenLen {
+		add("auth.admin_token 长度须 ≥ %d（openssl rand -hex 32）", minTokenLen)
+	}
+	if len(c.Auth.Machines) == 0 {
+		add("auth.machines 不能为空（至少一台设备）")
+	}
+	for name, tok := range c.Auth.Machines {
+		if name == "" {
+			add("auth.machines 含空机器名")
+		}
+		if len(tok) < minTokenLen {
+			add("auth.machines[%s] token 长度须 ≥ %d", name, minTokenLen)
+		}
+	}
+	if c.Limits.MaxConnections < 1 {
+		add("limits.max_connections 须 ≥ 1")
+	}
+	if c.Limits.MaxChannelsPerConn < 1 {
+		add("limits.max_channels_per_conn 须 ≥ 1")
+	}
+	if c.Keepalive.Interval.Std() <= 0 {
+		add("keepalive.interval 须 > 0")
+	}
+	if c.Keepalive.Timeout.Std() <= 0 {
+		add("keepalive.timeout 须 > 0")
+	}
+	if c.Keepalive.RegisterTimeout.Std() <= 0 {
+		add("keepalive.register_timeout 须 > 0")
+	}
+	switch c.Log.Level {
+	case "debug", "info", "warn", "error":
+	default:
+		add("log.level 必须是 debug|info|warn|error，得到 %q", c.Log.Level)
+	}
+	if len(issues) > 0 {
+		return fmt.Errorf("配置校验失败:\n  - %s", strings.Join(issues, "\n  - "))
+	}
+	return nil
+}
