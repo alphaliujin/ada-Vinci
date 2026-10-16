@@ -123,6 +123,9 @@ func (c *Channel) closeWith(reason uint16, markSent bool) error {
 	}
 	if markSent {
 		c.sentCls = true
+		// 必须广播：waitCredit 的等待条件含 !sentCls，缺此广播则
+		// 信用耗尽的写者永不被唤醒（对端停止读取时永久挂起）。
+		c.cond.Broadcast()
 	}
 	c.mu.Unlock()
 	var b [2]byte

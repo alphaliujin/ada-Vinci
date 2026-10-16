@@ -110,3 +110,39 @@ func TestChannelCloseEOF(t *testing.T) {
 		t.Fatalf("got=%q err=%v", got, err)
 	}
 }
+
+func TestCloseUnblocksBlockedWriter(t *testing.T) {
+	// 回归：closeWith 若缺 Broadcast，信用耗尽的写者会永久挂起。
+	init, _, _ := newPair(t)
+	c, err := init.OpenChannel([]byte(`{"type":"exec"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Write(make([]byte, InitialWindow+1))
+		done <- err
+	}()
+	// 等待写者耗尽信用进入阻塞（轮询确定性同步，避免任意 sleep）
+	deadline := time.Now().Add(testTimeout)
+	for {
+		c.mu.Lock()
+		blocked := c.sendCred <= 0
+		c.mu.Unlock()
+		if blocked || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != io.ErrClosedPipe {
+			t.Fatalf("want io.ErrClosedPipe, got %v", err)
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("写者未被 Close 唤醒（closeWith 缺 Broadcast）")
+	}
+}
