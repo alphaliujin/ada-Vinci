@@ -1,0 +1,173 @@
+# ada Vinci 线上协议规范 v1
+
+状态：冻结（frozen）。Go 与 Swift 双实现的唯一契约；任何分歧以本文为准。
+不兼容变更必须递增 `protoVersion` 并修订本文。
+
+## 1. 概述
+
+三个角色：
+
+- **agent**：远端机器上的 agent（Win/macOS/Linux），出站连接中继
+- **relay**：公网中转平台
+- **client**：本地客户端（macOS），出站连接中继
+
+一条 WebSocket 连接 = 一个 `Session`；一个 Session 上多路复用多条 `Channel`。
+relay 对通道做桥接（盲转发字节），仅解析 OPEN 的路由字段与控制事件。
+
+## 2. 传输与连接
+
+- 传输：WebSocket（RFC 6455）over TLS。**一条 WebSocket 消息 = 一帧**（二进制消息）
+- 端点：agent 连 `wss://<relay>/agent`；client 连 `wss://<relay>/client`
+- 认证：HTTP 头 `Authorization: Bearer <token>`（设备 token / 客户端 token）。token 不得出现在 URL 查询串
+- 升级失败：401（token 无效）；403（token 正确但角色不符）
+
+## 3. 帧格式
+
+```
+┌────────┬────────┬────────────┬─────────┐
+│ kind   │ flags  │ channel ID │ payload │
+│ 1 byte │ 1 byte │ 4 bytes    │ …       │
+└────────┴────────┴────────────┴─────────┘
+```
+
+- 多字节整数一律大端（big-endian）
+- `flags`：保留。发送方必须置 0x00；接收方必须忽略其值
+- `channel ID`：0 = 控制通道；其余见 §6
+- payload 上限 **32768 字节**（32 KiB）；更大的流由发送方分帧、接收方按通道重组，对上层透明
+- 帧总长 < 6 字节、payload 超限、kind 未知 → 协议错误，立即断开连接
+
+### 3.1 帧类型
+
+| kind | 名 | payload | 语义 |
+|---|---|---|---|
+| 0x01 | OPEN | JSON 对象（见 §6.2） | 发起方建立通道 |
+| 0x02 | DATA | ≤ 32 KiB 任意字节 | 通道数据 |
+| 0x03 | CLOSE | 2 字节原因码（§9） | 半关闭：本端不再发送；对端读尽缓冲后结束 |
+| 0x04 | PING | 任意（建议 8 字节随机数） | 心跳请求；仅允许在 channel 0 |
+| 0x05 | PONG | 回显 PING 的 payload | 心跳应答；接收方必须把任意 PONG 视为存活信号 |
+| 0x06 | WINDOW | 4 字节字节数 | 归还流控信用（§7） |
+| 0x07 | EVENT | UTF-8 JSON 对象 | 控制事件；仅允许在 channel 0 |
+
+## 4. 心跳
+
+- 应用层：任一端每 30 s 发 PING（channel 0），对端必须立即回 PONG
+- 90 s 内未收到对方任何 PONG/PING → 判定断线，关闭连接
+- WS 协议层 ping/pong 可以并行使用，但不作为判定依据（部分库自动应答）
+
+## 5. 注册握手（channel 0 上的 EVENT）
+
+连接建立后，发起方（agent/client）**必须首先**发送 `register` 事件：
+
+```json
+{"type":"register","protoVersion":1,"role":"agent",
+ "machineName":"web-server","hostname":"web-01","os":"linux","arch":"amd64",
+ "agentVersion":"0.1.0"}
+```
+
+- `role`：`"agent"` 或 `"client"`（client 的其余字段可省略）
+- `machineName`：机器唯一名（默认主机名；`-name` 覆盖；relay 按 token 表校验归属）
+- relay 成功 → 回 `{"type":"registered","protoVersion":1,"machineName":"web-server","attached":false}`
+  （agent 重连后由 `attached` 恢复在场状态，§8）
+- 版本不兼容 → 回 `{"type":"error","code":"VERSION_MISMATCH","supported":[1]}` 并断开
+- 注册前收到其他帧 → 协议错误断开
+
+## 6. 通道生命周期
+
+### 6.1 ID 分配
+
+- `channel ID` 由**发起 OPEN 的一端**在其所在连接上分配：uint32，从 1 单调递增至 2^31-1，不复用、不回绕
+- 连接角色：client 连接上只有 client 发起 OPEN；agent 连接上只有 relay 发起 OPEN（桥接转发）
+- relay 桥接时在目标 agent 连接上重新分配 ID，双向维护映射表
+- 重复 ID 的 OPEN → 协议错误断开
+
+### 6.2 OPEN payload（JSON）
+
+client → relay 方向（relay 消费 `target` 后转发其余字段给 agent）：
+
+```json
+{"type":"exec","target":"web-server"}
+{"type":"tcp-forward","target":"web-server","dialAddr":"127.0.0.1:3000"}
+```
+
+- `type`：`"exec"` | `"tcp-forward"`
+- `target`：目标机器名（仅 client→relay 方向存在；relay 必须剥离后转发）
+- `dialAddr`：tcp-forward 类型时 agent 要拨号的 `host:port`（默认 `127.0.0.1:<同侧端口>`）
+
+### 6.3 通道上的帧规则
+
+- DATA/WINDOW/CLOSE 携带该连接上分配的 channel ID
+- 引用不存在通道的 DATA/WINDOW/CLOSE：**静默忽略**（容忍 CLOSE 与迟到数据的竞态）
+- channel 0 上的 DATA、非 0 通道上的 EVENT/PING → 协议错误断开
+- 接受方拒绝通道：回 CLOSE(0x0003)
+
+## 7. 流控
+
+- 每通道、每方向独立滑动窗口，初始信用 **262144 字节**（256 KiB），OPEN 后立即可用（无需先行 WINDOW）
+- 发送方：每个 DATA payload 字节消耗 1 信用；信用为 0 必须暂停发送
+- 接收方：应用层每消费 N 字节，回一条 `WINDOW(N)`（channel ID 同通道）归还信用
+- 接收方超收（未归还预算外的 DATA 到达）→ 协议错误断开
+- WINDOW 归还可合并（一次归还多次读取之和），但不得延迟到信用可能耗尽对端仍不归还
+
+## 8. 在场事件（attach/detach）
+
+relay → agent，channel 0 EVENT：
+
+```json
+{"type":"attach","client":"client-7f3a","channels":1}
+{"type":"detach","client":"client-7f3a"}
+```
+
+- 该机器**第一条**桥接通道建立 → attach；**最后一条**桥接通道关闭 → detach
+- `attached`/`attach`/`detach` 三者共同定义 agent UI 的「本地已接入」状态
+
+## 9. CLOSE 原因码
+
+| 码 | 名 | 含义 |
+|---|---|---|
+| 0x0000 | NORMAL | 正常关闭（EOF） |
+| 0x0001 | UNKNOWN_MACHINE | 目标未注册或离线 |
+| 0x0002 | UNAUTHORIZED | token 无效或越权 |
+| 0x0003 | REJECTED | 通道被拒（类型不支持/接受方拒绝） |
+| 0x0004 | OVERLOADED | 中继过载 |
+| 0x0005 | PROTOCOL | 协议错误 |
+| 0x0006 | OUTPUT_LIMIT | exec 输出超 16 MiB 截断标记 |
+
+接收方对非 0x0000 的 CLOSE 应把异常原因呈现给上层（读取端以错误而非纯 EOF 结束）。
+
+## 10. exec 通道：MCP 承载
+
+- exec 通道字节流 = **NDJSON**（每行一条 JSON-RPC 2.0 消息，UTF-8，`\n` 分隔）
+- agent 侧：每条 exec 通道挂一个 MCP server（协议版本 2025-06-18），initialize 握手按 MCP 标准执行
+- client 侧（AdaLocal）：对 AI 工具是 MCP server；对每台机器的 exec 通道是 MCP client，按 `machine` 参数路由
+
+### 10.1 工具（agent 暴露给 client）
+
+所有工具参数/返回均为 JSON；文件内容与输出块一律 base64。
+
+**exec**
+```json
+请求参数: {"command":"string","args":["string"],"cwd":"string?","env":{"k":"v"}?,"timeoutMs":int?}
+流式通知: 方法 "ada/stdout"、"ada/stderr"，参数 {"data":"<base64>"}，顺序即真实输出顺序
+最终结果: {"exitCode":int,"truncated":bool}   // truncated=true 表示超 16 MiB 截断
+```
+
+**file_read** `{"path":"string","offset":int?=0,"limit":int?=262144}` → `{"data":"<base64>","totalSize":int,"eof":bool}`
+**file_write** `{"path":"string","data":"<base64>","mode":int?=0644}` → `{"written":int}`
+**file_edit** `{"path":"string","oldText":"string","newText":"string"}` → `{"replaced":int}`（oldText 必须唯一匹配，否则错误）
+**file_list** `{"path":"string"}` → `{"entries":[{"name":"string","size":int,"isDir":bool,"modTime":"RFC3339"}]}`
+**file_stat** `{"path":"string"}` → `{"size":int,"isDir":bool,"modTime":"RFC3339","mode":"string"}`
+**file_delete** `{"path":"string"}` → `{"deleted":true}`
+**process_list** `{}` → `{"processes":[{"pid":int,"name":"string","cpu":float,"memBytes":int}]}`
+**process_kill** `{"pid":int}` → `{"killed":true}`
+**system_info** `{}` → `{"os":"string","arch":"string","hostname":"string","loadAvg":[float]?,"uptimeSec":int}`
+
+### 10.2 工具（AdaLocal 暴露给 AI 工具）
+
+同名工具集，每个工具增加必填首参数 `"machine":"string"`；错误消息包含机器名。
+例：`{"machine":"web-server","command":"uptime"}`
+
+## 11. 互操作测试要求
+
+- Go ↔ Swift 一致性以本文为准；CI（macOS runner）跑 Go relay ↔ Swift AdaCore 真互操作 e2e
+- 帧编解码必须有 roundtrip + fuzz 测试（两种语言各自）
+- 协议演进：加字段=兼容（旧实现忽略未知 JSON 字段）；改语义/格式=递增 protoVersion
