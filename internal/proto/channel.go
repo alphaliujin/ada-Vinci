@@ -115,6 +115,10 @@ func (c *Channel) returnWindow(n int) {
 // Close 半关闭：发送 CLOSE(NORMAL)，本端不再写；仍可继续 Read 排空。
 func (c *Channel) Close() error { return c.closeWith(CloseNormal, true) }
 
+// CloseReason 以指定原因码半关闭：发送 CLOSE(reason)，本端不再写，仍可 Read 排空。
+// 导出的异常关闭出口：中继桥接 0x0001/0x0004、agent 报 0x0006（§9）。
+func (c *Channel) CloseReason(reason uint16) error { return c.closeWith(reason, true) }
+
 func (c *Channel) closeWith(reason uint16, markSent bool) error {
 	c.mu.Lock()
 	if c.sentCls {

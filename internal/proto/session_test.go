@@ -1,6 +1,7 @@
 package proto
 
 import (
+	"errors"
 	"io"
 	"testing"
 	"time"
@@ -108,6 +109,63 @@ func TestChannelCloseEOF(t *testing.T) {
 	got, err := io.ReadAll(srv)
 	if err != nil || string(got) != "tail" {
 		t.Fatalf("got=%q err=%v", got, err)
+	}
+}
+
+// TestSendFrameRejectsOversizedPayload §3 发送方义务：超过 MaxPayload 的载荷必须在
+// sendFrame 层被拒（ErrTooLarge），不得发出违约帧——超限帧上线只会触发对端 Decode 杀会话。
+func TestSendFrameRejectsOversizedPayload(t *testing.T) {
+	t.Run("SendEvent", func(t *testing.T) {
+		init, acc, _ := newPair(t)
+		if err := init.SendEvent(make([]byte, MaxPayload+1)); !errors.Is(err, ErrTooLarge) {
+			t.Fatalf("SendEvent err=%v, want ErrTooLarge", err)
+		}
+		// 超限帧不得上线：紧随的合法事件必须是 acceptor 看到的第一条
+		if err := init.SendEvent([]byte(`{"type":"x"}`)); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case ev := <-acc.Events():
+			if string(ev) != `{"type":"x"}` {
+				t.Fatalf("首条事件 = %s", ev)
+			}
+		case <-time.After(testTimeout):
+			t.Fatal("合法事件未到达（超限帧可能已污染管道并杀死对端）")
+		}
+	})
+	t.Run("OpenChannel", func(t *testing.T) {
+		init, _, accepted := newPair(t)
+		if _, err := init.OpenChannel(make([]byte, MaxPayload+1)); !errors.Is(err, ErrTooLarge) {
+			t.Fatalf("OpenChannel err=%v, want ErrTooLarge", err)
+		}
+		// 对端必须仍活着且能收到后续合法 OPEN（若超限 OPEN 曾上线，acc 已被 Decode 杀死）
+		if _, err := init.OpenChannel([]byte(`{"type":"exec"}`)); err != nil {
+			t.Fatal(err)
+		}
+		recvChannel(t, accepted)
+	})
+}
+
+// TestReceiverIgnoresFlags 契约钉子（§3）：flags 为保留位，接收端忽略其值——
+// 手工注入 flags≠0 的合法帧，会话不杀、数据正常投递。
+func TestReceiverIgnoresFlags(t *testing.T) {
+	init, acc, accepted := newPair(t)
+	if err := rawSend(init.t, Frame{Kind: KindOpen, Channel: 1, Payload: []byte(`{"type":"exec"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	data := Frame{Kind: KindData, Channel: 1, Payload: []byte("hi")}.Encode()
+	data[1] = 0x7F // Encode 恒置 0，手工改字节注入非零 flags
+	if err := init.t.Send(data); err != nil {
+		t.Fatal(err)
+	}
+	srv := recvChannel(t, accepted)
+	if got := readN(t, srv, 2); string(got) != "hi" {
+		t.Fatalf("got %q", got)
+	}
+	select {
+	case <-acc.Done():
+		t.Fatalf("flags≠0 不应杀死会话: %v", acc.Err())
+	case <-time.After(200 * time.Millisecond):
 	}
 }
 

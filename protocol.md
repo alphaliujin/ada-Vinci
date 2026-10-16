@@ -97,6 +97,7 @@ client → relay 方向（relay 消费 `target` 后转发其余字段给 agent�
 
 - DATA/WINDOW/CLOSE 携带该连接上分配的 channel ID
 - 引用不存在通道的 DATA/WINDOW/CLOSE：**静默忽略**（容忍 CLOSE 与迟到数据的竞态）
+- channel 0 上的 CLOSE/WINDOW 同样静默忽略（channel 0 是隐式控制通道，不可 OPEN/CLOSE）
 - channel 0 上的 DATA、非 0 通道上的 EVENT/PING → 协议错误断开
 - 接受方拒绝通道：回 CLOSE(0x0003)
 

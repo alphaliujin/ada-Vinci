@@ -52,6 +52,9 @@ func TestOpenOnInitiatorKilled(t *testing.T) {
 	select {
 	case <-init.Done():
 		// 预期：ErrProtocol
+		if !errors.Is(init.Err(), ErrProtocol) {
+			t.Fatalf("Err()=%v, want ErrProtocol", init.Err())
+		}
 	case <-time.After(testTimeout):
 		t.Fatal("非法 OPEN 未终止会话")
 	}
@@ -84,11 +87,17 @@ func TestProtocolViolationsKillSession(t *testing.T) {
 			},
 			bad: Frame{Kind: KindOpen, Channel: 1, Payload: []byte(`{"type":"exec"}`)},
 		},
+		{
+			name: "OPEN 在 channel 0", // 契约钉子：channel 0 是隐式控制通道，不可 OPEN
+			bad:  Frame{Kind: KindOpen, Channel: 0, Payload: []byte(`{"type":"exec"}`)},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ti, ta := PipePair()
-			acc := NewSession(ta, RoleAcceptor, nil)
+			// 被动 handler（接受并保留通道）：nil handler 现在会立即回 CLOSE(0x0003)
+			// 并移除通道（与 handler 拒绝同型），「重复 ID」钉子需要通道保持已注册。
+			acc := NewSession(ta, RoleAcceptor, HandlerFunc(func(*Channel, []byte) error { return nil }))
 			init := NewSession(ti, RoleInitiator, nil)
 			t.Cleanup(func() { init.Close(); acc.Close() })
 
@@ -138,6 +147,59 @@ func TestHandlerRejectCloser(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("未收到 REJECTED 关闭")
+}
+
+// TestNilHandlerRejectsChannel nil Handler 的 acceptor 收到 OPEN → 与 handler 返回错误同型：
+// 回 CLOSE(0x0003)，发起方读到 CloseError；否则发起方写满 256 KiB 信用后永久阻塞。
+func TestNilHandlerRejectsChannel(t *testing.T) {
+	ti, ta := PipePair()
+	acc := NewSession(ta, RoleAcceptor, nil)
+	init := NewSession(ti, RoleInitiator, nil)
+	t.Cleanup(func() { init.Close(); acc.Close() })
+
+	c, err := init.OpenChannel([]byte(`{"type":"exec"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Read(make([]byte, 8))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		ce, ok := err.(*CloseError)
+		if !ok || ce.Reason != CloseRejected {
+			t.Fatalf("err=%v, want CloseError{0x0003}", err)
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("nil handler 使发起方 Read 永久阻塞")
+	}
+	select {
+	case <-acc.Done():
+		t.Fatalf("nil handler 不应杀死会话: %v", acc.Err())
+	default:
+	}
+}
+
+// TestCloseReasonExported 导出的异常关闭出口：CloseReason(reason) 语义同
+// closeWith(reason, true)——发 CLOSE(reason)、本端停止写入、仍可 Read 排空。
+// P1 中继桥接 0x0001/0x0004、agent 报 0x0006（§9）依赖此 API。
+func TestCloseReasonExported(t *testing.T) {
+	init, _, accepted := newPair(t)
+	c, _ := init.OpenChannel([]byte(`{"type":"exec"}`))
+	srv := recvChannel(t, accepted)
+	if err := c.CloseReason(CloseOutputLimit); err != nil {
+		t.Fatal(err)
+	}
+	_, err := srv.Read(make([]byte, 8))
+	ce, ok := err.(*CloseError)
+	if !ok || ce.Reason != CloseOutputLimit {
+		t.Fatalf("err=%v, want CloseError{0x0006}", err)
+	}
+	if _, werr := c.Write([]byte("x")); werr != io.ErrClosedPipe {
+		t.Fatalf("CloseReason 后 Write err=%v, want io.ErrClosedPipe", werr)
+	}
 }
 
 // TestBidirectionalHalfClose 双向独立半关闭，各端各读尽一次。

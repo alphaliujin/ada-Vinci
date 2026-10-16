@@ -1,10 +1,11 @@
 package proto
 
 import (
+	crand "crypto/rand"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
-	"math/rand"
 	"sync"
 	"time"
 )
@@ -98,10 +99,12 @@ func (s *Session) SendEvent(payload []byte) error {
 	return s.sendFrame(Frame{Kind: KindEvent, Payload: payload})
 }
 
-// Ping 发应用层心跳并等待 PONG。
+// Ping 发应用层心跳并等待 PONG。nonce 用 crypto/rand 生成（防预测）。
 func (s *Session) Ping(timeout time.Duration) error {
 	nonce := make([]byte, 8)
-	rand.Read(nonce)
+	if _, err := crand.Read(nonce); err != nil {
+		return fmt.Errorf("proto: 生成 PING nonce 失败: %w", err)
+	}
 	if err := s.sendFrame(Frame{Kind: KindPing, Payload: nonce}); err != nil {
 		return err
 	}
@@ -132,6 +135,10 @@ func (s *Session) Close() error {
 }
 
 func (s *Session) sendFrame(f Frame) error {
+	// §3 发送方义务：超限载荷不得上线（对端 Decode 会直接杀会话），本地拒绝。
+	if len(f.Payload) > MaxPayload {
+		return ErrTooLarge
+	}
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()
 	if err := s.t.Send(f.Encode()); err != nil {
@@ -177,15 +184,21 @@ func (s *Session) route(f Frame) error {
 		ch := newChannel(f.Channel, s)
 		s.chans[f.Channel] = ch
 		s.mu.Unlock()
-		if s.handler != nil {
-			go func(ch *Channel, payload []byte) {
-				if err := s.handler.Accept(ch, payload); err != nil {
-					ch.closeWith(CloseRejected, true)
-					ch.closeRecv(CloseRejected) // 让本端 Read 立即出错而非悬挂
-					s.removeChan(ch.ID())
-				}
-			}(ch, f.Payload)
+		if s.handler == nil {
+			// 无 handler：与 handler 返回错误同型——回 CLOSE(0x0003) 并移除通道，
+			// 否则发起方写满信用后永久阻塞（无人 Read 也无人 CLOSE）。
+			ch.closeWith(CloseRejected, true)
+			ch.closeRecv(CloseRejected)
+			s.removeChan(f.Channel)
+			return nil
 		}
+		go func(ch *Channel, payload []byte) {
+			if err := s.handler.Accept(ch, payload); err != nil {
+				ch.closeWith(CloseRejected, true)
+				ch.closeRecv(CloseRejected) // 让本端 Read 立即出错而非悬挂
+				s.removeChan(ch.ID())
+			}
+		}(ch, f.Payload)
 		return nil
 
 	case KindData:

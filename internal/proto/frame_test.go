@@ -52,6 +52,12 @@ func TestDecodeErrors(t *testing.T) {
 	if _, err := Decode([]byte{0x99, 0, 0, 0, 0, 0}); !errors.Is(err, ErrUnknownKind) {
 		t.Fatalf("kind: err=%v", err)
 	}
+	// 契约钉子：kind 合法域为 [0x01,0x07]，最近越界值确定性拒绝（Swift 移植对齐用）
+	for _, k := range []byte{0x00, 0x08} {
+		if _, err := Decode([]byte{k, 0, 0, 0, 0, 0}); !errors.Is(err, ErrUnknownKind) {
+			t.Fatalf("kind 0x%02x: err=%v, want ErrUnknownKind", k, err)
+		}
+	}
 	big := Frame{Kind: KindData, Channel: 1, Payload: make([]byte, MaxPayload+1)}.Encode()
 	if _, err := Decode(big); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("large: err=%v", err)

@@ -41,7 +41,7 @@ const (
 	CloseRejected       uint16 = 0x0003 // 通道被拒
 	CloseOverloaded     uint16 = 0x0004 // 中继过载
 	CloseProtocol       uint16 = 0x0005 // 协议错误
-	CloseOutputLimit    uint16 = 0x0006 // exec 输出超限截断
+	CloseOutputLimit    uint16 = 0x0006 // exec 输出超 16 MiB 截断标记（§9）
 )
 
 // Frame 一帧。Flags 保留位：本包编码恒置 0。

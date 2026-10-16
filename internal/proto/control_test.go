@@ -31,7 +31,8 @@ func TestOpenPayloadStripTarget(t *testing.T) {
 		t.Fatalf("parse: %+v err=%v", o, err)
 	}
 	got := string(o.ForwardedJSON())
-	if got != `{"type":"tcp-forward","dialAddr":"127.0.0.1:3000"}` {
+	// map round-trip 后 encoding/json 按键排序输出（确定性）
+	if got != `{"dialAddr":"127.0.0.1:3000","type":"tcp-forward"}` {
 		t.Fatalf("forwarded = %s", got)
 	}
 	// exec 转发后仅剩 type
@@ -44,5 +45,27 @@ func TestOpenPayloadStripTarget(t *testing.T) {
 func TestParseOpenPayloadRejectsUnknownType(t *testing.T) {
 	if _, err := ParseOpenPayload([]byte(`{"type":"quic"}`)); err == nil {
 		t.Fatal("未知通道类型应报错")
+	}
+}
+
+// TestForwardedJSONPreservesUnknownFields §11 兼容原则「加字段=兼容」：
+// 转发必须走 map round-trip——未知字段（含未来版本新增的）原样透传，仅剥离 target。
+func TestForwardedJSONPreservesUnknownFields(t *testing.T) {
+	o, err := ParseOpenPayload([]byte(`{"type":"exec","target":"m1","futureField":123}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(o.ForwardedJSON(), &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m["target"]; ok {
+		t.Fatal("target 应被剥离")
+	}
+	if v, ok := m["futureField"].(float64); !ok || v != 123 {
+		t.Fatalf("futureField = %v, want 123", m["futureField"])
+	}
+	if m["type"] != "exec" {
+		t.Fatalf("type = %v", m["type"])
 	}
 }

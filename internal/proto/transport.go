@@ -7,10 +7,15 @@ import (
 
 // Transport 是消息式传输：一次 Send/Recv 对应一条 WebSocket 消息。
 // 真实实现是 WebSocket 适配器（P1 引入）；测试与 benchmark 用 PipePair。
+//
+// 缓冲所有权（P1 WebSocket 适配器作者依赖此契约）：
+//   - Recv 返回的字节归调用方所有，实现不得复用该缓冲——Decode 会别名引用 payload；
+//   - Send 相反：实现不得保留 b（proto 层会复用缓冲）。
 type Transport interface {
 	// Send 发送一帧字节。实现不得保留 b（proto 层会复用缓冲）。
 	Send(b []byte) error
 	// Recv 阻塞接收一帧字节；连接关闭后返回 io.EOF。
+	// 已入队消息先于 EOF 交付（排空优先，与 WebSocket 交付语义一致）。
 	Recv() ([]byte, error)
 	Close() error
 }
