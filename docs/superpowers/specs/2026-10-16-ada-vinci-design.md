@@ -1,7 +1,7 @@
 # ada Vinci 网络通道平台 —— 设计文档
 
 - 日期：2026-10-16
-- 状态：设计已收敛，待最终审阅（头脑风暴输出）
+- 状态：已评审，全部改进点已并入（2026-10-16 第二稿），待用户最终确认
 - 审阅人：用户
 
 ## 1. 项目目标
@@ -32,8 +32,8 @@
 
 ### 数据流
 
-1. **远端 agent** 只做出站连接：`wss://relay/agent`，携带设备 token 注册（机器名、主机名、OS、版本），保持心跳。无需任何入站端口 —— 可在 NAT/防火墙后工作。
-2. **本地客户端** 出站连接 `wss://relay/client`，携带客户端 token，可查询机器列表与在线状态。
+1. **远端 agent** 只做出站连接：`wss://relay/agent`，携带设备 token（Authorization header）注册（机器名、主机名、OS、protoVersion），保持心跳。无需任何入站端口 —— 可在 NAT/防火墙后工作。
+2. **本地客户端** 出站连接 `wss://relay/client`，携带客户端 token（Authorization header），可查询机器列表与在线状态。
 3. **操作远端**：本地客户端在连接上打开命名通道（如 `exec`）→ 中继按目标机器把通道对接到该 agent 的连接 → agent 执行。中继只做**盲转发**（桥接字节流），不解析业务内容。
 4. **端口转发**：本地客户端监听 `localhost:3000` → 入站连接映射为 `tcp-forward` 通道 → 中继桥接 → agent 拨号远端目标，双向流转发。
 
@@ -41,21 +41,24 @@
 
 传输层：WebSocket（RFC 6455）over TLS，二进制消息。一条物理连接上多路复用多条逻辑通道。
 
-### 3.1 帧格式（固定 14 字节头 + payload）
+### 3.1 帧格式（固定 6 字节头 + payload）
 
 ```
-┌────────┬────────┬────────────┬──────────┬─────────┐
-│ kind   │ flags  │ channel ID │ sequence │ payload │
-│ 1 byte │ 1 byte │ 4 bytes    │ 8 bytes  │ …       │
-└────────┴────────┴────────────┴──────────┴─────────┘
+┌────────┬────────┬────────────┬─────────┐
+│ kind   │ flags  │ channel ID │ payload │
+│ 1 byte │ 1 byte │ 4 bytes    │ …       │
+└────────┴────────┴────────────┴─────────┘
 ```
+
+- 不设 sequence 字段：WebSocket over TCP 消息天然有序，且 v1 无会话迁移，序号是死重
+- 单帧 payload 上限 32 KiB；更大数据流由发送端自动分帧（接收端按通道重组，对上层透明）
 
 ### 3.2 帧类型（kind）
 
 | kind | 值 | 说明 |
 |---|---|---|
 | `OPEN` | 0x01 | 建立通道，payload 含通道描述 |
-| `DATA` | 0x02 | 数据帧，seq 用于乱序检测 |
+| `DATA` | 0x02 | 数据帧（payload ≤ 32 KiB） |
 | `CLOSE` | 0x03 | 关闭通道，payload 为 2 字节原因码 |
 | `PING` / `PONG` | 0x04 / 0x05 | 应用层心跳（配合 WS 层 ping） |
 | `WINDOW` | 0x06 | 流控信用归还 |
@@ -95,12 +98,33 @@
 
 ### 3.7 心跳与超时
 
-- WS 层 ping 每 30 s，90 s 无响应判定断线
+- 方向：agent 与本地客户端每 30 s 发 WS ping；relay 对空闲连接也主动 ping（双向检测）
+- 任一方向 90 s 无响应即判定断线
 - 通道无空闲超时（端口转发可长期静默）
 
-### 3.8 MCP 工具 schema
+### 3.8 MCP 工具 schema 与流式输出
 
 exec 通道承载 JSON-RPC 2.0。工具 schema 在 `protocol.md` 中精确定义，Go 与 Swift 实现必须逐字一致。
+
+**exec 流式输出格式**（双实现契约，禁止各自发挥）：
+
+- 每个 stdout/stderr 输出块 = 一条 JSON-RPC notification：方法名 `ada/stdout`、`ada/stderr`，参数为 base64 编码的字节块
+- 命令结束后发最终 JSON-RPC response，result 携带 `exitCode`、`truncated`（是否超 16 MiB 截断）、可选 `error` 字段
+- notification 与 response 的发送顺序即真实输出顺序
+
+**文件内容编码**：file_read / file_write 的内容一律 base64（JSON 二进制安全）；file_read 支持 `offset`/`limit` 分页，大文件分多次读，避免撞输出上限。
+
+### 3.9 协议版本协商
+
+- 注册消息携带 `protoVersion`（整数，从 1 起）
+- relay 不兼容时拒绝注册，返回明确错误与自身支持的版本范围
+- protocol.md 的每次不兼容变更必须递增版本号
+
+### 3.10 channel ID 分配
+
+- 发起方在**本侧连接**上分配 channel ID（uint31 单调递增，不复用）
+- relay 桥接时在对侧连接重新分配 ID，双向维护映射表
+- relay 主动发起的通道同样遵守该规则
 
 ## 4. 组件设计
 
@@ -115,7 +139,7 @@ exec 通道承载 JSON-RPC 2.0。工具 schema 在 `protocol.md` 中精确定义
   - `GET /api/clients` 客户端连接列表
   - `POST /api/machines/{name}/kick` 踢下线
   - `GET /api/events` SSE 实时事件流
-- **Web 仪表盘**：`go:embed` 内嵌静态页，原生 JS（无前端框架、无构建链），SSE 实时刷新；内容：远端 agent 列表（机器名、OS、IP、连接时长、心跳、流量）+ 本地客户端列表（连接时长、流量）；admin token 登录（cookie 会话）；默认仅 127.0.0.1，配置可开放公网
+- **Web 仪表盘**：`go:embed` 内嵌静态页，原生 JS（无前端框架、无构建链），SSE 实时刷新；内容：远端 agent 列表（机器名、OS、IP、连接时长、心跳、流量）+ 本地客户端列表（连接时长、流量）；admin token 登录（cookie 会话）；默认仅 127.0.0.1，配置可开放公网；远程查看推荐 SSH 隧道（如 `ssh -L 8080:127.0.0.1:8080 vps`）
 
 ### 4.2 远端 agent（三平台，均免安装）
 
@@ -131,15 +155,15 @@ exec 通道承载 JSON-RPC 2.0。工具 schema 在 `protocol.md` 中精确定义
 | 平台 | 形态 | 细节 |
 |---|---|---|
 | Windows | 单一 exe，双击即用 | Go + 直接调 Win32 API 的原生小窗口（两状态 + 滚动日志），关闭窗口即退出 |
-| macOS | `AdaAgent.app`，双击即用 | Swift + SwiftUI + Network.framework，**最低 macOS 14 Sonoma**，菜单栏常驻（MenuBarExtra），面板显示两状态 + 机器名 + 流量 + 日志；ad-hoc 签名，不做公证（Gatekeeper 首次右键打开） |
-| Linux | 单二进制 TUI | Go + Bubble Tea，顶部状态栏 + 滚动日志，`q` 退出 |
+| macOS | `AdaAgent.app`，双击即用 | Swift + SwiftUI + Network.framework，**最低 macOS 14 Sonoma**，菜单栏常驻（MenuBarExtra），面板显示两状态 + 机器名 + 流量 + 日志；ad-hoc 签名，不做公证（Gatekeeper 首次右键打开）；禁用 App Nap（`ProcessInfo.beginActivity`），保证心跳与重连不被系统节流 |
+| Linux | 单二进制 TUI | Go + Bubble Tea，顶部状态栏 + 滚动日志，`q` 退出；SSH 断开后需 tmux/nohup 维持运行（使用文档说明） |
 
 执行引擎（MCP 工具集，schema 见 protocol.md）：
 
 | 工具 | 说明 |
 |---|---|
-| `exec` | 执行命令：command+args、cwd、env、timeout；流式 stdout/stderr、退出码；输出上限 16 MiB，超限截断并标记；Windows 走 cmd.exe，Unix 走 /bin/sh -c |
-| `file_read` / `file_write` | 整文件读写 |
+| `exec` | 执行命令：command+args、cwd、env、timeout；流式 stdout/stderr（按 3.8 格式）、退出码；输出上限 16 MiB，超限截断并标记；Windows 走 cmd.exe 且输出按系统代码页转 UTF-8（解决中文 GBK 乱码），Unix 走 /bin/sh -c |
+| `file_read` / `file_write` | 文件读写，内容 base64；read 支持 offset/limit 分页 |
 | `file_edit` | 定点替换（old_string → new_string） |
 | `file_list` / `file_stat` / `file_delete` | 目录遍历、元信息、删除 |
 | `process_list` / `process_kill` | 进程管理 |
@@ -159,6 +183,9 @@ AdaLocal.app（SwiftUI 菜单栏应用）
 ```
 
 - **一个二进制两种模式**：Finder 双击 = 菜单栏应用；被 AI 工具以 `mcp` 子命令 spawn = 无界面 stdio 进程，经 unix socket 连到运行中的应用再进隧道。AI 工具关闭不影响端口转发
+- **mcp 模式启动时序**：应用未运行时 shim 自动 `open -a` 拉起，随后轮询等待 unix socket 出现（超时 10 s，报明确错误）；daemon 支持多个 AI 工具同时连接（多 socket 客户端并发，按机器名路由 JSON-RPC）
+- **端口转发只绑回环**：NWListener 固定绑定 127.0.0.1，绝不暴露到局域网
+- 禁用 App Nap，长连接与心跳不被节流
 - **AI 工具接入配置**（Claude Code / Codex / Hermes 格式相同）：
   `mcpServers.ada = { command: "/Applications/AdaLocal.app/Contents/MacOS/AdaLocal", args: ["mcp"] }`
 - **按需挂接**：MCP 工具调用携带机器名参数，首条通道 attach、末条通道关闭 detach
@@ -180,7 +207,7 @@ AdaLocal.app（SwiftUI 菜单栏应用）
 ### 4.5 安全模型
 
 - **传输**：TLS 全程（Let's Encrypt 或自备证书）
-- **设备 token**：每台远端机器一个高熵 token，agent 启动参数携带
+- **设备 token**：每台远端机器一个高熵 token，agent 启动参数携带，连接时经 Authorization header 传输（不进 URL 查询串，避免落入访问日志）
 - **客户端 token**：本地访问用，独立于设备 token（本地 token 泄露 = 可操作全部远端机器，仅存本机、不入仓库）
 - **admin token**：中继管理 API 与仪表盘登录用
 - **信任模型**：中继是用户自己的服务器，可见明文；不做端到端加密（文档明示）
@@ -188,7 +215,7 @@ AdaLocal.app（SwiftUI 菜单栏应用）
 
 ## 5. 测试策略
 
-- **Go 单元测试**：帧 codec roundtrip + fuzz、流控窗口逻辑、exec 引擎、配置解析
+- **Go 单元测试**：帧 codec roundtrip + fuzz、流控窗口逻辑、exec 引擎（含 GBK→UTF-8 转换样本）、配置解析
 - **Go 集成测试**：进程内真 relay（httptest + 自签证书）+ 真 agent + 真 client，端到端 exec、文件读写、端口转发（远端侧起 HTTP server 验证流量）
 - **Swift 单元测试**：AdaCore XCTest（帧 codec、通道状态机）
 - **互操作测试**：CI macOS runner 上构建 Swift agent，连 Go relay 跑真互操作 e2e（exec、文件、转发）—— 双协议实现一致性的最终保障
@@ -220,6 +247,8 @@ AdaLocal.app（SwiftUI 菜单栏应用）
 
 ## 8. 仓库结构
 
+仓库根目录为 `ada-vinci`（无空格，规避 Xcode/SwiftPM/脚本路径坑；产品名仍是 ada Vinci）：
+
 ```
 ada-vinci/
   go.mod                      # 中继 + Win/Linux agent
@@ -242,7 +271,7 @@ ada-vinci/
 
 | 阶段 | 内容 |
 |---|---|
-| P0 | `protocol.md` 冻结（帧格式、MCP schema、错误码）+ Go 帧协议库 + 单元测试/fuzz |
+| P0 | `protocol.md` 冻结（帧格式、MCP schema、流式输出格式、错误码、版本协商、channel ID 规则）+ Go 帧协议库 + 单元测试/fuzz |
 | P1 | 中继 `ada-relay`：注册表、桥接、流控、管理 API、SSE、Web 仪表盘 |
 | P2 | Windows / Linux agent（Go）：核心 + 原生窗口 / TUI |
 | P3 | `AdaCore`（Swift）+ 互操作测试（Go relay ↔ Swift 核心） |
