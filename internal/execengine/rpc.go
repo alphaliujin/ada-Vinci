@@ -1,0 +1,76 @@
+package execengine
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"sync"
+)
+
+// MaxLineBytes 单条 NDJSON 行上限（spec §4.5）。
+const MaxLineBytes = 64 << 20
+
+// JSON-RPC 与 MCP 错误码。
+const (
+	ErrCodeTimeout   = -32001 // exec 超时/取消，进程树已终止
+	ErrCodeNotUnique = -32002 // file_edit oldText 非唯一
+	ErrCodeNotFound  = -32003 // 目标不存在（文件/进程）
+)
+
+// mcpProtocolVersion exec 通道 MCP 协议版本，恒定返回不协商。
+const mcpProtocolVersion = "2025-06-18"
+
+// AgentVersion serverInfo 用；main 启动时以 agent.Version 覆盖
+// （依赖方向 agent→execengine，execengine 不反向依赖 agent）。
+var AgentVersion = "0.1.0"
+
+// rpcError JSON-RPC 错误对象。
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+func (e *rpcError) Error() string { return fmt.Sprintf("rpc %d: %s", e.Code, e.Message) }
+
+type rpcRequest struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+// isNotification 无 id 字段即为通知（不回响应）。
+func (r rpcRequest) isNotification() bool { return len(r.ID) == 0 }
+
+type rpcResponse struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  any             `json:"result,omitempty"`
+	Error   *rpcError       `json:"error,omitempty"`
+}
+
+// rpcNotification 服务端主动通知（Task 8 的 ada/stdout、ada/stderr 流式块）。
+type rpcNotification struct {
+	JSONRPC string `json:"jsonrpc"`
+	Method  string `json:"method"`
+	Params  any    `json:"params,omitempty"`
+}
+
+// ndjsonWriter 线程安全地写 NDJSON 行（响应 worker 与 exec 流式通知并发写）。
+type ndjsonWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (w *ndjsonWriter) send(v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if _, err := w.w.Write(append(b, '\n')); err != nil {
+		return err
+	}
+	return nil
+}
