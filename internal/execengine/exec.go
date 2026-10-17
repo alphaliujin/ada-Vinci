@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"sync"
+	"sync/atomic"
+	"time"
 )
 
 func init() {
@@ -97,7 +100,8 @@ func waitExecResult(ps *os.ProcessState, werr error, truncated bool) (execResult
 	return execResult{ExitCode: exitCodeOf(ps), Truncated: truncated}, nil
 }
 
-// execTool 命令执行主体（spawn/pipe/流式转发）；超时/取消语义 Task 9 补齐。
+// execTool 命令执行主体：spawn/pipe/流式转发；超时或取消时杀整棵进程树并
+// 返回 -32001（已流出的通知仍保留在线上）。
 func (e *engine) execTool(ctx context.Context, args json.RawMessage) (any, *rpcError) {
 	var p execParams
 	if err := json.Unmarshal(args, &p); err != nil || p.Command == "" {
@@ -123,12 +127,46 @@ func (e *engine) execTool(ctx context.Context, args json.RawMessage) (any, *rpcE
 		return nil, &rpcError{Code: -32003, Message: "启动失败: " + err.Error()}
 	}
 	e.budget = newOutputBudget(e.opts.MaxOutputBytes)
+	// 超时与取消共用同一条杀树路径（进程组 SIGKILL）。timedOut/cancelled
+	// 两个原子位由写入顺序互斥：timer 回调先置 timedOut 再杀；取消 watcher
+	// 只在未超时时置 cancelled。
+	var timedOut, cancelled atomic.Bool
+	var timer *time.Timer
+	if p.TimeoutMs > 0 {
+		timer = time.AfterFunc(time.Duration(p.TimeoutMs)*time.Millisecond, func() {
+			timedOut.Store(true)
+			killTree(cmd.Process.Pid)
+		})
+	}
+	// 观察取消（notifications/cancelled → cctx cancel）：与超时同路径杀树。
+	watchCancel := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			if !timedOut.Load() {
+				cancelled.Store(true) // 状态归属为「取消」而非「超时」
+			}
+			killTree(cmd.Process.Pid)
+		case <-watchCancel:
+		}
+	}()
 	done := make(chan struct{}, 2)
 	go func() { e.copyStream(stdout, "ada/stdout"); done <- struct{}{} }()
 	go func() { e.copyStream(stderr, "ada/stderr"); done <- struct{}{} }()
 	<-done
 	<-done
+	if timer != nil {
+		timer.Stop()
+	}
+	// 自然结束：关 watcher 防晚到取消误杀（进程已死，killTree 无害，仅状态归属）。
+	close(watchCancel)
 	werr := cmd.Wait()
+	if timedOut.Load() {
+		return nil, &rpcError{Code: ErrCodeTimeout, Message: fmt.Sprintf("exec 超时（%d ms），进程树已终止", p.TimeoutMs)}
+	}
+	if cancelled.Load() {
+		return nil, &rpcError{Code: ErrCodeTimeout, Message: "exec 已取消，进程树已终止"}
+	}
 	res, rerr := waitExecResult(cmd.ProcessState, werr, e.budget.wasTruncated())
 	if rerr != nil {
 		return nil, rerr
