@@ -1,10 +1,14 @@
 package execengine
 
+import "context"
+
 // SysCollector 进程/系统信息采集抽象；真实实现 gopsutil（Task 12），测试注入假采集器。
+// 方法必须接收 ctx：采集可能阻塞（NFS/权限/驱动异常），而引擎只有单个串行
+// worker——取消必须能传到采集层，否则一个 ps/sys 调用就能卡死整条通道。
 type SysCollector interface {
-	ListProcesses() ([]ProcessInfo, error)
-	KillProcess(pid int) error
-	SystemInfo() (SysInfo, error)
+	ListProcesses(ctx context.Context) ([]ProcessInfo, error)
+	KillProcess(ctx context.Context, pid int) error
+	SystemInfo(ctx context.Context) (SysInfo, error)
 }
 
 // ProcessInfo 单个进程摘要（ps 工具用）。

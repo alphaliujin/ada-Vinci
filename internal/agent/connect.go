@@ -29,13 +29,17 @@ func defaultDialer(ctx context.Context, url string, header http.Header) (proto.T
 // ErrVersionMismatch relay 明确拒绝协议版本——升级 agent 才能恢复。
 var ErrVersionMismatch = errors.New("relay 拒绝：协议版本不匹配")
 
+// ErrMachineMismatch 机器名与 token 归属不符（relay 在注册期拒绝）。
+// token 绑定单一机器名，重试永远不可能成功——必须致命退出并提示改配置。
+var ErrMachineMismatch = errors.New("relay 拒绝：机器名与 token 归属不符，请核对 name 与 token")
+
 // FatalError 致命错误包装：重试无意义，应停止并告知用户。
 type FatalError struct{ Err error }
 
 func (e *FatalError) Error() string { return "致命错误: " + e.Err.Error() }
 func (e *FatalError) Unwrap() error { return e.Err }
 
-// IsFatal 致命（不重试）= 401/403 握手拒绝或 VERSION_MISMATCH。
+// IsFatal 致命（不重试）= 401/403 握手拒绝、VERSION_MISMATCH 或 MACHINE_MISMATCH。
 func IsFatal(err error) bool {
 	var fe *FatalError
 	return errors.As(err, &fe)
@@ -49,7 +53,12 @@ func Connect(ctx context.Context, cfg *Config, h proto.Handler, d Dialer, regist
 	}
 	hdr := http.Header{}
 	hdr.Set("Authorization", "Bearer "+cfg.Token) // token 只进头，永不进日志
-	tr, err := d(ctx, agentURL(cfg.RelayURL), hdr)
+	// 拨号/HTTP upgrade 必须有期限：registerTimeout 只覆盖 dial 之后的等待，
+	// 对端接受 TCP 却卡住 upgrade 时 Connect 会永久挂起、Run 不再重试。
+	// coder/websocket 的 ctx 仅用于握手，拨号成功后 cancel 不影响连接寿命。
+	dialCtx, cancel := context.WithTimeout(ctx, registerTimeout)
+	tr, err := d(dialCtx, agentURL(cfg.RelayURL), hdr)
+	cancel()
 	if err != nil {
 		var he *transport.HandshakeError
 		if errors.As(err, &he) && (he.Status == 401 || he.Status == 403) {
@@ -93,6 +102,9 @@ func Connect(ctx context.Context, cfg *Config, h proto.Handler, d Dialer, regist
 				sess.Close()
 				if ee.Code == "VERSION_MISMATCH" {
 					return nil, proto.RegisteredEvent{}, &FatalError{Err: ErrVersionMismatch}
+				}
+				if ee.Code == "MACHINE_MISMATCH" {
+					return nil, proto.RegisteredEvent{}, &FatalError{Err: ErrMachineMismatch}
 				}
 				return nil, proto.RegisteredEvent{}, fmt.Errorf("relay 错误事件: %s", ee.Code)
 			default:

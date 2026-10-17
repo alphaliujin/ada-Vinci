@@ -144,7 +144,11 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.mu.Unlock()
 		a.logs.Push("已连接 relay，机器名 " + a.cfg.Name)
 
-		go a.eventLoop(sessCtx, sess)
+		eventDone := make(chan struct{})
+		go func() {
+			defer close(eventDone)
+			a.eventLoop(sessCtx, sess)
+		}()
 		go func() {
 			if err := transport.Keepalive(sess, a.opts.KeepaliveInterval, a.opts.KeepaliveTimeout, nil); err != nil {
 				sess.Close() // 心跳失败：关会话触发重连
@@ -154,7 +158,11 @@ func (a *Agent) Run(ctx context.Context) error {
 		select {
 		case <-sess.Done():
 			sessCancel()
-			a.resetSessionState() // 旧会话的本地接入全部失效（先于重连，避免旧 eventLoop 迟到重置）
+			// 先等旧 eventLoop 退出再清理：它可能在 select 中先取到已排队的
+			// attach 事件，若清理在前，迟到的 handleEvent 会把旧会话的客户端
+			// 写回新会话的接入集合。LogQueue.Push 非阻塞，等待不会死锁。
+			<-eventDone
+			a.resetSessionState()
 			if ctx.Err() != nil {
 				a.setState(StateStopped)
 				return nil
@@ -166,6 +174,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			sess.Close()
 			sessCancel()
+			<-eventDone
 			a.resetSessionState()
 			a.setState(StateStopped)
 			return nil

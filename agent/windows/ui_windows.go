@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"runtime"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -47,10 +48,17 @@ const (
 	DEFAULT_GUI_FONT = 17 // wingdi.h；DEFAULT_GUI_FONT 可显示 CJK
 	COLOR_BTNFACE    = 15 // winuser.h
 
-	EM_SETSEL     = 0x00B1
-	EM_REPLACESEL = 0x00C2
+	EM_SETSEL      = 0x00B1
+	EM_SCROLLCARET = 0x00B7
+	EM_REPLACESEL  = 0x00C2
 
 	timerID = 1
+
+	// maxLogChars EDIT 文本上限（UTF-16 代码单元）。EDIT 内容无界增长时每次
+	// EM_REPLACESEL 都可能触发全量重排，UI 越来越卡；且控件有硬性文本上限，
+	// 到顶后追加全部失败、日志窗冻结。超限时从头裁到一半再整体重建，
+	// 平摊到每行仍是 O(1) 追加。
+	maxLogChars = 60000
 )
 
 type wndClassExW struct {
@@ -74,9 +82,12 @@ type msg struct {
 }
 
 // appUI 持控件句柄与 tick 回调；只在 UI 线程（消息循环 goroutine）触碰。
+// logLines/logChars 是 EDIT 内容的 Go 侧镜像，供超限裁剪使用。
 type appUI struct {
 	hwndStatus, hwndAttached, hwndLog windows.HWND
 	onTimer                           func()
+	logLines                          []string
+	logChars                          int // 镜像文本的 UTF-16 代码单元数
 }
 
 func (u *appUI) wndProc(hwnd windows.HWND, msg uint32, wp, lp uintptr) uintptr {
@@ -109,9 +120,31 @@ func (u *appUI) setStatus(relay, attached string) {
 	u.setText(u.hwndAttached, attached)
 }
 
+// utf16Len UTF-16 代码单元数（EDIT 的文本长度语义；非 BMP 字符占 2）。
+func utf16Len(s string) int {
+	n := 0
+	for _, r := range s {
+		if r >= 0x10000 {
+			n += 2
+		} else {
+			n++
+		}
+	}
+	return n
+}
+
 // appendLog 只读 EDIT 追加行并滚到底：光标移到文本末尾后 EM_REPLACESEL
-// 插入；ES_AUTOVSCROLL 让末尾插入自动滚入视野。
+// 插入；ES_AUTOVSCROLL 让末尾插入自动滚入视野。超限时整窗重建。
 func (u *appUI) appendLog(lines []string) {
+	for _, l := range lines {
+		u.logLines = append(u.logLines, l)
+		u.logChars += utf16Len(l) + 2 // "\r\n"
+	}
+	if u.logChars > maxLogChars {
+		u.trimLog()
+		u.rebuildLog()
+		return
+	}
 	for _, l := range lines {
 		end, _, _ := pSendMessageW.Call(uintptr(u.hwndLog), WM_GETTEXTLENGTH, 0, 0)
 		pSendMessageW.Call(uintptr(u.hwndLog), EM_SETSEL, end, end)
@@ -119,6 +152,30 @@ func (u *appUI) appendLog(lines []string) {
 		pSendMessageW.Call(uintptr(u.hwndLog), EM_REPLACESEL, 0, uintptr(unsafe.Pointer(p)))
 		runtime.KeepAlive(p)
 	}
+}
+
+// trimLog 丢弃头部行直到剩一半上限，避免每来一行就全量重建一次。
+func (u *appUI) trimLog() {
+	for len(u.logLines) > 0 && u.logChars > maxLogChars/2 {
+		u.logChars -= utf16Len(u.logLines[0]) + 2
+		u.logLines = u.logLines[1:]
+	}
+	if len(u.logLines) == 0 {
+		u.logChars = 0 // 单行即超限时上面会减成负数
+	}
+}
+
+func (u *appUI) rebuildLog() {
+	var b strings.Builder
+	b.Grow(u.logChars)
+	for _, l := range u.logLines {
+		b.WriteString(l)
+		b.WriteString("\r\n")
+	}
+	u.setText(u.hwndLog, b.String())
+	end, _, _ := pSendMessageW.Call(uintptr(u.hwndLog), WM_GETTEXTLENGTH, 0, 0)
+	pSendMessageW.Call(uintptr(u.hwndLog), EM_SETSEL, end, end)
+	pSendMessageW.Call(uintptr(u.hwndLog), EM_SCROLLCARET, 0, 0)
 }
 
 // theUI 包级单例：runUI 创建控件后赋值；main 的 onTimer 经

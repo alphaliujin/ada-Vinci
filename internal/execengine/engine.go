@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"sync"
 )
@@ -67,9 +68,15 @@ func Tools() []string {
 // 阻塞至 EOF/读取错误/ctx 取消。
 func Serve(ctx context.Context, rw io.ReadWriter, opts Options) error {
 	opts = opts.withDefaults()
+	// 仅 proto.Channel 具备带原因码的半关闭；测试用 net.Pipe 等实现退化为 no-op。
+	abort := func() {}
+	if cr, ok := rw.(interface{ CloseReason(uint16) error }); ok {
+		abort = func() { _ = cr.CloseReason(0) } // 0 = CloseNormal（protocol.md §9）
+	}
 	e := &engine{
 		w:        &ndjsonWriter{w: rw},
 		opts:     opts,
+		abort:    abort,
 		inFlight: map[string]context.CancelFunc{},
 	}
 	reqs := make(chan rpcRequest)
@@ -120,9 +127,9 @@ func Serve(ctx context.Context, rw io.ReadWriter, opts Options) error {
 }
 
 type engine struct {
-	w      *ndjsonWriter
-	opts   Options
-	budget *outputBudget // execTool 运行期赋值；两条流 goroutine 共享
+	w     *ndjsonWriter
+	opts  Options
+	abort func() // 超时后写者仍被流控卡死时硬关闭通道；无通道时为 no-op
 
 	mu       sync.Mutex
 	inFlight map[string]context.CancelFunc // key = 原始 id 字节串
@@ -159,7 +166,11 @@ func (e *engine) reply(id json.RawMessage, result any, rerr *rpcError) {
 		e.w.send(rpcResponse{JSONRPC: "2.0", ID: id, Error: rerr})
 		return
 	}
-	e.w.send(rpcResponse{JSONRPC: "2.0", ID: id, Result: result})
+	if err := e.w.send(rpcResponse{JSONRPC: "2.0", ID: id, Result: result}); errors.Is(err, errLineTooLong) {
+		e.w.send(rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcError{
+			Code: ErrCodeInternal, Message: "响应超过单行上限，请缩小查询范围",
+		}})
+	}
 }
 
 func (e *engine) toolCall(ctx context.Context, r rpcRequest) {

@@ -59,8 +59,11 @@ func startExec(cmd *exec.Cmd) error {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
-	// 只叠加 CREATE_SUSPENDED，保留 newShellCommand 写入的 CmdLine。
-	cmd.SysProcAttr.CreationFlags |= windows.CREATE_SUSPENDED
+	// 只叠加标志位，保留 newShellCommand 写入的 CmdLine。
+	// CREATE_NO_WINDOW：agent 是 GUI 子系统程序、自身没有控制台，启动 cmd.exe
+	// 这类控制台子进程时系统会分配新控制台并弹窗；该标志让控制台不可见，
+	// 输出仍经管道正常回传。
+	cmd.SysProcAttr.CreationFlags |= windows.CREATE_SUSPENDED | windows.CREATE_NO_WINDOW
 	if err := cmd.Start(); err != nil {
 		return err
 	}

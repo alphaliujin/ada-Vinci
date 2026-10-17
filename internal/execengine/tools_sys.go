@@ -36,7 +36,7 @@ func (e *engine) collector() SysCollector {
 }
 
 func (e *engine) processList(ctx context.Context, args json.RawMessage) (any, *rpcError) {
-	procs, err := e.collector().ListProcesses()
+	procs, err := e.collector().ListProcesses(ctx)
 	if err != nil {
 		return nil, &rpcError{Code: ErrCodeInternal, Message: "采集失败: " + err.Error()}
 	}
@@ -50,7 +50,7 @@ func (e *engine) processKill(ctx context.Context, args json.RawMessage) (any, *r
 	if err := json.Unmarshal(args, &p); err != nil || p.PID <= 0 {
 		return nil, &rpcError{Code: -32602, Message: "pid 必填且为正"}
 	}
-	if err := e.collector().KillProcess(p.PID); err != nil {
+	if err := e.collector().KillProcess(ctx, p.PID); err != nil {
 		// 只有明确「不存在」才是 -32003；权限/系统调用失败等归内部错误。
 		if errors.Is(err, errProcNotFound) {
 			return nil, &rpcError{Code: ErrCodeNotFound, Message: err.Error()}
@@ -61,7 +61,7 @@ func (e *engine) processKill(ctx context.Context, args json.RawMessage) (any, *r
 }
 
 func (e *engine) systemInfo(ctx context.Context, args json.RawMessage) (any, *rpcError) {
-	si, err := e.collector().SystemInfo()
+	si, err := e.collector().SystemInfo(ctx)
 	if err != nil {
 		return nil, &rpcError{Code: ErrCodeInternal, Message: "采集失败: " + err.Error()}
 	}

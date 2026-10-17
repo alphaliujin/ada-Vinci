@@ -130,6 +130,58 @@ func TestExecCancelledNotification(t *testing.T) {
 	}
 }
 
+// earlyEOFMarker 管道提前 EOF 测试的唯一标记。
+var earlyEOFMarker = regexp.MustCompile(`\bsleep 30781\b`)
+
+// TestExecTimeoutWhenPipesCloseEarly 回归：sh 的 exec 优化会把自身替换为目标
+// 进程；stdout/stderr 重定向到 /dev/null 后管道立即 EOF，但进程仍在运行。
+// 旧实现管道排空后先停计时器再 Wait，Wait 将永久阻塞。修复后计时器保持到
+// Wait 之后，超时必须仍能杀树并在有限时间内返回。
+func TestExecTimeoutWhenPipesCloseEarly(t *testing.T) {
+	t.Cleanup(func() { killMarkedSleeps(earlyEOFMarker) })
+	e := &engine{w: &ndjsonWriter{w: discardWriter{}}, opts: DefaultOptions().withDefaults()}
+	type out struct {
+		res  any
+		rerr *rpcError
+	}
+	ch := make(chan out, 1)
+	go func() {
+		res, rerr := e.execTool(context.Background(), mustJSON(map[string]any{
+			"command":   "sh -c 'exec sleep 30781 >/dev/null 2>&1'",
+			"timeoutMs": 200,
+		}))
+		ch <- out{res, rerr}
+	}()
+	select {
+	case got := <-ch:
+		if got.rerr == nil || got.rerr.Code != ErrCodeTimeout {
+			t.Fatalf("管道提前 EOF 时期望超时错误: %v", got.rerr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("管道 EOF 后 exec 未返回：计时器被提前停止，Wait 永久阻塞")
+	}
+	time.Sleep(200 * time.Millisecond)
+	survivors, err := markedSleeps(earlyEOFMarker)
+	if err != nil {
+		t.Fatalf("进程表扫描失败: %v", err)
+	}
+	if len(survivors) != 0 {
+		t.Fatalf("杀树后仍有残留进程: %v", survivors)
+	}
+}
+
+// TestExecTimeoutMsOverflow 回归：timeoutMs 乘 time.Millisecond 会溢出为负数，
+// AfterFunc 立即触发，合法命令被误报超时。超大值必须在启动前以 -32602 拒绝。
+func TestExecTimeoutMsOverflow(t *testing.T) {
+	e := &engine{w: &ndjsonWriter{w: discardWriter{}}, opts: DefaultOptions().withDefaults()}
+	_, rerr := e.execTool(context.Background(), mustJSON(map[string]any{
+		"command": "true", "timeoutMs": int64(1) << 43,
+	}))
+	if rerr == nil || rerr.Code != -32602 {
+		t.Fatalf("溢出 timeoutMs 应 -32602: %v", rerr)
+	}
+}
+
 func mustJSON(v any) json.RawMessage {
 	b, _ := json.Marshal(v)
 	return b

@@ -6,7 +6,9 @@ import (
 	"errors"
 	"os"
 	"runtime"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/shirou/gopsutil/v4/process"
 )
@@ -20,14 +22,14 @@ type fakeCollector struct {
 	err    error
 }
 
-func (f *fakeCollector) ListProcesses() ([]ProcessInfo, error) {
+func (f *fakeCollector) ListProcesses(context.Context) ([]ProcessInfo, error) {
 	if f.err != nil {
 		return nil, f.err
 	}
 	return f.procs, nil
 }
 
-func (f *fakeCollector) KillProcess(pid int) error {
+func (f *fakeCollector) KillProcess(_ context.Context, pid int) error {
 	if f.err != nil {
 		return f.err
 	}
@@ -35,12 +37,30 @@ func (f *fakeCollector) KillProcess(pid int) error {
 	return nil
 }
 
-func (f *fakeCollector) SystemInfo() (SysInfo, error) {
+func (f *fakeCollector) SystemInfo(context.Context) (SysInfo, error) {
 	if f.err != nil {
 		return SysInfo{}, f.err
 	}
 	return f.sys, nil
 }
+
+// blockingCollector 阻塞直到 ctx 取消：验证 ctx 确实穿透到采集层。
+// 修复前 SysCollector 无 ctx 参数，这个假实现无法解除阻塞，process_list
+// 会把串行 worker 永久占住。
+type blockingCollector struct {
+	started chan struct{}
+	once    sync.Once
+}
+
+func (b *blockingCollector) ListProcesses(ctx context.Context) ([]ProcessInfo, error) {
+	b.once.Do(func() { close(b.started) })
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (b *blockingCollector) KillProcess(context.Context, int) error { return nil }
+
+func (b *blockingCollector) SystemInfo(context.Context) (SysInfo, error) { return SysInfo{}, nil }
 
 func TestProcessList(t *testing.T) {
 	fc := &fakeCollector{procs: []ProcessInfo{{PID: 1, Name: "init", CPU: 0.5, MemBytes: 1024}}}
@@ -60,6 +80,34 @@ func TestProcessList(t *testing.T) {
 	}
 }
 
+// TestProcessListHonorsContext 回归：取消必须能穿透到采集层并解除阻塞，
+// 否则一个卡住的 ps 调用会永久占用串行 worker。
+func TestProcessListHonorsContext(t *testing.T) {
+	fc := &blockingCollector{started: make(chan struct{})}
+	e := &engine{w: nil, opts: Options{Collector: fc}.withDefaults()}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan *rpcError, 1)
+	go func() {
+		_, rerr := e.processList(ctx, nil)
+		done <- rerr
+	}()
+	select {
+	case <-fc.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("采集未开始")
+	}
+	cancel()
+	select {
+	case rerr := <-done:
+		if rerr == nil || rerr.Code != ErrCodeInternal {
+			t.Fatalf("取消后应返回 -32603: %v", rerr)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ctx 取消后 process_list 仍未返回：ctx 未穿透到采集层")
+	}
+}
+
+// TestProcessListCollectorError 枚举失败一律内部错误。
 func TestProcessListCollectorError(t *testing.T) {
 	fc := &fakeCollector{err: errProcNotFound}
 	e := &engine{w: nil, opts: Options{Collector: fc}.withDefaults()}
@@ -168,7 +216,7 @@ func TestSysToolsRegistered(t *testing.T) {
 // ---- 真实采集器冒烟（不注入 Options.Collector）----
 
 func TestRealCollectorSystemInfo(t *testing.T) {
-	si, err := realCollector.SystemInfo()
+	si, err := realCollector.SystemInfo(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +232,7 @@ func TestRealCollectorSystemInfo(t *testing.T) {
 }
 
 func TestRealCollectorListProcessesContainsSelf(t *testing.T) {
-	procs, err := realCollector.ListProcesses()
+	procs, err := realCollector.ListProcesses(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +260,7 @@ func TestRealCollectorKillNonexistent(t *testing.T) {
 	if found, err := process.PidExists(int32(pid)); err != nil || found {
 		t.Skipf("pid %d 存在或不可判定（err=%v），跳过以免误杀", pid, err)
 	}
-	if err := realCollector.KillProcess(pid); err != errProcNotFound {
+	if err := realCollector.KillProcess(context.Background(), pid); err != errProcNotFound {
 		t.Fatalf("不存在的 pid 应返回 errProcNotFound: %v", err)
 	}
 }

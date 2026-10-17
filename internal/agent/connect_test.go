@@ -114,6 +114,25 @@ func TestConnectVersionMismatchFatal(t *testing.T) {
 	}
 }
 
+func TestConnectMachineMismatchFatal(t *testing.T) {
+	f := newFakeDialer()
+	res := startConnect(&Config{RelayURL: "https://relay.example.com", Token: "t", Name: "n"}, f.dial, 2*time.Second)
+
+	ss := srvSession(t, <-f.srvCh)
+	if _, err := readEvent(ss); err != nil {
+		t.Fatalf("relay 侧读 register: %v", err)
+	}
+	sendJSON(ss, proto.ErrorEvent{Type: "error", Code: "MACHINE_MISMATCH"})
+
+	r := <-res
+	if !errors.Is(r.err, ErrMachineMismatch) {
+		t.Fatalf("期望 ErrMachineMismatch，得到 %v", r.err)
+	}
+	if !IsFatal(r.err) {
+		t.Fatal("MACHINE_MISMATCH 应为致命：token 绑定机器名，重试不可能成功")
+	}
+}
+
 func TestConnectHandshake401Fatal(t *testing.T) {
 	d := func(ctx context.Context, url string, header http.Header) (proto.Transport, error) {
 		return nil, &transport.HandshakeError{Status: 401}

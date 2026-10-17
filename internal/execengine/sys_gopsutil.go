@@ -1,6 +1,7 @@
 package execengine
 
 import (
+	"context"
 	"runtime"
 	"sync"
 
@@ -14,6 +15,8 @@ import (
 // procs 跨 ListProcesses 调用保留每个 PID 的进程对象：process.Processes() 每次
 // 都构造新对象，而 Percent(0) 的瞬时百分比依赖对象内上一次 CPU 时间样本——
 // 不复用对象则永远没有基准，cpu 恒为 0。首次观察到的进程按 gopsutil 语义报 0。
+// 缓存对象只承载采样基准，读取一律走 WithContext(当前请求 ctx)：对象创建时
+// 绑定的旧 ctx 可能已随上一次请求取消。
 type gopsutilCollector struct {
 	mu    sync.Mutex
 	procs map[int32]*process.Process // 上一轮采样对象；消失的 PID 及时清理
@@ -22,8 +25,8 @@ type gopsutilCollector struct {
 // realCollector 生产采集器；测试不替换 Options.Collector 时使用。
 var realCollector SysCollector = &gopsutilCollector{}
 
-func (g *gopsutilCollector) ListProcesses() ([]ProcessInfo, error) {
-	procs, err := process.Processes()
+func (g *gopsutilCollector) ListProcesses(ctx context.Context) ([]ProcessInfo, error) {
+	procs, err := process.ProcessesWithContext(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -43,12 +46,12 @@ func (g *gopsutilCollector) ListProcesses() ([]ProcessInfo, error) {
 		// 注意：即使 name 读取失败也要保留缓存对象（seen 已登记），避免该 PID
 		// 的 CPU 基准反复清零。
 		g.procs[p.Pid] = cp
-		name, err := p.Name()
+		name, err := p.NameWithContext(ctx)
 		if err != nil || name == "" {
 			continue // 权限受限或已退出进程跳过
 		}
-		cpu, _ := cp.Percent(0) // 瞬时百分比：与保留对象上一次样本的差值
-		mem, _ := p.MemoryInfo()
+		cpu, _ := cp.PercentWithContext(ctx, 0) // 瞬时百分比：与保留对象上一次样本的差值
+		mem, _ := p.MemoryInfoWithContext(ctx)
 		var rss int64
 		if mem != nil {
 			rss = int64(mem.RSS)
@@ -63,8 +66,8 @@ func (g *gopsutilCollector) ListProcesses() ([]ProcessInfo, error) {
 	return out, nil
 }
 
-func (g *gopsutilCollector) KillProcess(pid int) error {
-	found, err := process.PidExists(int32(pid))
+func (g *gopsutilCollector) KillProcess(ctx context.Context, pid int) error {
+	found, err := process.PidExistsWithContext(ctx, int32(pid))
 	if err != nil {
 		return err
 	}
@@ -74,8 +77,8 @@ func (g *gopsutilCollector) KillProcess(pid int) error {
 	return killProcessOS(pid)
 }
 
-func (g *gopsutilCollector) SystemInfo() (SysInfo, error) {
-	hi, err := host.Info()
+func (g *gopsutilCollector) SystemInfo(ctx context.Context) (SysInfo, error) {
+	hi, err := host.InfoWithContext(ctx)
 	if err != nil {
 		return SysInfo{}, err
 	}
@@ -88,7 +91,7 @@ func (g *gopsutilCollector) SystemInfo() (SysInfo, error) {
 	// Windows 无 load average 语义：保持 nil（JSON null）。
 	// 注：gopsutil v4 已将 load average 从 host 包移到 load 包（host.LoadAverage 不存在）。
 	if runtime.GOOS != "windows" {
-		la, err := load.Avg()
+		la, err := load.AvgWithContext(ctx)
 		if err == nil {
 			si.LoadAvg = []float64{la.Load1, la.Load5, la.Load15}
 		}

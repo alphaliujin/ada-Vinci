@@ -2,6 +2,7 @@ package execengine
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
@@ -9,6 +10,9 @@ import (
 
 // MaxLineBytes 单条 NDJSON 行上限（spec §4.5）。
 const MaxLineBytes = 64 << 20
+
+// errLineTooLong 序列化后的行超过 MaxLineBytes；调用方可回送小体积错误响应。
+var errLineTooLong = errors.New("execengine: NDJSON 行超过单行上限")
 
 // JSON-RPC 与 MCP 错误码。
 const (
@@ -67,6 +71,11 @@ func (w *ndjsonWriter) send(v any) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
+	}
+	// 读侧扫描器按 MaxLineBytes 限行；写侧超限必须在此拦下，否则对端
+	// bufio.Scanner 报 ErrTooLong 并丢弃整条通道。
+	if len(b)+1 > MaxLineBytes {
+		return errLineTooLong
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()

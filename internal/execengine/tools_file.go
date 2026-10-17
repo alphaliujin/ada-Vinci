@@ -42,7 +42,24 @@ func notFound(path string) *rpcError {
 const (
 	fileReadDefaultLimit = 262144
 	maxFileReadLimit     = 32 << 20 // base64 后 ~42.7 MiB，为 spec §4.5 的 64 MiB 行上限留出 JSON 余量
+	maxFileEditBytes     = 32 << 20 // file_edit 需整文件入内存并做 4x 瞬时拷贝
 )
+
+// statRegular 确认路径存在且是普通文件。FIFO/设备/套接字在 open/read 时
+// 可能无限阻塞，而引擎只有单个串行 worker——必须在打开前拒绝。
+func statRegular(path string) (os.FileInfo, *rpcError) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return nil, notFound(path)
+	}
+	if st.IsDir() {
+		return nil, &rpcError{Code: -32602, Message: "path 是目录: " + path}
+	}
+	if !st.Mode().IsRegular() {
+		return nil, &rpcError{Code: -32602, Message: "仅支持普通文件: " + path}
+	}
+	return st, nil
+}
 
 // clampFileReadLimit 钳制客户端给的 limit：非正取默认值，超上限取上限，
 // 防止 make([]byte, limit) 被任意大值 OOM 或产出超行上限的响应。
@@ -70,12 +87,9 @@ func toolFileRead(e *engine, ctx context.Context, args json.RawMessage) (any, *r
 	if p.Offset < 0 {
 		return nil, &rpcError{Code: -32602, Message: "offset 不得为负"}
 	}
-	st, err := os.Stat(p.Path)
-	if err != nil {
-		return nil, notFound(p.Path)
-	}
-	if st.IsDir() {
-		return nil, &rpcError{Code: -32602, Message: "path 是目录: " + p.Path}
+	st, rerr := statRegular(p.Path)
+	if rerr != nil {
+		return nil, rerr
 	}
 	f, err := os.Open(p.Path)
 	if err != nil {
@@ -86,7 +100,10 @@ func toolFileRead(e *engine, ctx context.Context, args json.RawMessage) (any, *r
 		return nil, &rpcError{Code: -32003, Message: "seek 失败: " + err.Error()}
 	}
 	buf := make([]byte, p.Limit)
-	n, err := f.Read(buf) // 单次读；文件实现保证短读即 EOF 附近
+	// ReadFull 循环读满缓冲区：FUSE/网络盘允许合法短读，单次 Read 会把
+	// 未读完的文件误标 eof:true。
+	n, err := io.ReadFull(f, buf)
+	eof := errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 	if n == 0 && err != nil {
 		if errors.Is(err, io.EOF) {
 			// offset 位于或越过 EOF：0 字节属合法短读，返回空数据而非错误。
@@ -101,7 +118,7 @@ func toolFileRead(e *engine, ctx context.Context, args json.RawMessage) (any, *r
 	return map[string]any{
 		"data":      base64.StdEncoding.EncodeToString(buf[:n]),
 		"totalSize": st.Size(),
-		"eof":       int64(n) < p.Limit,
+		"eof":       eof,
 	}, nil
 }
 
@@ -123,6 +140,10 @@ func toolFileWrite(e *engine, ctx context.Context, args json.RawMessage) (any, *
 	if p.Mode != 0 {
 		mode = fs.FileMode(p.Mode)
 	}
+	// FIFO/设备在 open 阶段会无限阻塞串行 worker；存在且非普通文件时拒绝。
+	if st, err := os.Stat(p.Path); err == nil && !st.Mode().IsRegular() {
+		return nil, &rpcError{Code: -32602, Message: "仅支持普通文件: " + p.Path}
+	}
 	if err := os.WriteFile(p.Path, raw, mode); err != nil {
 		return nil, &rpcError{Code: -32003, Message: "写入失败: " + err.Error()}
 	}
@@ -138,6 +159,14 @@ func toolFileEdit(e *engine, ctx context.Context, args json.RawMessage) (any, *r
 	json.Unmarshal(args, &p)
 	if p.Path == "" || p.OldText == "" {
 		return nil, &rpcError{Code: -32602, Message: "path/oldText 必填"}
+	}
+	st, rerr := statRegular(p.Path)
+	if rerr != nil {
+		return nil, rerr
+	}
+	if st.Size() > maxFileEditBytes {
+		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf(
+			"文件过大（%d 字节，上限 %d），file_edit 需整文件读入", st.Size(), maxFileEditBytes)}
 	}
 	b, err := os.ReadFile(p.Path)
 	if err != nil {
@@ -215,7 +244,9 @@ func toolFileDelete(e *engine, ctx context.Context, args json.RawMessage) (any, 
 	if p.Path == "" {
 		return nil, &rpcError{Code: -32602, Message: "path 必填"}
 	}
-	st, err := os.Stat(p.Path)
+	// Lstat：符号链接按链接本身判定，才能删除指向目录/悬空的链接
+	// （与 file_list 的非跟随语义一致）；os.Stat 会跟随目标导致误判。
+	st, err := os.Lstat(p.Path)
 	if err != nil {
 		return nil, notFound(p.Path)
 	}

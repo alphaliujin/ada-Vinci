@@ -3,6 +3,7 @@
 package execengine
 
 import (
+	"context"
 	"os/exec"
 	"syscall"
 	"testing"
@@ -27,14 +28,14 @@ func TestRealCollectorCPUPercent(t *testing.T) {
 	})
 	pid := cmd.Process.Pid
 
-	gc := &gopsutilCollector{}                    // 独立实例，避免污染服务级 realCollector 缓存
-	if _, err := gc.ListProcesses(); err != nil { // 首次：建立基准
+	gc := &gopsutilCollector{}                                        // 独立实例，避免污染服务级 realCollector 缓存
+	if _, err := gc.ListProcesses(context.Background()); err != nil { // 首次：建立基准
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		time.Sleep(100 * time.Millisecond)
-		procs, err := gc.ListProcesses()
+		procs, err := gc.ListProcesses(context.Background())
 		if err != nil {
 			t.Fatal(err)
 		}

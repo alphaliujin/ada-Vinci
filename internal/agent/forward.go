@@ -52,8 +52,15 @@ func Forward(ctx context.Context, ch *proto.Channel, dialAddr string) error {
 	}()
 	go func() { // TCP → 通道
 		defer wg.Done()
-		io.Copy(ch, conn)
-		ch.Close() // CloseReason(NORMAL)：本端不再写，仍可排空
+		if _, err := io.Copy(ch, conn); err != nil && ctx.Err() == nil {
+			// 上游 TCP 读错误（对端 reset 等）：协议 v1 无专门的上游错误码，
+			// 用 PROTOCOL 作通用异常关闭。以 NORMAL 收尾会把故障伪装成正常
+			// 半关闭，客户端误以为数据已完整送达。
+			ch.CloseReason(proto.CloseProtocol)
+			conn.Close() // 唤醒通道→TCP 方向，否则其 Read/Write 可能永久阻塞
+			return
+		}
+		ch.Close() // 正常 EOF：CloseReason(NORMAL)，本端不再写，仍可排空
 	}()
 	wg.Wait()
 	return nil

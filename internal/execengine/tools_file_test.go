@@ -234,6 +234,26 @@ func TestClampFileReadLimit(t *testing.T) {
 	}
 }
 
+// TestFileEditRejectsOversized 回归：file_edit 需整文件读入并做字符串拷贝，
+// 无上限时大文件可直接 OOM。超限必须在读取前以 -32602 拒绝。
+func TestFileEditRejectsOversized(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "big.bin")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(int64(maxFileEditBytes) + 1); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	f.Close()
+	_, rerr := callTool(t, "file_edit", map[string]any{"path": path, "oldText": "x", "newText": "y"})
+	if rerr == nil || rerr.Code != -32602 {
+		t.Fatalf("超大文件应 -32602: %v", rerr)
+	}
+}
+
 func TestFileNotFoundCode(t *testing.T) {
 	_, rerr := callTool(t, "file_read", map[string]any{"path": "/definitely/not/exist"})
 	if rerr == nil || rerr.Code != ErrCodeNotFound {
