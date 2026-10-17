@@ -258,6 +258,22 @@ func openRoutedChannel(t *testing.T, a *Agent, openPayload string) *proto.Channe
 	return ch
 }
 
+// openRawRoutedChannel 构造内存传输对：agent 侧会话 handler 直接调用 a.route，
+// 返回发起侧原始传输（不建 proto.Session）。用于需要自行记账流控的回归——
+// Session 收到 CLOSE 后会移除通道并丢弃后续 WINDOW（见 openRoutedChannel 注释）。
+func openRawRoutedChannel(t *testing.T, a *Agent, openPayload string) proto.Transport {
+	t.Helper()
+	clientTr, agentTr := proto.PipePair()
+	agentSess := proto.NewSession(agentTr, proto.RoleAcceptor, proto.HandlerFunc(func(ch *proto.Channel, open []byte) error {
+		return a.route(context.Background(), ch, open)
+	}))
+	t.Cleanup(func() { agentSess.Close() })
+	if err := clientTr.Send(proto.Frame{Kind: proto.KindOpen, Channel: 1, Payload: []byte(openPayload)}.Encode()); err != nil {
+		t.Fatalf("发送 OPEN: %v", err)
+	}
+	return clientTr
+}
+
 func TestAcceptRoutingMatrix(t *testing.T) {
 	a := New(&Config{RelayURL: "https://r", Token: "t", Name: "n"}, DefaultOptions())
 
@@ -267,6 +283,17 @@ func TestAcceptRoutingMatrix(t *testing.T) {
 		if err == nil || !isCloseRejected(err) {
 			t.Fatalf("缺 dialAddr 应 CLOSE(0x0003): %v %q", err, b)
 		}
+	})
+
+	// 回归：拒绝路径发完 CLOSE 后必须继续排水。否则超过 256 KiB 初始窗口的
+	// 在途数据永远拿不到 WINDOW 信用，relay 的 client→agent 泵阻塞在 Write。
+	// 这里用原始协议对端而非 openRoutedChannel：后者是 proto.Session，收到
+	// CLOSE 即按 §6.3 移除通道并丢弃其后 WINDOW，其 Channel.Write 在 256 KiB
+	// 初始信用耗尽后必然阻塞，无法观测 agent 是否排水。
+	t.Run("tcp-forward 缺 dialAddr 拒绝后排水", func(t *testing.T) {
+		tr := openRawRoutedChannel(t, a, `{"type":"tcp-forward"}`)
+		expectCloseRejectedFrame(t, tr, 1)
+		floodWithinCredit(t, tr, 1, 512<<10)
 	})
 
 	t.Run("未知类型拒绝", func(t *testing.T) {

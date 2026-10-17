@@ -213,6 +213,27 @@ func TestFileDelete(t *testing.T) {
 	}
 }
 
+// TestClampFileReadLimit 回归：limit 由客户端控制且此前无上限——1<<40 会令
+// make([]byte, limit) 直接 OOM，中等值经 base64 放大后也可能超出 spec §4.5
+// 的 64 MiB NDJSON 行上限（base64 膨胀 4/3）。钳制必须落在 [default, 32 MiB]。
+func TestClampFileReadLimit(t *testing.T) {
+	cases := []struct {
+		in, want int64
+	}{
+		{0, 262144},
+		{-5, 262144},
+		{1024, 1024},
+		{maxFileReadLimit, maxFileReadLimit},
+		{maxFileReadLimit + 1, maxFileReadLimit},
+		{1 << 40, maxFileReadLimit},
+	}
+	for _, c := range cases {
+		if got := clampFileReadLimit(c.in); got != c.want {
+			t.Errorf("clampFileReadLimit(%d) = %d, want %d", c.in, got, c.want)
+		}
+	}
+}
+
 func TestFileNotFoundCode(t *testing.T) {
 	_, rerr := callTool(t, "file_read", map[string]any{"path": "/definitely/not/exist"})
 	if rerr == nil || rerr.Code != ErrCodeNotFound {

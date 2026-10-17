@@ -22,6 +22,10 @@ func Forward(ctx context.Context, ch *proto.Channel, dialAddr string) error {
 	conn, err := d.DialContext(ctx, "tcp", dialAddr)
 	if err != nil {
 		ch.CloseReason(proto.CloseRejected)
+		// 排空对端在途数据：归还流控信用，避免 relay 桥接泵永久阻塞。
+		// 半关闭纪律允许对端收到 CLOSE 后继续发完在途数据；无人读则其
+		// Write 在 256 KiB 初始窗口耗尽后永久挂起（每通道漏一个 relay goroutine）。
+		go io.Copy(io.Discard, ch)
 		return err
 	}
 	defer conn.Close()

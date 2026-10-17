@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"net"
@@ -123,19 +124,111 @@ func TestForwardRoundtrip(t *testing.T) {
 	}
 }
 
+// recvFrameWithin 从原始传输读一帧并解码；3s 界限防回归挂起套件。
+func recvFrameWithin(t *testing.T, tr proto.Transport) proto.Frame {
+	t.Helper()
+	type res struct {
+		b   []byte
+		err error
+	}
+	done := make(chan res, 1)
+	go func() {
+		b, err := tr.Recv()
+		done <- res{b: b, err: err}
+	}()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatalf("传输接收失败: %v", r.err)
+		}
+		f, err := proto.Decode(r.b)
+		if err != nil {
+			t.Fatalf("帧解码失败: %v", err)
+		}
+		return f
+	case <-time.After(3 * time.Second):
+		t.Fatal("等待帧超时（对端拒绝后未排水归还流控信用）")
+		return proto.Frame{}
+	}
+}
+
+// floodWithinCredit 以手工协议对端身份向 ch 发送 total 字节，严格按协议记账：
+// 初始信用 256 KiB，用尽后只在收到 WINDOW 时继续。超出初始窗口的部分没有
+// 真实排水就永远发不出去——这正是本回归要钉的行为。
+//
+// 不用 proto.Session 的 Channel.Write 验证：收到 CLOSE 的一端，Session 按
+// §6.3 移除通道并丢弃其后到达的 WINDOW（internal/proto/session.go KindClose
+// 分支），其 Write 在 256 KiB 后必然永久阻塞，与 agent 是否排水无关。
+func floodWithinCredit(t *testing.T, tr proto.Transport, ch uint32, total int) {
+	t.Helper()
+	credit := int64(proto.InitialWindow)
+	sent := 0
+	buf := make([]byte, proto.MaxPayload)
+	for sent < total {
+		for credit <= 0 {
+			f := recvFrameWithin(t, tr)
+			if f.Kind != proto.KindWindow || f.Channel != ch || len(f.Payload) != 4 {
+				t.Fatalf("等待 WINDOW 时收到 kind=0x%02x ch=%d payload=%d 字节",
+					f.Kind, f.Channel, len(f.Payload))
+			}
+			credit += int64(binary.BigEndian.Uint32(f.Payload))
+		}
+		n := int64(total - sent)
+		if n > credit {
+			n = credit
+		}
+		if n > proto.MaxPayload {
+			n = proto.MaxPayload
+		}
+		if err := tr.Send(proto.Frame{Kind: proto.KindData, Channel: ch, Payload: buf[:n]}.Encode()); err != nil {
+			t.Fatalf("发送 DATA: %v", err)
+		}
+		credit -= n
+		sent += int(n)
+	}
+}
+
+// expectCloseRejectedFrame 读一帧并要求它是 CLOSE(0x0003)。
+func expectCloseRejectedFrame(t *testing.T, tr proto.Transport, ch uint32) {
+	t.Helper()
+	f := recvFrameWithin(t, tr)
+	if f.Kind != proto.KindClose || f.Channel != ch || len(f.Payload) != 2 {
+		t.Fatalf("期待 CLOSE ch=%d，收到 kind=0x%02x ch=%d payload=%d 字节",
+			ch, f.Kind, f.Channel, len(f.Payload))
+	}
+	if reason := binary.BigEndian.Uint16(f.Payload); reason != proto.CloseRejected {
+		t.Fatalf("应 CloseRejected(0x0003)，收到 0x%04x", reason)
+	}
+}
+
+// rawChannelPair 建立一条通道，发起侧返回原始传输（不建 proto.Session）。
+// agent 侧会话随测试清理关闭。
+func rawChannelPair(t *testing.T, openPayload string) (proto.Transport, *proto.Channel) {
+	t.Helper()
+	clientTr, agentTr := proto.PipePair()
+	accepted := make(chan *proto.Channel, 1)
+	agentSess := proto.NewSession(agentTr, proto.RoleAcceptor, proto.HandlerFunc(func(c *proto.Channel, open []byte) error {
+		accepted <- c
+		return nil
+	}))
+	t.Cleanup(func() { agentSess.Close() })
+	if err := clientTr.Send(proto.Frame{Kind: proto.KindOpen, Channel: 1, Payload: []byte(openPayload)}.Encode()); err != nil {
+		t.Fatalf("发送 OPEN: %v", err)
+	}
+	return clientTr, <-accepted
+}
+
 func TestForwardDialFailRejected(t *testing.T) {
-	_, clientCh, accepted := openChannelPair(t)
-	agentCh := <-accepted
+	clientTr, agentCh := rawChannelPair(t, `{"type":"tcp-forward","dialAddr":"127.0.0.1:1"}`)
 	go Forward(context.Background(), agentCh, "127.0.0.1:1") // 无监听，必然拒绝
-	buf := make([]byte, 16)
-	n, err := clientCh.Read(buf)
-	if err == nil {
-		t.Fatalf("应收到 CLOSE 错误，读到 %q", buf[:n])
-	}
-	ce, ok := err.(*proto.CloseError)
-	if !ok || ce.Reason != proto.CloseRejected {
-		t.Fatalf("应 CloseRejected: %v", err)
-	}
+	expectCloseRejectedFrame(t, clientTr, 1)
+
+	// 回归：拒绝路径发完 CLOSE 后必须继续读并丢弃通道数据，否则 > 256 KiB
+	// 初始窗口的在途数据永远拿不到 WINDOW 信用，relay 的 client→agent 泵
+	// 阻塞在 Write 上、goroutine 永久泄漏。半关闭纪律下客户端收到 CLOSE 后
+	// 仍可继续发送其在途数据，因此这里 512 KiB 必须能凭 WINDOW 归还发完。
+	// 修复前 agent 不再读通道：flood 停在 256 KiB 初始信用上，3s 后失败。
+	floodWithinCredit(t, clientTr, 1, 512<<10)
 }
 
 func TestForwardHalfClose(t *testing.T) {

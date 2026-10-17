@@ -141,6 +141,12 @@ func appendLogLine(line string) {
 // SetTimer(250ms) 在 UI 线程周期回调；进入循环前先调用一次完成首帧渲染。
 // 窗口标题由调用方给出（spec §5.2：ada agent — <machineName>）。
 func runUI(title string, onTimer func()) error {
+	// Win32 把 WM_TIMER/WM_PAINT/WM_DESTROY 投递到创建窗口的线程队列：消息循环
+	// 必须固定在同一 OS 线程上。Go 1.27 的 runtime.main 会在 main_main 前解除
+	// 主线程锁定；不重新锁定则 GetMessageW 阻塞期间 goroutine 可迁移到别的线程，
+	// 窗口因收不到消息而冻结。
+	runtime.LockOSThread()
+
 	// spec §5.2：启动即 SYSTEM_AWARE（DPI_AWARENESS_CONTEXT_SYSTEM_AWARE = -2）。
 	// 该导出仅 Win10 1607+ 存在：老系统 Find 失败时静默跳过。
 	if err := pSetProcessDpiAwarenessContext.Find(); err == nil {

@@ -39,6 +39,23 @@ func notFound(path string) *rpcError {
 	return &rpcError{Code: ErrCodeNotFound, Message: "目标不存在: " + path}
 }
 
+const (
+	fileReadDefaultLimit = 262144
+	maxFileReadLimit     = 32 << 20 // base64 后 ~42.7 MiB，为 spec §4.5 的 64 MiB 行上限留出 JSON 余量
+)
+
+// clampFileReadLimit 钳制客户端给的 limit：非正取默认值，超上限取上限，
+// 防止 make([]byte, limit) 被任意大值 OOM 或产出超行上限的响应。
+func clampFileReadLimit(limit int64) int64 {
+	if limit <= 0 {
+		return fileReadDefaultLimit
+	}
+	if limit > maxFileReadLimit {
+		return maxFileReadLimit
+	}
+	return limit
+}
+
 func toolFileRead(e *engine, ctx context.Context, args json.RawMessage) (any, *rpcError) {
 	var p struct {
 		Path   string `json:"path"`
@@ -49,9 +66,7 @@ func toolFileRead(e *engine, ctx context.Context, args json.RawMessage) (any, *r
 	if p.Path == "" {
 		return nil, &rpcError{Code: -32602, Message: "path 必填"}
 	}
-	if p.Limit <= 0 {
-		p.Limit = 262144
-	}
+	p.Limit = clampFileReadLimit(p.Limit)
 	if p.Offset < 0 {
 		return nil, &rpcError{Code: -32602, Message: "offset 不得为负"}
 	}

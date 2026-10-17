@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"math/rand"
 	"sync"
 	"time"
@@ -267,6 +268,8 @@ func (a *Agent) route(ctx context.Context, ch *proto.Channel, open []byte) error
 	case proto.ChannelTypeTCPForward:
 		if p.DialAddr == "" {
 			ch.CloseReason(proto.CloseRejected)
+			// 排空对端在途数据：归还流控信用，避免 relay 桥接泵永久阻塞。
+			go io.Copy(io.Discard, ch)
 			return nil // 「同侧端口」语义只能由客户端填，缺省拒绝
 		}
 		addr := p.DialAddr
