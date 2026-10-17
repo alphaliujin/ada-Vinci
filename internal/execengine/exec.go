@@ -123,7 +123,7 @@ func (e *engine) execTool(ctx context.Context, args json.RawMessage) (any, *rpcE
 	if err1 != nil || err2 != nil {
 		return nil, &rpcError{Code: -32003, Message: "管道创建失败"}
 	}
-	if err := cmd.Start(); err != nil {
+	if err := startExec(cmd); err != nil {
 		return nil, &rpcError{Code: -32003, Message: "启动失败: " + err.Error()}
 	}
 	e.budget = newOutputBudget(e.opts.MaxOutputBytes)
@@ -161,6 +161,7 @@ func (e *engine) execTool(ctx context.Context, args json.RawMessage) (any, *rpcE
 	// 自然结束：关 watcher 防晚到取消误杀（进程已死，killTree 无害，仅状态归属）。
 	close(watchCancel)
 	werr := cmd.Wait()
+	afterWait(cmd) // 平台收尾：windows 关闭作业句柄（kill-on-close 清理遗留后代）
 	if timedOut.Load() {
 		return nil, &rpcError{Code: ErrCodeTimeout, Message: fmt.Sprintf("exec 超时（%d ms），进程树已终止", p.TimeoutMs)}
 	}

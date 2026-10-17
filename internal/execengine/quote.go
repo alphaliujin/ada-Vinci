@@ -12,21 +12,44 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// windowsQuote Windows MSVCRT 命令行参数转义：
-// 需加引号条件：空、含空格/制表/引号、或以 \ 结尾；内部 " 翻倍；尾部 \ 翻倍。
+// windowsQuote Windows MSVCRT 命令行参数转义（规则见 MS 文档 "Parsing C
+// Command-Line Arguments"；args 经 cmd → CreateProcess → 各程序 CRT argv 解析）：
+//   - 空串、含空白/引号、或以 \ 结尾的参数整体加双引号；
+//   - 引号前的连续反斜杠翻倍，引号本身用 \" 转义（a\"b → "a\\\"b"）；
+//   - 闭引号前的尾部反斜杠翻倍；其余反斜杠原样保留。
+//
+// Task 8 曾只翻倍引号、不翻倍其前反斜杠，导致 a\"b 在 MSVCRT 解析下多出
+// 转义语义；这里补全规则（引号改 \" 形式），否则含反斜杠+引号的参数无法回读。
 func windowsQuote(s string) string {
 	needQuotes := s == "" || strings.ContainsAny(s, " \t\"") || strings.HasSuffix(s, `\`)
 	if !needQuotes {
 		return s
 	}
-	// 统计尾部反斜杠数
-	n := 0
-	for i := len(s) - 1; i >= 0 && s[i] == '\\'; i-- {
-		n++
+	var b strings.Builder
+	b.Grow(len(s) + 2)
+	b.WriteByte('"')
+	nBackslashes := 0 // 当前连续反斜杠数（字面量已写出，引号前需再翻一倍）
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; c {
+		case '\\':
+			nBackslashes++
+			b.WriteByte('\\')
+		case '"':
+			// 引号前反斜杠翻倍，再以 \" 转义引号本身。
+			for j := 0; j < nBackslashes; j++ {
+				b.WriteByte('\\')
+			}
+			b.WriteString(`\"`)
+			nBackslashes = 0
+		default:
+			nBackslashes = 0
+			b.WriteByte(c)
+		}
 	}
-	quoted := strings.ReplaceAll(s, `"`, `""`)
-	if n > 0 {
-		quoted += strings.Repeat(`\`, n) // 尾部 \ 在闭引号前翻倍
+	// 尾部反斜杠在闭引号前翻倍。
+	for j := 0; j < nBackslashes; j++ {
+		b.WriteByte('\\')
 	}
-	return `"` + quoted + `"`
+	b.WriteByte('"')
+	return b.String()
 }

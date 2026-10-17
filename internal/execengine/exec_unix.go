@@ -29,6 +29,12 @@ func newShellCommand(line string) *exec.Cmd {
 	return cmd
 }
 
+// startExec 启动进程（unix 直接启动；windows 需先挂起建作业再恢复）。
+func startExec(cmd *exec.Cmd) error { return cmd.Start() }
+
+// afterWait 平台收尾钩子（unix 无额外资源）。
+func afterWait(cmd *exec.Cmd) {}
+
 // killTree 进程组整体 SIGKILL。
 func killTree(pid int) {
 	_ = syscall.Kill(-pid, syscall.SIGKILL)
