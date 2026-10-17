@@ -3,9 +3,12 @@ package execengine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"runtime"
 	"testing"
+
+	"github.com/shirou/gopsutil/v4/process"
 )
 
 // fakeCollector 假采集器：测试注入，绝不触碰真实进程。
@@ -61,8 +64,9 @@ func TestProcessListCollectorError(t *testing.T) {
 	fc := &fakeCollector{err: errProcNotFound}
 	e := &engine{w: nil, opts: Options{Collector: fc}.withDefaults()}
 	_, rerr := e.processList(context.Background(), nil)
-	if rerr == nil || rerr.Code != -32003 {
-		t.Fatalf("采集失败应返回 -32003: %v", rerr)
+	// 枚举失败一律内部错误，绝不为「目标不存在」。
+	if rerr == nil || rerr.Code != ErrCodeInternal {
+		t.Fatalf("采集失败应返回 -32603: %v", rerr)
 	}
 }
 
@@ -85,6 +89,16 @@ func TestProcessKillAndNotFound(t *testing.T) {
 	}
 	if len(fcErr.killed) != 0 {
 		t.Fatalf("失败路径不得记录 killed: %v", fcErr.killed)
+	}
+}
+
+func TestProcessKillOtherErrorIsInternal(t *testing.T) {
+	// 非「不存在」的结束失败（权限/系统调用）→ -32603，而非 -32003。
+	fcErr := &fakeCollector{err: errors.New("operation not permitted")}
+	e := &engine{w: nil, opts: Options{Collector: fcErr}.withDefaults()}
+	_, rerr := e.processKill(context.Background(), mustJSON(map[string]any{"pid": 42}))
+	if rerr == nil || rerr.Code != ErrCodeInternal {
+		t.Fatalf("结束失败应返回 -32603: %v", rerr)
 	}
 }
 
@@ -132,8 +146,8 @@ func TestSystemInfoCollectorError(t *testing.T) {
 	fc := &fakeCollector{err: errProcNotFound}
 	e := &engine{w: nil, opts: Options{Collector: fc}.withDefaults()}
 	_, rerr := e.systemInfo(context.Background(), nil)
-	if rerr == nil || rerr.Code != -32003 {
-		t.Fatalf("采集失败应返回 -32003: %v", rerr)
+	if rerr == nil || rerr.Code != ErrCodeInternal {
+		t.Fatalf("采集失败应返回 -32603: %v", rerr)
 	}
 }
 
@@ -193,7 +207,12 @@ func TestRealCollectorListProcessesContainsSelf(t *testing.T) {
 
 func TestRealCollectorKillNonexistent(t *testing.T) {
 	// 只用必然不存在的 pid 验证错误分岔，绝不触碰真实进程。
-	if err := realCollector.KillProcess(1 << 30); err != errProcNotFound {
+	// 1<<30 在结构上是合法 PID（Windows 尤其如此），先做存在性前置检查。
+	const pid = 1 << 30
+	if found, err := process.PidExists(int32(pid)); err != nil || found {
+		t.Skipf("pid %d 存在或不可判定（err=%v），跳过以免误杀", pid, err)
+	}
+	if err := realCollector.KillProcess(pid); err != errProcNotFound {
 		t.Fatalf("不存在的 pid 应返回 errProcNotFound: %v", err)
 	}
 }

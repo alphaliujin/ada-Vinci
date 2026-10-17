@@ -15,6 +15,7 @@ const (
 	ErrCodeTimeout   = -32001 // exec 超时/取消，进程树已终止
 	ErrCodeNotUnique = -32002 // file_edit oldText 非唯一
 	ErrCodeNotFound  = -32003 // 目标不存在（文件/进程）
+	ErrCodeInternal  = -32603 // JSON-RPC 内部错误（采集/结束进程失败等）
 )
 
 // mcpProtocolVersion exec 通道 MCP 协议版本，恒定返回不协商。
