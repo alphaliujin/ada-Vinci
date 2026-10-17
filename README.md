@@ -7,6 +7,41 @@
 - 线上协议：`protocol.md`（Go/Swift 双实现的契约）
 - 进度：P0 ✓（协议 + Go 帧库）、P1 ✓（中继 ada-relay：TLS 三模式、token 鉴权、盲桥接、仪表盘+SSE、管理 API）；下一步 P2（Win/Linux agent）
 
+## Agent（Windows / Linux）
+
+### 配置
+
+exe 同目录 `ada-agent.json`：
+
+```json
+{"relayURL": "https://your-relay.example.com", "token": "机器token", "name": "web-server"}
+```
+
+命令行覆盖：`-config <path>` `-relay <url>` `-token <tok>` `-name <n>`。
+
+### 构建
+
+Windows（无控制台窗口）：
+
+```bash
+GOOS=windows GOARCH=amd64 go build -ldflags "-H=windowsgui -X github.com/alpha/ada-vinci/internal/agent.Version=$(git describe --tags --always)" -o ada-agent.exe ./agent/windows
+```
+
+Linux：
+
+```bash
+GOOS=linux GOARCH=amd64 go build -ldflags "-X github.com/alpha/ada-vinci/internal/agent.Version=$(git describe --tags --always)" -o ada-agent ./agent/linux
+```
+
+### 运行
+
+- Windows：双击或命令行启动；日志见窗口与同目录 `ada-agent.log`
+- Linux：`./ada-agent`；SSH 会话掉线即退出，持久运行建议 `tmux` 或 `systemd --user`
+
+### MCP 工具
+
+exec（流式）/ file_read / file_write / file_edit / file_list / file_stat / file_delete / process_list / process_kill / system_info——契约见 protocol.md §10.1。
+
 ## 开发
 
     go build ./...
