@@ -63,6 +63,29 @@ func TestFileWriteReadRoundtrip(t *testing.T) {
 	}
 }
 
+func TestFileWriteEmptyData(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "empty.bin")
+	// 预写内容：空 data（空字节的合法 base64）应截断为 0 字节。
+	os.WriteFile(path, []byte("stale"), 0o644)
+	m := mustResult(t, "file_write", map[string]any{"path": path, "data": ""})
+	if m["written"].(float64) != 0 {
+		t.Fatalf("空 data 应 written=0: %v", m)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("文件应存在: %v", err)
+	}
+	if st.Size() != 0 {
+		t.Fatalf("应截断为 0 字节: %d", st.Size())
+	}
+	// 缺 data 键仍应报 -32602。
+	_, rerr := callTool(t, "file_write", map[string]any{"path": filepath.Join(dir, "x.bin")})
+	if rerr == nil || rerr.Code != -32602 {
+		t.Fatalf("缺 data 应 -32602: %v", rerr)
+	}
+}
+
 func TestFileReadPagination(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "p.bin")
@@ -113,6 +136,21 @@ func TestFileEditUnique(t *testing.T) {
 	_, rerr := callTool(t, "file_edit", map[string]any{"path": path, "oldText": "foo", "newText": "x"})
 	if rerr == nil || rerr.Code != ErrCodeNotUnique {
 		t.Fatalf("非唯一应 -32002: %v", rerr)
+	}
+}
+
+func TestFileEditZeroMatches(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "e0.txt")
+	os.WriteFile(path, []byte("foo bar"), 0o644)
+	// 零匹配也属"非唯一匹配"（spec §4.2：strings.Count==1 才允许），应 -32002。
+	_, rerr := callTool(t, "file_edit", map[string]any{"path": path, "oldText": "zzz", "newText": "x"})
+	if rerr == nil || rerr.Code != ErrCodeNotUnique {
+		t.Fatalf("零匹配应 -32002: %v", rerr)
+	}
+	b, _ := os.ReadFile(path)
+	if string(b) != "foo bar" {
+		t.Fatalf("零匹配不应改动文件: %q", b)
 	}
 }
 

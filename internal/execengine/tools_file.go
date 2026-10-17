@@ -92,15 +92,15 @@ func toolFileRead(ctx context.Context, args json.RawMessage) (any, *rpcError) {
 
 func toolFileWrite(ctx context.Context, args json.RawMessage) (any, *rpcError) {
 	var p struct {
-		Path string `json:"path"`
-		Data string `json:"data"`
-		Mode uint32 `json:"mode"`
+		Path string  `json:"path"`
+		Data *string `json:"data"` // 指针：区分"缺键"与合法的空 base64（""）
+		Mode uint32  `json:"mode"`
 	}
 	json.Unmarshal(args, &p)
-	if p.Path == "" || p.Data == "" {
+	if p.Path == "" || p.Data == nil {
 		return nil, &rpcError{Code: -32602, Message: "path/data 必填"}
 	}
-	raw, err := base64.StdEncoding.DecodeString(p.Data)
+	raw, err := base64.StdEncoding.DecodeString(*p.Data)
 	if err != nil {
 		return nil, &rpcError{Code: -32602, Message: "data 非合法 base64"}
 	}
@@ -130,7 +130,8 @@ func toolFileEdit(ctx context.Context, args json.RawMessage) (any, *rpcError) {
 	}
 	switch n := strings.Count(string(b), p.OldText); n {
 	case 0:
-		return nil, notFound(p.Path + "（oldText 未出现）")
+		// spec §4.2：仅 strings.Count==1 允许；零匹配同样归 -32002。
+		return nil, &rpcError{Code: ErrCodeNotUnique, Message: "oldText 未在文件中出现（-32002：需唯一匹配）"}
 	case 1:
 		nb := strings.Replace(string(b), p.OldText, p.NewText, 1)
 		if err := os.WriteFile(p.Path, []byte(nb), 0o644); err != nil {
