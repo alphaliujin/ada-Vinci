@@ -147,6 +147,7 @@ func (s *Server) handleKick(w http.ResponseWriter, r *http.Request) {
 // AdminHandler 管理 API 路由（SSE 与仪表盘静态页由 Task 9/10 挂载）。
 func (s *Server) AdminHandler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", s.handleDashboard)
 	mux.HandleFunc("POST /api/login", s.handleLogin)
 	mux.HandleFunc("POST /api/logout", s.handleLogout)
 	mux.HandleFunc("GET /api/machines", s.adminAuth(s.handleMachines))

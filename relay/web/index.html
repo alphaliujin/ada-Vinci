@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>ada-relay 仪表盘</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root { color-scheme: dark; }
+body { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; margin: 0; background: #14161a; color: #d7dde5; }
+header { display: flex; justify-content: space-between; align-items: center; padding: 12px 20px; border-bottom: 1px solid #2a2f37; }
+h1 { font-size: 15px; margin: 0; font-weight: 600; }
+main { padding: 20px; display: grid; gap: 28px; }
+h2 { font-size: 13px; color: #8b95a3; margin: 0 0 8px; font-weight: 600; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid #23272e; }
+th { color: #8b95a3; font-weight: 500; }
+button { font: inherit; background: #23272e; color: #d7dde5; border: 1px solid #39404a; border-radius: 6px; padding: 3px 10px; cursor: pointer; }
+button:hover { background: #2c323b; }
+button.danger:hover { background: #4a2626; border-color: #7a3a3a; }
+#status { font-size: 12px; color: #8b95a3; margin-right: 10px; }
+.empty { color: #5b6470; padding: 10px; }
+#login { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(10,12,15,.85); }
+#login form { background: #1b1f25; border: 1px solid #2a2f37; border-radius: 10px; padding: 24px; display: grid; gap: 12px; min-width: 320px; }
+#login input { font: inherit; padding: 8px 10px; background: #14161a; color: inherit; border: 1px solid #39404a; border-radius: 6px; }
+#login .err { color: #e06c6c; font-size: 12px; min-height: 1em; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ada-relay</h1>
+  <div><span id="status">连接中…</span><button id="logout">退出</button></div>
+</header>
+<main>
+  <section><h2>机器（agents）</h2><div id="machines"></div></section>
+  <section><h2>客户端（clients）</h2><div id="clients"></div></section>
+</main>
+<div id="login"><form id="loginForm">
+  <h2>管理员登录</h2>
+  <input id="token" type="password" placeholder="admin token" autocomplete="current-password" required>
+  <div class="err" id="loginErr"></div>
+  <button type="submit">登录</button>
+</form></div>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+let es = null;
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, (c) =>
+    ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+function fmtBytes(n) {
+  if (n < 1024) return n + " B";
+  if (n < 1048576) return (n / 1024).toFixed(1) + " KiB";
+  return (n / 1048576).toFixed(2) + " MiB";
+}
+function secs(n) {
+  if (n < 60) return n + "s";
+  if (n < 3600) return Math.floor(n / 60) + "m" + (n % 60 ? (n % 60) + "s" : "");
+  return Math.floor(n / 3600) + "h" + Math.floor((n % 3600) / 60) + "m";
+}
+
+function renderMachines(ms) {
+  if (!ms.length) { $("machines").innerHTML = '<div class="empty">无机器在线</div>'; return; }
+  let h = "<table><tr><th>名称</th><th>系统</th><th>版本</th><th>地址</th><th>已连</th><th>心跳</th><th>入/出</th><th>通道</th><th></th></tr>";
+  for (const m of ms) {
+    h += "<tr>"
+      + "<td>" + esc(m.name) + "</td>"
+      + "<td>" + esc(m.os + "/" + m.arch) + "</td>"
+      + "<td>" + esc(m.agentVersion) + "</td>"
+      + "<td>" + esc(m.remoteAddr) + "</td>"
+      + "<td>" + secs(m.connectedForSec) + "</td>"
+      + "<td>" + secs(m.lastPongAgoSec) + "前</td>"
+      + "<td>" + fmtBytes(m.bytesToAgent) + " / " + fmtBytes(m.bytesToClient) + "</td>"
+      + "<td>" + m.channels + "</td>"
+      + '<td><button class="danger" data-kick="' + esc(m.name) + '">踢下线</button></td>'
+      + "</tr>";
+  }
+  $("machines").innerHTML = h + "</table>";
+  for (const b of document.querySelectorAll("[data-kick]")) {
+    b.addEventListener("click", () => kick(b.dataset.kick));
+  }
+}
+
+function renderClients(cs) {
+  if (!cs.length) { $("clients").innerHTML = '<div class="empty">无客户端在线</div>'; return; }
+  let h = "<table><tr><th>ID</th><th>地址</th><th>已连</th><th>出/入</th><th>通道</th></tr>";
+  for (const c of cs) {
+    h += "<tr>"
+      + "<td>" + esc(c.id) + "</td>"
+      + "<td>" + esc(c.remoteAddr) + "</td>"
+      + "<td>" + secs(c.connectedForSec) + "</td>"
+      + "<td>" + fmtBytes(c.bytesOut) + " / " + fmtBytes(c.bytesIn) + "</td>"
+      + "<td>" + c.channels + "</td>"
+      + "</tr>";
+  }
+  $("clients").innerHTML = h + "</table>";
+}
+
+function connect() {
+  if (es) es.close();
+  es = new EventSource("/api/events");
+  es.onopen = () => { $("status").textContent = "已连接"; };
+  es.addEventListener("state", (e) => {
+    const snap = JSON.parse(e.data);
+    renderMachines(snap.machines || []);
+    renderClients(snap.clients || []);
+  });
+  es.onerror = () => { $("status").textContent = "重连中…"; };
+}
+
+async function kick(name) {
+  if (!confirm("踢掉机器 " + name + "？")) return;
+  await fetch("/api/machines/" + encodeURIComponent(name) + "/kick", { method: "POST" });
+}
+
+$("loginForm").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  $("loginErr").textContent = "";
+  const resp = await fetch("/api/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token: $("token").value }),
+  });
+  if (resp.status === 204) {
+    $("login").style.display = "none";
+    $("token").value = "";
+    connect();
+  } else {
+    $("loginErr").textContent = "token 无效";
+  }
+});
+
+$("logout").addEventListener("click", async () => {
+  await fetch("/api/logout", { method: "POST" });
+  location.reload();
+});
+
+(async () => {
+  const resp = await fetch("/api/machines");
+  if (resp.status === 401) {
+    $("login").style.display = "flex";
+    return;
+  }
+  connect();
+})();
+</script>
+</body>
+</html>
