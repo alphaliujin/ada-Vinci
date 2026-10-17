@@ -25,6 +25,11 @@ func Forward(ctx context.Context, ch *proto.Channel, dialAddr string) error {
 		return err
 	}
 	defer conn.Close()
+	// ctx 取消（会话死亡/上层收尾）必须有界终止泵：关闭拨号连接以唤醒阻塞在
+	// conn.Read 的 TCP→通道方向。通道侧由上层 kill 后以 EOF 结束，但拨号连接
+	// 只有 Forward 持有，对端读到 FIN 后仍活着不发不收时 Read 会永久阻塞。
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
 
 	var wg sync.WaitGroup
 	wg.Add(2)
