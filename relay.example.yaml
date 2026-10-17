@@ -1,0 +1,31 @@
+# ada-relay 示例配置：复制为 relay.yaml 后修改。
+# 所有 token 用 openssl rand -hex 32 生成（每台机器一个独立 token）。
+listen: "0.0.0.0:443"
+admin_listen: "127.0.0.1:8080"   # 管理面永远只绑本机（SSH 隧道/反代访问）
+
+tls:
+  mode: autocert                  # autocert | files | off
+  hosts: ["relay.example.com"]    # autocert 必须列出全部对外域名
+  cache_dir: /var/lib/ada-relay/autocert
+  # mode: files 时：
+  # cert_file: /etc/ada-relay/cert.pem
+  # key_file: /etc/ada-relay/key.pem
+
+auth:
+  client_token: "REPLACE_openssl_rand_hex_32"
+  admin_token: "REPLACE_openssl_rand_hex_32"
+  machines:
+    web-server: "REPLACE_openssl_rand_hex_32"
+    dev-mac: "REPLACE_openssl_rand_hex_32"
+
+limits:
+  max_connections: 64
+  max_channels_per_conn: 256
+
+keepalive:
+  interval: 30s
+  timeout: 60s
+  register_timeout: 10s
+
+log:
+  level: info
