@@ -5,7 +5,7 @@
 
 - 设计文档：`docs/superpowers/specs/2026-10-16-ada-vinci-design.md`
 - 线上协议：`protocol.md`（Go/Swift 双实现的契约）
-- 进度：P0 ✓（协议 + Go 帧库）、P1 ✓（中继 ada-relay：TLS 三模式、token 鉴权、盲桥接、仪表盘+SSE、管理 API）；下一步 P2（Win/Linux agent）
+- 进度：P0 ✓（协议 + Go 帧库）、P1 ✓（中继 ada-relay：TLS 三模式、token 鉴权、盲桥接、仪表盘+SSE、管理 API）；P2 代码完成（Win/Linux agent，真机验收待执行）
 
 ## Agent（Windows / Linux）
 
