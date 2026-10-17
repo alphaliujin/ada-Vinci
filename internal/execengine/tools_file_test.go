@@ -19,7 +19,7 @@ func callTool(t *testing.T, name string, args map[string]any) (map[string]any, *
 		t.Fatalf("工具 %s 未注册", name)
 	}
 	b, _ := json.Marshal(args)
-	res, rerr := te.h(context.Background(), b)
+	res, rerr := te.h(&engine{}, context.Background(), b)
 	if rerr != nil {
 		return nil, rerr
 	}

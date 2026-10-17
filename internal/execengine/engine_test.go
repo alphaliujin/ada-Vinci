@@ -124,7 +124,7 @@ func TestRequestsSerialized(t *testing.T) {
 	p := startEngine(t, DefaultOptions())
 	p.call(1, "initialize", map[string]any{"protocolVersion": "2025-06-18"})
 	// 慢工具：注册临时工具（测试内注册，结束后无法反注册——测试进程隔离，可接受）
-	registerTool("slow", "慢工具", []byte(`{"type":"object"}`), func(ctx context.Context, args json.RawMessage) (any, *rpcError) {
+	registerTool("slow", "慢工具", []byte(`{"type":"object"}`), func(e *engine, ctx context.Context, args json.RawMessage) (any, *rpcError) {
 		time.Sleep(150 * time.Millisecond)
 		return map[string]any{"done": true}, nil
 	})

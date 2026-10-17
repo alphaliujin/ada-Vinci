@@ -29,9 +29,9 @@ func (o Options) withDefaults() Options {
 	return o
 }
 
-// toolHandler 工具处理函数；结果直接作为 tools/call 的 result 序列化
-// （protocol.md §10.1 契约对象，非 MCP content 格式）。
-type toolHandler func(ctx context.Context, args json.RawMessage) (any, *rpcError)
+// toolHandler 工具处理函数；e 提供 writer/opts 等引擎上下文，结果直接作为
+// tools/call 的 result 序列化（protocol.md §10.1 契约对象，非 MCP content 格式）。
+type toolHandler func(e *engine, ctx context.Context, args json.RawMessage) (any, *rpcError)
 
 type toolEntry struct {
 	desc   string
@@ -120,8 +120,9 @@ func Serve(ctx context.Context, rw io.ReadWriter, opts Options) error {
 }
 
 type engine struct {
-	w    *ndjsonWriter
-	opts Options
+	w      *ndjsonWriter
+	opts   Options
+	budget *outputBudget // execTool 运行期赋值；两条流 goroutine 共享
 
 	mu       sync.Mutex
 	inFlight map[string]context.CancelFunc // key = 原始 id 字节串
@@ -189,7 +190,7 @@ func (e *engine) toolCall(ctx context.Context, r rpcRequest) {
 		delete(e.inFlight, key)
 		e.mu.Unlock()
 	}()
-	res, rerr := te.h(cctx, p.Arguments)
+	res, rerr := te.h(e, cctx, p.Arguments)
 	e.reply(r.ID, res, rerr)
 }
 

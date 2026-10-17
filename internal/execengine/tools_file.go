@@ -39,7 +39,7 @@ func notFound(path string) *rpcError {
 	return &rpcError{Code: ErrCodeNotFound, Message: "目标不存在: " + path}
 }
 
-func toolFileRead(ctx context.Context, args json.RawMessage) (any, *rpcError) {
+func toolFileRead(e *engine, ctx context.Context, args json.RawMessage) (any, *rpcError) {
 	var p struct {
 		Path   string `json:"path"`
 		Offset int64  `json:"offset"`
@@ -90,7 +90,7 @@ func toolFileRead(ctx context.Context, args json.RawMessage) (any, *rpcError) {
 	}, nil
 }
 
-func toolFileWrite(ctx context.Context, args json.RawMessage) (any, *rpcError) {
+func toolFileWrite(e *engine, ctx context.Context, args json.RawMessage) (any, *rpcError) {
 	var p struct {
 		Path string  `json:"path"`
 		Data *string `json:"data"` // 指针：区分"缺键"与合法的空 base64（""）
@@ -114,7 +114,7 @@ func toolFileWrite(ctx context.Context, args json.RawMessage) (any, *rpcError) {
 	return map[string]any{"written": len(raw)}, nil
 }
 
-func toolFileEdit(ctx context.Context, args json.RawMessage) (any, *rpcError) {
+func toolFileEdit(e *engine, ctx context.Context, args json.RawMessage) (any, *rpcError) {
 	var p struct {
 		Path    string `json:"path"`
 		OldText string `json:"oldText"`
@@ -143,7 +143,7 @@ func toolFileEdit(ctx context.Context, args json.RawMessage) (any, *rpcError) {
 	}
 }
 
-func toolFileList(ctx context.Context, args json.RawMessage) (any, *rpcError) {
+func toolFileList(e *engine, ctx context.Context, args json.RawMessage) (any, *rpcError) {
 	var p struct {
 		Path string `json:"path"`
 	}
@@ -172,7 +172,7 @@ func toolFileList(ctx context.Context, args json.RawMessage) (any, *rpcError) {
 	return map[string]any{"entries": entries}, nil
 }
 
-func toolFileStat(ctx context.Context, args json.RawMessage) (any, *rpcError) {
+func toolFileStat(e *engine, ctx context.Context, args json.RawMessage) (any, *rpcError) {
 	var p struct {
 		Path string `json:"path"`
 	}
@@ -192,7 +192,7 @@ func toolFileStat(ctx context.Context, args json.RawMessage) (any, *rpcError) {
 	}, nil
 }
 
-func toolFileDelete(ctx context.Context, args json.RawMessage) (any, *rpcError) {
+func toolFileDelete(e *engine, ctx context.Context, args json.RawMessage) (any, *rpcError) {
 	var p struct {
 		Path string `json:"path"`
 	}
