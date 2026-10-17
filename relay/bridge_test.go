@@ -57,15 +57,7 @@ func firstDiff(a, b []byte) int {
 // 持续读到 EOF/错误后回 CLOSE，解开对侧泵。
 func drainAndEcho(t *testing.T, ch *proto.Channel) {
 	t.Helper()
-	go func() {
-		buf := make([]byte, 4096)
-		for {
-			if _, err := ch.Read(buf); err != nil {
-				ch.Close()
-				return
-			}
-		}
-	}()
+	go drainAndEchoSync(t, ch)
 }
 
 // waitChannel 等假 agent 收到入站通道。
