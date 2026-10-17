@@ -63,9 +63,10 @@ func (cs *connState) session() *proto.Session {
 
 // Server 中继服务。测试可直接以 127.0.0.1:0 明文驱动（TLS 由 main.go 套 tls.NewListener）。
 type Server struct {
-	cfg *Config
-	log *slog.Logger
-	reg *Registry
+	cfg   *Config
+	log   *slog.Logger
+	reg   *Registry
+	admin *adminStore
 
 	conns atomic.Int64 // 当前连接数（全局上限）
 
@@ -80,6 +81,7 @@ func NewServer(cfg *Config, logger *slog.Logger) *Server {
 		cfg:      cfg,
 		log:      logger,
 		reg:      NewRegistry(),
+		admin:    newAdminStore(adminSessionTTL),
 		sessions: map[*proto.Session]struct{}{},
 	}
 }

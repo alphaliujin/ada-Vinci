@@ -69,8 +69,17 @@ func startRelay(t *testing.T, mutate func(*Config)) *testRelay {
 			t.Logf("ServeWS 退出: %v", err)
 		}
 	}()
+	adm, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		if err := srv.ServeAdmin(adm); err != nil {
+			t.Logf("ServeAdmin 退出: %v", err)
+		}
+	}()
 	t.Cleanup(srv.Close)
-	return &testRelay{srv: srv, wsURL: "ws://" + ln.Addr().String()}
+	return &testRelay{srv: srv, wsURL: "ws://" + ln.Addr().String(), adminURL: "http://" + adm.Addr().String()}
 }
 
 // dialWS 以 Bearer token 连接端点并返回传输（失败即 fatal）。
