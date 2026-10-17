@@ -151,6 +151,7 @@ func (s *Server) AdminHandler() http.Handler {
 	mux.HandleFunc("POST /api/logout", s.handleLogout)
 	mux.HandleFunc("GET /api/machines", s.adminAuth(s.handleMachines))
 	mux.HandleFunc("GET /api/clients", s.adminAuth(s.handleClients))
+	mux.HandleFunc("GET /api/events", s.adminAuth(s.handleEvents))
 	mux.HandleFunc("POST /api/machines/{name}/kick", s.adminAuth(s.handleKick))
 	return mux
 }

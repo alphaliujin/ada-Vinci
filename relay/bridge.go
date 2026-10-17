@@ -46,10 +46,12 @@ func (s *Server) clientConnHandler(cs *connState) proto.HandlerFunc {
 
 		if m.attach(cs.entry.id) {
 			s.sendEvent(m.sess, proto.AttachEvent{Type: "attach", Client: cs.entry.id, Channels: 1})
+			s.notifyState()
 		}
 		defer func() {
 			if m.detach(cs.entry.id) {
 				s.sendEvent(m.sess, proto.DetachEvent{Type: "detach", Client: cs.entry.id})
+				s.notifyState()
 			}
 		}()
 

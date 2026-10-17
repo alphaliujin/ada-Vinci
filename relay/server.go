@@ -74,16 +74,24 @@ type Server struct {
 	sessions map[*proto.Session]struct{}
 	srvWS    *http.Server
 	srvAdmin *http.Server // Task 8 起赋值
+
+	hub           *eventHub
+	notifyMu      sync.Mutex
+	notifyPending bool
+	sseTick       atomic.Int64 // SSE 周期快照间隔（纳秒；测试可调）
 }
 
 func NewServer(cfg *Config, logger *slog.Logger) *Server {
-	return &Server{
+	s := &Server{
 		cfg:      cfg,
 		log:      logger,
 		reg:      NewRegistry(),
 		admin:    newAdminStore(adminSessionTTL),
+		hub:      newEventHub(),
 		sessions: map[*proto.Session]struct{}{},
 	}
+	s.sseTick.Store(int64(5 * time.Second))
+	return s
 }
 
 func (s *Server) trackSession(sess *proto.Session) {
@@ -116,7 +124,9 @@ func (s *Server) Close() {
 
 	for _, srv := range srvs {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = srv.Shutdown(ctx)
+		if err := srv.Shutdown(ctx); err != nil {
+			srv.Close() // 有 SSE 等长连接未退：超时后强断
+		}
 		cancel()
 	}
 	for _, sess := range sessions {
@@ -235,6 +245,7 @@ func (s *Server) handleWS(endpointRole string) http.HandlerFunc {
 		} else {
 			s.reg.RemoveClient(cs.entry.id)
 		}
+		s.notifyState()
 		s.log.Info("连接断开", "role", endpointRole, "remote", remoteAddr, "conn", connID)
 	}
 }
@@ -284,6 +295,7 @@ func (s *Server) awaitRegister(sess *proto.Session, role, tokenMachine, connID, 
 			s.log.Info("机器重连顶替", "machine", tokenMachine, "oldConn", old.connID)
 			old.sess.Close()
 		}
+		s.notifyState()
 		s.sendEvent(sess, proto.RegisteredEvent{
 			Type: "registered", ProtoVersion: proto.ProtoVersion,
 			MachineName: tokenMachine, Attached: entry.hasChannels(),
@@ -299,6 +311,7 @@ func (s *Server) awaitRegister(sess *proto.Session, role, tokenMachine, connID, 
 		entry := newClientEntry("client-"+randomID4(), sess, remoteAddr)
 		s.reg.AddClient(entry)
 		cs.entry = entry
+		s.notifyState()
 		// 先发布 registered 再发 ack：合规客户端收到 ack 后立即 OPEN，
 		// 门卫若此时仍未观察到 registered 会误杀已完整注册的会话。
 		cs.registered.Store(true)
