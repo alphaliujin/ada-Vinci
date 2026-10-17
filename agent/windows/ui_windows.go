@@ -1,0 +1,241 @@
+//go:build windows
+
+package main
+
+import (
+	"fmt"
+	"runtime"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+var (
+	user32 = windows.NewLazySystemDLL("user32.dll")
+	gdi32  = windows.NewLazySystemDLL("gdi32.dll")
+
+	pRegisterClassExW              = user32.NewProc("RegisterClassExW")
+	pCreateWindowExW               = user32.NewProc("CreateWindowExW")
+	pDefWindowProcW                = user32.NewProc("DefWindowProcW")
+	pGetMessageW                   = user32.NewProc("GetMessageW")
+	pTranslateMessage              = user32.NewProc("TranslateMessage")
+	pDispatchMessageW              = user32.NewProc("DispatchMessageW")
+	pPostQuitMessage               = user32.NewProc("PostQuitMessage")
+	pSetTimer                      = user32.NewProc("SetTimer")
+	pSetWindowTextW                = user32.NewProc("SetWindowTextW")
+	pSendMessageW                  = user32.NewProc("SendMessageW")
+	pGetSysColorBrush              = user32.NewProc("GetSysColorBrush")
+	pSetProcessDpiAwarenessContext = user32.NewProc("SetProcessDpiAwarenessContext")
+	pGetStockObject                = gdi32.NewProc("GetStockObject")
+)
+
+const (
+	WM_DESTROY       = 0x0002
+	WM_GETTEXTLENGTH = 0x000E
+	WM_SETFONT       = 0x0030
+	WM_TIMER         = 0x0113
+
+	WS_OVERLAPPEDWINDOW = 0x00CF0000
+	WS_VISIBLE          = 0x10000000
+	WS_CHILD            = 0x40000000
+	WS_VSCROLL          = 0x00200000
+
+	ES_MULTILINE   = 0x0004
+	ES_AUTOVSCROLL = 0x0040 // 注意：不是 0x0080（那是 ES_AUTOHSCROLL）
+	ES_READONLY    = 0x0800
+
+	DEFAULT_GUI_FONT = 17 // wingdi.h；DEFAULT_GUI_FONT 可显示 CJK
+	COLOR_BTNFACE    = 15 // winuser.h
+
+	EM_SETSEL     = 0x00B1
+	EM_REPLACESEL = 0x00C2
+
+	timerID = 1
+)
+
+type wndClassExW struct {
+	Size, Style                uint32
+	WndProc                    uintptr
+	ClsExtra, WndExtra         int32
+	Instance, Icon, Cursor, Bg windows.Handle
+	MenuName, ClassName        *uint16
+	IconSm                     windows.Handle
+}
+
+type point struct{ X, Y int32 }
+
+type msg struct {
+	Hwnd    windows.HWND
+	Message uint32
+	WParam  uintptr
+	LParam  uintptr
+	Time    uint32
+	Pt      point
+}
+
+// appUI 持控件句柄与 tick 回调；只在 UI 线程（消息循环 goroutine）触碰。
+type appUI struct {
+	hwndStatus, hwndAttached, hwndLog windows.HWND
+	onTimer                           func()
+}
+
+func (u *appUI) wndProc(hwnd windows.HWND, msg uint32, wp, lp uintptr) uintptr {
+	switch msg {
+	case WM_TIMER:
+		if wp == timerID && u.onTimer != nil {
+			u.onTimer()
+		}
+		return 0
+	case WM_DESTROY:
+		pPostQuitMessage.Call(0)
+		return 0
+	}
+	r, _, _ := pDefWindowProcW.Call(uintptr(hwnd), uintptr(msg), wp, lp)
+	return r
+}
+
+// toUTF16 转换出的缓冲在堆上：凡经 LazyProc.Call 传入 Win32 的，必须把
+// 指针提为局部变量并在调用后 runtime.KeepAlive，避免 GC 在调用期间回收。
+func toUTF16(s string) *uint16 { return windows.StringToUTF16Ptr(s) }
+
+func (u *appUI) setText(h windows.HWND, s string) {
+	p := toUTF16(s)
+	pSetWindowTextW.Call(uintptr(h), uintptr(unsafe.Pointer(p)))
+	runtime.KeepAlive(p)
+}
+
+func (u *appUI) setStatus(relay, attached string) {
+	u.setText(u.hwndStatus, relay)
+	u.setText(u.hwndAttached, attached)
+}
+
+// appendLog 只读 EDIT 追加行并滚到底：光标移到文本末尾后 EM_REPLACESEL
+// 插入；ES_AUTOVSCROLL 让末尾插入自动滚入视野。
+func (u *appUI) appendLog(lines []string) {
+	for _, l := range lines {
+		end, _, _ := pSendMessageW.Call(uintptr(u.hwndLog), WM_GETTEXTLENGTH, 0, 0)
+		pSendMessageW.Call(uintptr(u.hwndLog), EM_SETSEL, end, end)
+		p := toUTF16(l + "\r\n")
+		pSendMessageW.Call(uintptr(u.hwndLog), EM_REPLACESEL, 0, uintptr(unsafe.Pointer(p)))
+		runtime.KeepAlive(p)
+	}
+}
+
+// theUI 包级单例：runUI 创建控件后赋值；main 的 onTimer 经
+// setStatusLines/appendLogLine 薄封装访问，控件未就绪时安全空转。
+var theUI *appUI
+
+func setStatusLines(relay, attached string) {
+	if theUI != nil {
+		theUI.setStatus(relay, attached)
+	}
+}
+
+func appendLogLine(line string) {
+	if theUI != nil {
+		theUI.appendLog([]string{line})
+	}
+}
+
+// runUI 创建主窗口与控件并进入消息循环，阻塞至关窗。onTimer 由
+// SetTimer(250ms) 在 UI 线程周期回调；进入循环前先调用一次完成首帧渲染。
+// 窗口标题由调用方给出（spec §5.2：ada agent — <machineName>）。
+func runUI(title string, onTimer func()) error {
+	// spec §5.2：启动即 SYSTEM_AWARE（DPI_AWARENESS_CONTEXT_SYSTEM_AWARE = -2）。
+	// 该导出仅 Win10 1607+ 存在：老系统 Find 失败时静默跳过。
+	if err := pSetProcessDpiAwarenessContext.Find(); err == nil {
+		pSetProcessDpiAwarenessContext.Call(^uintptr(1))
+	}
+
+	var hInst windows.Handle
+	if err := windows.GetModuleHandleEx(0, nil, &hInst); err != nil {
+		return fmt.Errorf("GetModuleHandleEx 失败: %w", err)
+	}
+
+	ui := &appUI{onTimer: onTimer}
+
+	className := toUTF16("AdaAgentWnd")
+	bgBrush, _, _ := pGetSysColorBrush.Call(COLOR_BTNFACE)
+	wc := &wndClassExW{
+		Size:      uint32(unsafe.Sizeof(wndClassExW{})),
+		WndProc:   windows.NewCallback(ui.wndProc),
+		Instance:  hInst,
+		Bg:        windows.Handle(bgBrush),
+		ClassName: className,
+	}
+	r, _, callErr := pRegisterClassExW.Call(uintptr(unsafe.Pointer(wc)))
+	runtime.KeepAlive(wc)
+	runtime.KeepAlive(className)
+	if r == 0 {
+		return fmt.Errorf("RegisterClassExW 失败: %w", callErr)
+	}
+
+	titlePtr := toUTF16(title)
+	r, _, callErr = pCreateWindowExW.Call(0,
+		uintptr(unsafe.Pointer(className)),
+		uintptr(unsafe.Pointer(titlePtr)),
+		WS_OVERLAPPEDWINDOW|WS_VISIBLE,
+		64, 64, 720, 480,
+		0, 0, uintptr(hInst), 0)
+	runtime.KeepAlive(className)
+	runtime.KeepAlive(titlePtr)
+	if r == 0 {
+		return fmt.Errorf("CreateWindowExW 主窗口失败: %w", callErr)
+	}
+	hwnd := windows.HWND(r)
+
+	createChild := func(class, text string, style, x, y, w, h uintptr) (windows.HWND, error) {
+		cp := toUTF16(class)
+		tp := toUTF16(text)
+		r, _, callErr := pCreateWindowExW.Call(0,
+			uintptr(unsafe.Pointer(cp)),
+			uintptr(unsafe.Pointer(tp)),
+			WS_CHILD|WS_VISIBLE|style,
+			x, y, w, h,
+			uintptr(hwnd), 0, uintptr(hInst), 0)
+		runtime.KeepAlive(cp)
+		runtime.KeepAlive(tp)
+		if r == 0 {
+			// 控件句柄为 0 时后续 UI 操作会静默落在无效句柄上，必须报错。
+			return 0, fmt.Errorf("CreateWindowExW %s 控件失败: %w", class, callErr)
+		}
+		return windows.HWND(r), nil
+	}
+
+	var err error
+	if ui.hwndStatus, err = createChild("STATIC", "中转连接: …", 0, 16, 12, 660, 24); err != nil {
+		return err
+	}
+	if ui.hwndAttached, err = createChild("STATIC", "本地接入: …", 0, 16, 40, 660, 24); err != nil {
+		return err
+	}
+	if ui.hwndLog, err = createChild("EDIT", "",
+		ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL|WS_VSCROLL, 16, 72, 660, 340); err != nil {
+		return err
+	}
+
+	font, _, _ := pGetStockObject.Call(DEFAULT_GUI_FONT)
+	for _, h := range []windows.HWND{ui.hwndStatus, ui.hwndAttached, ui.hwndLog} {
+		pSendMessageW.Call(uintptr(h), WM_SETFONT, font, 1)
+	}
+
+	theUI = ui
+	if ui.onTimer != nil {
+		ui.onTimer() // 首帧立即渲染，避免占位文案滞留到首个 WM_TIMER
+	}
+
+	pSetTimer.Call(uintptr(hwnd), timerID, 250, 0)
+
+	// 消息结构体放堆上：DispatchMessageW 回调期间可能触发 goroutine 栈增长，
+	// 栈上的 MSG 会随栈拷贝移动而失效；堆对象不会被 GC 移动。
+	m := new(msg)
+	for {
+		r, _, _ := pGetMessageW.Call(uintptr(unsafe.Pointer(m)), 0, 0, 0)
+		if int32(r) <= 0 { // 0 = WM_QUIT，-1 = 错误：均退出消息循环
+			return nil
+		}
+		pTranslateMessage.Call(uintptr(unsafe.Pointer(m)))
+		pDispatchMessageW.Call(uintptr(unsafe.Pointer(m)))
+		runtime.KeepAlive(m)
+	}
+}
