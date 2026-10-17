@@ -1,6 +1,7 @@
 package proto
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"testing"
@@ -199,6 +200,63 @@ func TestCloseReasonExported(t *testing.T) {
 	}
 	if _, werr := c.Write([]byte("x")); werr != io.ErrClosedPipe {
 		t.Fatalf("CloseReason 后 Write err=%v, want io.ErrClosedPipe", werr)
+	}
+}
+
+// TestHalfCloseLargeReverseFlow 回归：半关闭后必须保留通道至双向关闭。
+// initiator 先 Close（不再写、仍可读），acceptor 反向回传 512 KiB（> 256 KiB
+// 初始窗口）。acceptor 的 Write 必须靠 initiator 读数据归还的 WINDOW 继续；
+// 若收到 CLOSE 即移除通道，后续 WINDOW 会被当作迟到帧丢弃，写端 sendCred
+// 停在初始窗口，反向流量永久阻塞。
+func TestHalfCloseLargeReverseFlow(t *testing.T) {
+	init, _, accepted := newPair(t)
+	ch, err := init.OpenChannel([]byte(`{"type":"exec"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := recvChannel(t, accepted)
+
+	if err := ch.Close(); err != nil { // initiator 半关闭发送侧，仍可读
+		t.Fatal(err)
+	}
+
+	payload := bytes.Repeat([]byte("x"), 512<<10)
+	writeDone := make(chan error, 1)
+	go func() {
+		_, werr := srv.Write(payload)
+		writeDone <- werr
+	}()
+
+	readDone := make(chan []byte, 1)
+	go func() {
+		got := make([]byte, 0, len(payload))
+		buf := make([]byte, 64<<10)
+		for len(got) < len(payload) {
+			n, rerr := ch.Read(buf)
+			got = append(got, buf[:n]...)
+			if rerr != nil {
+				readDone <- got
+				return
+			}
+		}
+		readDone <- got
+	}()
+
+	select {
+	case werr := <-writeDone:
+		if werr != nil {
+			t.Fatalf("半关闭后反向写入失败: %v", werr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("半关闭后回传 >256 KiB 阻塞：WINDOW 被当作迟到帧丢弃")
+	}
+	select {
+	case got := <-readDone:
+		if !bytes.Equal(got, payload) {
+			t.Fatalf("反向数据不一致：读到 %d 字节，期望 %d", len(got), len(payload))
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("半关闭后反向读取超时")
 	}
 }
 

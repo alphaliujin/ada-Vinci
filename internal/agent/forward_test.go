@@ -156,9 +156,8 @@ func recvFrameWithin(t *testing.T, tr proto.Transport) proto.Frame {
 // 初始信用 256 KiB，用尽后只在收到 WINDOW 时继续。超出初始窗口的部分没有
 // 真实排水就永远发不出去——这正是本回归要钉的行为。
 //
-// 不用 proto.Session 的 Channel.Write 验证：收到 CLOSE 的一端，Session 按
-// §6.3 移除通道并丢弃其后到达的 WINDOW（internal/proto/session.go KindClose
-// 分支），其 Write 在 256 KiB 后必然永久阻塞，与 agent 是否排水无关。
+// 用原始协议对端而非 proto.Session 的 Channel.Write：原始对端按线协议自行
+// 记账，精确模拟 relay 桥接泵的线级行为，并让信用归还成为可显式断言的证据。
 func floodWithinCredit(t *testing.T, tr proto.Transport, ch uint32, total int) {
 	t.Helper()
 	credit := int64(proto.InitialWindow)
@@ -228,6 +227,8 @@ func TestForwardDialFailRejected(t *testing.T) {
 	// 阻塞在 Write 上、goroutine 永久泄漏。半关闭纪律下客户端收到 CLOSE 后
 	// 仍可继续发送其在途数据，因此这里 512 KiB 必须能凭 WINDOW 归还发完。
 	// 修复前 agent 不再读通道：flood 停在 256 KiB 初始信用上，3s 后失败。
+	// 原始协议对端按线协议自行记账，精确模拟 relay 桥接泵的线级行为，
+	// 信用归还因此可被显式断言。
 	floodWithinCredit(t, clientTr, 1, 512<<10)
 }
 

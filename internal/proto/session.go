@@ -188,15 +188,17 @@ func (s *Session) route(f Frame) error {
 			// 无 handler：与 handler 返回错误同型——回 CLOSE(0x0003) 并移除通道，
 			// 否则发起方写满信用后永久阻塞（无人 Read 也无人 CLOSE）。
 			ch.closeWith(CloseRejected, true)
-			ch.closeRecv(CloseRejected)
-			s.removeChan(f.Channel)
+			if ch.closeRecv(CloseRejected) { // closeWith 已标记 sentCls → 双向关闭
+				s.removeChan(f.Channel)
+			}
 			return nil
 		}
 		go func(ch *Channel, payload []byte) {
 			if err := s.handler.Accept(ch, payload); err != nil {
 				ch.closeWith(CloseRejected, true)
-				ch.closeRecv(CloseRejected) // 让本端 Read 立即出错而非悬挂
-				s.removeChan(ch.ID())
+				if ch.closeRecv(CloseRejected) { // 让本端 Read 立即出错而非悬挂
+					s.removeChan(ch.ID())
+				}
 			}
 		}(ch, f.Payload)
 		return nil
@@ -228,8 +230,12 @@ func (s *Session) route(f Frame) error {
 		if ch == nil {
 			return nil
 		}
-		ch.closeRecv(binary.BigEndian.Uint16(f.Payload))
-		s.removeChan(f.Channel)
+		// 仅当本端此前已发 CLOSE（双向关闭）才移除；半关闭下通道须保留到
+		// 本端 CLOSE 发出为止，否则对端读后归还的 WINDOW 会被丢弃，本端
+		// 写者停在初始窗口（详见 closeRecv 注释）。
+		if ch.closeRecv(binary.BigEndian.Uint16(f.Payload)) {
+			s.removeChan(f.Channel)
+		}
 		return nil
 
 	case KindPing:

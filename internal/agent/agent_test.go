@@ -259,8 +259,8 @@ func openRoutedChannel(t *testing.T, a *Agent, openPayload string) *proto.Channe
 }
 
 // openRawRoutedChannel 构造内存传输对：agent 侧会话 handler 直接调用 a.route，
-// 返回发起侧原始传输（不建 proto.Session）。用于需要自行记账流控的回归——
-// Session 收到 CLOSE 后会移除通道并丢弃后续 WINDOW（见 openRoutedChannel 注释）。
+// 返回发起侧原始传输（不建 proto.Session）。原始对端按线协议自行记账流控：
+// 精确模拟 relay 桥接泵的线级行为，并让信用归还成为可显式断言的证据。
 func openRawRoutedChannel(t *testing.T, a *Agent, openPayload string) proto.Transport {
 	t.Helper()
 	clientTr, agentTr := proto.PipePair()
@@ -287,9 +287,8 @@ func TestAcceptRoutingMatrix(t *testing.T) {
 
 	// 回归：拒绝路径发完 CLOSE 后必须继续排水。否则超过 256 KiB 初始窗口的
 	// 在途数据永远拿不到 WINDOW 信用，relay 的 client→agent 泵阻塞在 Write。
-	// 这里用原始协议对端而非 openRoutedChannel：后者是 proto.Session，收到
-	// CLOSE 即按 §6.3 移除通道并丢弃其后 WINDOW，其 Channel.Write 在 256 KiB
-	// 初始信用耗尽后必然阻塞，无法观测 agent 是否排水。
+	// 这里用原始协议对端而非 openRoutedChannel：原始对端按线协议自行记账，
+	// 精确模拟 relay 桥接泵的线级行为，并让信用归还成为可显式断言的证据。
 	t.Run("tcp-forward 缺 dialAddr 拒绝后排水", func(t *testing.T) {
 		tr := openRawRoutedChannel(t, a, `{"type":"tcp-forward"}`)
 		expectCloseRejectedFrame(t, tr, 1)

@@ -125,8 +125,10 @@ func (c *Channel) closeWith(reason uint16, markSent bool) error {
 		c.mu.Unlock()
 		return nil
 	}
+	var bothClosed bool
 	if markSent {
 		c.sentCls = true
+		bothClosed = c.readEOF // 双向均已 CLOSE：发帧后通道可移出会话
 		// 必须广播：waitCredit 的等待条件含 !sentCls，缺此广播则
 		// 信用耗尽的写者永不被唤醒（对端停止读取时永久挂起）。
 		c.cond.Broadcast()
@@ -134,7 +136,11 @@ func (c *Channel) closeWith(reason uint16, markSent bool) error {
 	c.mu.Unlock()
 	var b [2]byte
 	binary.BigEndian.PutUint16(b[:], reason)
-	return c.sess.sendFrame(Frame{Kind: KindClose, Channel: c.id, Payload: b[:]})
+	err := c.sess.sendFrame(Frame{Kind: KindClose, Channel: c.id, Payload: b[:]})
+	if bothClosed {
+		c.sess.removeChan(c.id)
+	}
+	return err
 }
 
 // ---- 以下由 Session 读循环调用 ----
@@ -143,6 +149,12 @@ func (c *Channel) closeWith(reason uint16, markSent bool) error {
 func (c *Channel) deliver(p []byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.readEOF {
+		// 对端 CLOSE 之后迟到的 DATA：protocol.md §6.3 要求静默忽略。
+		// 不得追加进 rbuf（否则 EOF 之后仍能读出数据），也不可升级为
+		// 协议错误（CLOSE 与 DATA 在途交错属正常竞态）。
+		return nil
+	}
 	if c.recvCred < int64(len(p)) {
 		return ErrFlowControl
 	}
@@ -159,13 +171,20 @@ func (c *Channel) addCredit(n int64) {
 	c.mu.Unlock()
 }
 
-// closeRecv 对端发来 CLOSE。
-func (c *Channel) closeRecv(reason uint16) {
+// closeRecv 对端发来 CLOSE；返回本端此前是否已发过 CLOSE。
+// 返回 true 表示双向均已关闭，调用方可移除通道；false 表示仅收到单向关闭，
+// 通道必须继续留在会话表中。半关闭纪律（protocol.md §6.3）下本端仍可写：
+// 对端在途数据仍由本端读取，本端反过来写出的数据要靠对端读后归还的 WINDOW
+// 续命；此时移除通道会把后续 WINDOW 当作迟到帧丢弃，写者耗尽初始窗口
+// （256 KiB）后永久阻塞，反向流量停摆。
+func (c *Channel) closeRecv(reason uint16) bool {
 	c.mu.Lock()
 	c.readEOF = true
 	c.recvRsn = reason
+	sent := c.sentCls
 	c.cond.Broadcast()
 	c.mu.Unlock()
+	return sent
 }
 
 // kill 会话级故障：唤醒所有阻塞的读写者。
