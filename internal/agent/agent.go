@@ -256,7 +256,13 @@ func (a *Agent) route(ctx context.Context, ch *proto.Channel, open []byte) error
 	}
 	switch p.Type {
 	case proto.ChannelTypeExec:
-		go func() { _ = execengine.Serve(ctx, ch, a.opts.Exec) }()
+		go func() {
+			// Serve 返回即发 CLOSE(NORMAL)：客户端半关闭后完成双向收尾，
+			// 否则 relay 桥接泵永不结束（protocol.md §6.3 半关闭纪律）。
+			// 会话已死时 sendFrame 返回错误并被忽略，无条件 Close 安全。
+			defer ch.Close()
+			_ = execengine.Serve(ctx, ch, a.opts.Exec)
+		}()
 		return nil
 	case proto.ChannelTypeTCPForward:
 		if p.DialAddr == "" {

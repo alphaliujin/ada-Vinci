@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -308,6 +309,30 @@ func TestAcceptRoutesTCPForward(t *testing.T) {
 	}
 	if string(b) != "ping" {
 		t.Fatalf("回显 %q", b)
+	}
+}
+
+// TestAcceptExecClosesOnEOF 回归：客户端半关闭（通道 EOF）→ Serve 返回后，
+// route 必须回 CLOSE(NORMAL)；客户端随后的读应在有界等待内得到 io.EOF，
+// 而非无限挂起或 CloseError。缺失收尾会让 relay 桥接泵永不结束（T15 实证）。
+func TestAcceptExecClosesOnEOF(t *testing.T) {
+	a := New(&Config{RelayURL: "https://r", Token: "t", Name: "n"}, DefaultOptions())
+	ch := openRoutedChannel(t, a, `{"type":"exec"}`)
+
+	req := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}` + "\n"
+	if _, err := ch.Write([]byte(req)); err != nil {
+		t.Fatalf("写入 initialize: %v", err)
+	}
+	if _, err := readLineWithin(t, ch); err != nil {
+		t.Fatalf("读取 initialize 响应: %v", err)
+	}
+
+	if err := ch.Close(); err != nil { // 客户端半关闭：不再写，仍可读
+		t.Fatalf("客户端 Close: %v", err)
+	}
+	_, err := readBytesWithin(t, ch, 1)
+	if err != io.EOF {
+		t.Fatalf("Serve 返回后应收到 CLOSE(NORMAL)（io.EOF），得到 %v", err)
 	}
 }
 
