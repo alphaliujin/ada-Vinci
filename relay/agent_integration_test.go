@@ -14,6 +14,7 @@ import (
 	"errors"
 	"io"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -248,7 +249,10 @@ func TestIntegrationExecRoundtrip(t *testing.T) {
 	if truncated, _ := result["truncated"].(bool); truncated {
 		t.Fatalf("exec 输出被截断: %v", resp)
 	}
-	if out["stdout"] != "integration-hello\n" {
+	// Windows 的 cmd 内建 echo 输出 CRLF，GBK 解码器只转码 ≥0x80 字节（\r 原样
+	// 透传）：归一化 CRLF→LF 后再做精确匹配，保持两平台的严格意图。
+	gotStdout := strings.ReplaceAll(out["stdout"], "\r\n", "\n")
+	if gotStdout != "integration-hello\n" {
 		t.Fatalf("streamed stdout = %q, want %q", out["stdout"], "integration-hello\n")
 	}
 	if out["stderr"] != "" {
