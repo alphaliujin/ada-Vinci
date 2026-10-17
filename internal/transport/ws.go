@@ -4,6 +4,7 @@ package transport
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -23,6 +24,14 @@ const sendTimeout = 30 * time.Second
 // readLimit 单条消息上限 = 6 字节帧头 + 32 KiB payload。
 // coder 默认读限 32768 恰好容不下帧头，两端都必须显式放大。
 const readLimit = proto.HeaderSize + proto.MaxPayload
+
+// HandshakeError WebSocket 握手被非 101 响应拒绝（如 token 错的 401）。
+// coder/websocket 的 Dial 失败时仍返回 resp，从 StatusCode 提取。
+type HandshakeError struct{ Status int }
+
+func (e *HandshakeError) Error() string {
+	return fmt.Sprintf("transport: WebSocket 握手被拒绝，HTTP %d", e.Status)
+}
 
 // WSTransport 将一条 WebSocket 连接适配为 proto.Transport：一条消息 = 一帧。
 type WSTransport struct {
@@ -55,11 +64,14 @@ type DialOptions struct {
 
 // Dial 以 WebSocket 客户端连接 relay（P1 测试与 P2 agent 复用）。
 func Dial(ctx context.Context, url string, opts DialOptions) (*WSTransport, error) {
-	c, _, err := websocket.Dial(ctx, url, &websocket.DialOptions{
+	c, resp, err := websocket.Dial(ctx, url, &websocket.DialOptions{
 		HTTPHeader: opts.Header,
 		HTTPClient: opts.HTTPClient,
 	})
 	if err != nil {
+		if resp != nil {
+			return nil, &HandshakeError{Status: resp.StatusCode}
+		}
 		return nil, err
 	}
 	c.SetReadLimit(readLimit)

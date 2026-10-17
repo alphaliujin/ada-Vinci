@@ -170,6 +170,28 @@ func TestWSTransportReadLimit(t *testing.T) {
 	}
 }
 
+// TestDialHandshakeError 服务端拒绝握手（401）：Dial 返回 HandshakeError 且携带状态码。
+func TestDialHandshakeError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	_, err := Dial(ctx, wsURL(srv)+"/agent", DialOptions{})
+	if err == nil {
+		t.Fatal("期望握手失败，得到 nil")
+	}
+	var he *HandshakeError
+	if !errors.As(err, &he) {
+		t.Fatalf("期望 HandshakeError，得到 %T: %v", err, err)
+	}
+	if he.Status != http.StatusUnauthorized {
+		t.Fatalf("期望 Status=401，得到 %d", he.Status)
+	}
+}
+
 // TestWSTransportTLS wss 拨号（自签证书 + RootCAs 注入）往返一帧。
 func TestWSTransportTLS(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
