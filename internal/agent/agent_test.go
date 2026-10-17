@@ -1,0 +1,338 @@
+package agent
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/alpha/ada-vinci/internal/proto"
+	"github.com/alpha/ada-vinci/internal/transport"
+)
+
+// fastOpts 测试节奏参数：注册/心跳/退避全部缩短。
+func fastOpts(d Dialer) Options {
+	o := DefaultOptions()
+	o.RegisterTimeout = 500 * time.Millisecond
+	o.KeepaliveInterval = 200 * time.Millisecond
+	o.KeepaliveTimeout = 400 * time.Millisecond
+	o.BackoffBase = 10 * time.Millisecond
+	o.BackoffMax = 50 * time.Millisecond
+	o.Dialer = d
+	return o
+}
+
+// waitState 有界轮询等待目标状态（5ms 间隔，5s 上限）。
+func waitState(t *testing.T, a *Agent, want RelayState) {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for {
+		if a.Status().State == want {
+			return
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("等待状态 %v 超时，当前 %v", want, a.Status())
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
+
+func waitCount(t *testing.T, a *Agent, want int) {
+	t.Helper()
+	deadline := time.After(3 * time.Second)
+	for a.Status().AttachedCount != want {
+		select {
+		case <-deadline:
+			t.Fatalf("等待 count=%d 超时，当前 %d", want, a.Status().AttachedCount)
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
+
+// pipeDial 内存拨号：每次 dial 生成一对 PipePair，relay 侧递到 srvCh。
+type pipeDial struct{ srvCh chan proto.Transport }
+
+func (p *pipeDial) dial(ctx context.Context, url string, header http.Header) (proto.Transport, error) {
+	tr, srv := proto.PipePair()
+	p.srvCh <- srv
+	return tr, nil
+}
+
+// relayStub 内存 relay：接受 agent 注册，可编程控制事件与断开。
+type relayStub struct {
+	sess        *proto.Session
+	d           *pipeDial
+	regAttached bool // registered 事件中的 attached 字段值
+}
+
+func newRelayStub(t *testing.T) *relayStub {
+	t.Helper()
+	return &relayStub{d: &pipeDial{srvCh: make(chan proto.Transport, 8)}}
+}
+
+// acceptOnce 从拨号队列取一端建 relay 侧会话；reply 为 true 时回应 registered。
+func (rs *relayStub) acceptOnce(t *testing.T, reply bool) {
+	t.Helper()
+	var srv proto.Transport
+	select {
+	case srv = <-rs.d.srvCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("等待 agent 拨号超时")
+	}
+	ss := proto.NewSession(srv, proto.RoleInitiator, nil)
+	rs.sess = ss
+	t.Cleanup(func() { ss.Close() })
+	go func() {
+		for {
+			select {
+			case <-ss.Done():
+				return
+			case raw := <-ss.Events():
+				var probe struct{ Type string }
+				if json.Unmarshal(raw, &probe) != nil {
+					continue
+				}
+				if probe.Type == "register" && reply {
+					sendJSON(ss, proto.RegisteredEvent{Type: "registered", ProtoVersion: proto.ProtoVersion, Attached: rs.regAttached})
+				}
+			}
+		}
+	}()
+}
+
+func TestRunConnectsAndReconnects(t *testing.T) {
+	rs := newRelayStub(t)
+	a := New(&Config{RelayURL: "https://r.example.com", Token: "tok", Name: "n"}, fastOpts(rs.d.dial))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	runDone := make(chan error, 1)
+	go func() { runDone <- a.Run(ctx) }()
+
+	rs.acceptOnce(t, true) // 第一次：注册成功
+	waitState(t, a, StateConnected)
+
+	rs.sess.Close() // relay 侧断开
+	waitState(t, a, StateReconnecting)
+
+	rs.acceptOnce(t, true) // 第二次：重连成功
+	waitState(t, a, StateConnected)
+
+	cancel()
+	if err := <-runDone; err != nil {
+		t.Fatalf("ctx 取消应返回 nil: %v", err)
+	}
+	if a.Status().State != StateStopped {
+		t.Fatalf("取消后应已停止: %v", a.Status())
+	}
+}
+
+func TestRunFatalStops(t *testing.T) {
+	d := func(ctx context.Context, url string, header http.Header) (proto.Transport, error) {
+		return nil, &transport.HandshakeError{Status: 401}
+	}
+	a := New(&Config{RelayURL: "https://r.example.com", Token: "bad", Name: "n"}, fastOpts(d))
+	err := a.Run(context.Background())
+	if !IsFatal(err) {
+		t.Fatalf("应返回致命错误: %v", err)
+	}
+	if a.Status().State != StateStopped || a.Status().FatalErr == "" {
+		t.Fatalf("状态应已停止且带错误: %+v", a.Status())
+	}
+}
+
+func TestRunAttachDetachCount(t *testing.T) {
+	rs := newRelayStub(t)
+	a := New(&Config{RelayURL: "https://r.example.com", Token: "t", Name: "n"}, fastOpts(rs.d.dial))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go a.Run(ctx)
+
+	rs.acceptOnce(t, true)
+	waitState(t, a, StateConnected)
+
+	sendJSON(rs.sess, proto.AttachEvent{Type: "attach", Client: "c1", Channels: 1})
+	sendJSON(rs.sess, proto.AttachEvent{Type: "attach", Client: "c2", Channels: 1})
+	waitCount(t, a, 2)
+	sendJSON(rs.sess, proto.DetachEvent{Type: "detach", Client: "c1"})
+	waitCount(t, a, 1)
+}
+
+// TestRunAttachedSnapshotSupersededByEvents 回归：registered.attached 仅为初始快照，
+// 显式 attach/detach 事件流到达后必须接管计数（否则 detach 后残留 1）。
+func TestRunAttachedSnapshotSupersededByEvents(t *testing.T) {
+	rs := newRelayStub(t)
+	rs.regAttached = true // relay 注册时报告已有客户端接入
+	a := New(&Config{RelayURL: "https://r.example.com", Token: "t", Name: "n"}, fastOpts(rs.d.dial))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go a.Run(ctx)
+
+	rs.acceptOnce(t, true)
+	waitState(t, a, StateConnected)
+	waitCount(t, a, 1) // 快照兜底
+
+	sendJSON(rs.sess, proto.DetachEvent{Type: "detach", Client: "c1"})
+	waitCount(t, a, 0)
+}
+
+// ---- OPEN 路由直测：真 Session 对 + 真 execengine/Forward ----
+
+// chanRead 携带一次通道读结果。
+type chanRead struct {
+	b   []byte
+	err error
+}
+
+// readBytesWithin 从通道累积读到 n 字节或遇错；3s 界限防回归挂起整个套件。
+func readBytesWithin(t *testing.T, ch *proto.Channel, n int) ([]byte, error) {
+	t.Helper()
+	done := make(chan chanRead, 1)
+	go func() {
+		buf := make([]byte, 0, n)
+		tmp := make([]byte, n)
+		for len(buf) < n {
+			m, err := ch.Read(tmp)
+			buf = append(buf, tmp[:m]...)
+			if err != nil {
+				done <- chanRead{b: buf, err: err}
+				return
+			}
+		}
+		done <- chanRead{b: buf}
+	}()
+	select {
+	case r := <-done:
+		return r.b, r.err
+	case <-time.After(3 * time.Second):
+		t.Fatal("通道读取超时")
+		return nil, nil
+	}
+}
+
+// readLineWithin 读取一行 NDJSON 响应（3s 界限）。
+func readLineWithin(t *testing.T, ch *proto.Channel) (string, error) {
+	t.Helper()
+	done := make(chan chanRead, 1)
+	go func() {
+		line, err := bufio.NewReader(ch).ReadString('\n')
+		done <- chanRead{b: []byte(line), err: err}
+	}()
+	select {
+	case r := <-done:
+		return string(r.b), r.err
+	case <-time.After(3 * time.Second):
+		t.Fatal("等待 JSON-RPC 响应行超时")
+		return "", nil
+	}
+}
+
+// isCloseRejected 判 err 是否为 CLOSE(0x0003)。
+func isCloseRejected(err error) bool {
+	var ce *proto.CloseError
+	return errors.As(err, &ce) && ce.Reason == proto.CloseRejected
+}
+
+// openRoutedChannel 构造内存 Session 对：agent 侧为 Acceptor 且 handler 直接调用
+// a.route；返回客户端（发起方）通道。客户端关闭会话由 t.Cleanup 负责。
+func openRoutedChannel(t *testing.T, a *Agent, openPayload string) *proto.Channel {
+	t.Helper()
+	clientTr, agentTr := proto.PipePair()
+	agentSess := proto.NewSession(agentTr, proto.RoleAcceptor, proto.HandlerFunc(func(ch *proto.Channel, open []byte) error {
+		return a.route(context.Background(), ch, open)
+	}))
+	clientSess := proto.NewSession(clientTr, proto.RoleInitiator, nil)
+	t.Cleanup(func() {
+		clientSess.Close()
+		agentSess.Close()
+	})
+	ch, err := clientSess.OpenChannel([]byte(openPayload))
+	if err != nil {
+		t.Fatalf("OpenChannel: %v", err)
+	}
+	return ch
+}
+
+func TestAcceptRoutingMatrix(t *testing.T) {
+	a := New(&Config{RelayURL: "https://r", Token: "t", Name: "n"}, DefaultOptions())
+
+	t.Run("tcp-forward 缺 dialAddr 拒绝", func(t *testing.T) {
+		ch := openRoutedChannel(t, a, `{"type":"tcp-forward"}`)
+		b, err := readBytesWithin(t, ch, 16)
+		if err == nil || !isCloseRejected(err) {
+			t.Fatalf("缺 dialAddr 应 CLOSE(0x0003): %v %q", err, b)
+		}
+	})
+
+	t.Run("未知类型拒绝", func(t *testing.T) {
+		ch := openRoutedChannel(t, a, `{"type":"bogus"}`)
+		b, err := readBytesWithin(t, ch, 16)
+		if err == nil || !isCloseRejected(err) {
+			t.Fatalf("未知类型应 CLOSE(0x0003): %v %q", err, b)
+		}
+	})
+}
+
+func TestAcceptRoutesExec(t *testing.T) {
+	a := New(&Config{RelayURL: "https://r", Token: "t", Name: "n"}, DefaultOptions())
+	ch := openRoutedChannel(t, a, `{"type":"exec"}`)
+
+	req := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}` + "\n"
+	if _, err := ch.Write([]byte(req)); err != nil {
+		t.Fatalf("写入 initialize: %v", err)
+	}
+	line, err := readLineWithin(t, ch)
+	if err != nil {
+		t.Fatalf("读取 initialize 响应: %v", err)
+	}
+	if !strings.Contains(line, `"result"`) || !strings.Contains(line, `"ada-agent"`) {
+		t.Fatalf("initialize 响应: %s", line)
+	}
+}
+
+func TestAcceptRoutesTCPForward(t *testing.T) {
+	addr := echoServer(t)
+	a := New(&Config{RelayURL: "https://r", Token: "t", Name: "n"}, DefaultOptions())
+	ch := openRoutedChannel(t, a, `{"type":"tcp-forward","dialAddr":"`+addr+`"}`)
+
+	if _, err := ch.Write([]byte("ping")); err != nil {
+		t.Fatalf("写入: %v", err)
+	}
+	b, err := readBytesWithin(t, ch, 4)
+	if err != nil {
+		t.Fatalf("读取回显: %v", err)
+	}
+	if string(b) != "ping" {
+		t.Fatalf("回显 %q", b)
+	}
+}
+
+// TestAcceptRoutesTCPForwardDialFailLogs 覆盖 Forward 拨号错误的日志义务：
+// Forward 已自行 CLOSE(0x0003)，路由层仍须把错误写进 a.logs 供 UI 可见。
+func TestAcceptRoutesTCPForwardDialFailLogs(t *testing.T) {
+	a := New(&Config{RelayURL: "https://r", Token: "t", Name: "n"}, DefaultOptions())
+	ch := openRoutedChannel(t, a, `{"type":"tcp-forward","dialAddr":"127.0.0.1:1"}`)
+
+	b, err := readBytesWithin(t, ch, 16)
+	if err == nil || !isCloseRejected(err) {
+		t.Fatalf("拨号失败应 CLOSE(0x0003): %v %q", err, b)
+	}
+
+	deadline := time.After(3 * time.Second)
+	for {
+		for _, line := range a.Logs().DrainAll() {
+			if strings.Contains(line, "tcp-forward") && strings.Contains(line, "拨号失败") {
+				return
+			}
+		}
+		select {
+		case <-deadline:
+			t.Fatal("拨号失败未写入日志")
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
