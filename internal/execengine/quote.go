@@ -14,14 +14,19 @@ func shellQuote(s string) string {
 
 // windowsQuote Windows MSVCRT 命令行参数转义（规则见 MS 文档 "Parsing C
 // Command-Line Arguments"；args 经 cmd → CreateProcess → 各程序 CRT argv 解析）：
-//   - 空串、含空白/引号、或以 \ 结尾的参数整体加双引号；
+//   - 空串、含空白/cmd 元字符（& | < > ^ ( )）/引号、或以 \ 结尾的参数整体加双引号；
 //   - 引号前的连续反斜杠翻倍，引号本身用 \" 转义（a\"b → "a\\\"b"）；
 //   - 闭引号前的尾部反斜杠翻倍；其余反斜杠原样保留。
 //
 // Task 8 曾只翻倍引号、不翻倍其前反斜杠，导致 a\"b 在 MSVCRT 解析下多出
 // 转义语义；这里补全规则（引号改 \" 形式），否则含反斜杠+引号的参数无法回读。
+//
+// 限制：双引号能阻止 cmd 把 & | < > ^ ( ) 当作命令分隔/重定向符解析，但阻止不了
+// %NAME% 环境变量展开（cmd 在解析前先做变量替换，展开不受引号约束）；需要字面
+// % 的场景由调用方自行处理。延迟展开（!NAME!）默认 /v:off 不生效，故未纳入引号
+// 触发集。
 func windowsQuote(s string) string {
-	needQuotes := s == "" || strings.ContainsAny(s, " \t\"") || strings.HasSuffix(s, `\`)
+	needQuotes := s == "" || strings.ContainsAny(s, " \t\"&|<>^()") || strings.HasSuffix(s, `\`)
 	if !needQuotes {
 		return s
 	}

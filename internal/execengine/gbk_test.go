@@ -59,3 +59,30 @@ func (o *oneByteReader) Read(p []byte) (int, error) {
 	}
 	return o.r.Read(p[:1])
 }
+
+// stallOneByteReader 每次只给 1 字节，且每隔一次 Read 返回 (0, nil)：复现
+// 「空读返回时 carry 被清空丢字节」的回归。
+type stallOneByteReader struct {
+	r     io.Reader
+	calls int
+}
+
+func (s *stallOneByteReader) Read(p []byte) (int, error) {
+	s.calls++
+	if s.calls%2 == 0 {
+		return 0, nil
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	return s.r.Read(p[:1])
+}
+
+func TestGBKDecoderCarrySurvivesEmptyRead(t *testing.T) {
+	in := gbkBytes(t, "中文字")
+	r := newGBKReader(&stallOneByteReader{r: bytes.NewReader(in)})
+	out, _ := io.ReadAll(r)
+	if string(out) != "中文字" {
+		t.Fatalf("空读不应丢失待配对字节: %q", out)
+	}
+}

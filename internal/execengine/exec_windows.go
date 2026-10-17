@@ -31,8 +31,23 @@ func buildCmdline(command string, args []string) string {
 
 // newShellCommand cmd /d /s /c：/d 跳过 AutoRun 注册表命令，/s 固定引号剥离
 // 规则，命令行行为可预期。
+//
+// 这里不写成 exec.Command("cmd", "/d", "/s", "/c", line)：os/exec 会按 MSVCRT
+// 规则重新转义 argv（argv 内引号 → \"），而 cmd.exe 不把反斜杠当转义符、/s 又会
+// 剥掉最外层引号，line 里的引号会被劈开或残留反斜杠。改为把完整命令行直接写入
+// SysProcAttr.CmdLine（syscall.StartProcess 会原样使用）：
+//
+//	cmd /d /s /c "<line>"
+//
+// cmd 按 /s 规则剥掉这一对最外层包装引号后恰好得到 line；line 自身以 " 开头时
+// 包装自然构成 "" 开头的双引号形式，剥壳后内部引号原样保留，带引号的命令路径
+// 也能解析。
 func newShellCommand(line string) *exec.Cmd {
-	return exec.Command("cmd", "/d", "/s", "/c", line)
+	cmd := exec.Command("cmd")
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		CmdLine: `cmd /d /s /c "` + line + `"`,
+	}
+	return cmd
 }
 
 func exitCodeOf(ps *os.ProcessState) int { return ps.ExitCode() }
@@ -41,7 +56,11 @@ func exitCodeOf(ps *os.ProcessState) int { return ps.ExitCode() }
 // 整个进程纳入 kill-on-close 作业，再恢复主线程。这样 TerminateJobObject /
 // 关句柄必覆盖全部后代，没有「先启动后遍历」的杀树竞态（spec §4.3）。
 func startExec(cmd *exec.Cmd) error {
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_SUSPENDED}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	// 只叠加 CREATE_SUSPENDED，保留 newShellCommand 写入的 CmdLine。
+	cmd.SysProcAttr.CreationFlags |= windows.CREATE_SUSPENDED
 	if err := cmd.Start(); err != nil {
 		return err
 	}

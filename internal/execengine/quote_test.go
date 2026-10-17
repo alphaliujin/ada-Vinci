@@ -35,6 +35,15 @@ func TestWindowsQuote(t *testing.T) {
 		`path\`:        `"path\\"`,
 		`C:\dir\`:      `"C:\dir\\"`,
 		`a\b`:          `a\b`, // 无空白/引号/尾随 \，无需加引号
+		// cmd 元字符必须加引号，否则会被当作命令分隔/重定向/分组解析（注入面）。
+		`a&b`:   `"a&b"`,
+		`a|b`:   `"a|b"`,
+		`a<b>c`: `"a<b>c"`,
+		`a^b`:   `"a^b"`,
+		`(a)`:   `"(a)"`,
+		// 已知限制：%NAME% 由 cmd 在解析前展开，引号无法阻断；此处仅钉死
+		// 「不加引号」的现状，字面 % 由调用方处理。
+		`a%b%c`: `a%b%c`,
 	}
 	for in, want := range cases {
 		if got := windowsQuote(in); got != want {

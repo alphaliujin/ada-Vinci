@@ -65,6 +65,8 @@ func (g *gbkReader) fill() {
 		return
 	}
 	if n == 0 {
+		// 空读：src 未推进，raw 里可能只有上块 carry——必须重新挂回，否则丢字节。
+		g.carry = append(g.carry[:0], raw...)
 		g.empty++
 		if g.empty >= 100 {
 			g.err = io.ErrNoProgress

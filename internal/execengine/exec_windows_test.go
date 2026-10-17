@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -78,10 +80,10 @@ func runExecWindows(t *testing.T, args map[string]any) (map[string]any, *rpcErro
 	return m, rerr, rec
 }
 
-// TestExecGBKOutputWindows 需在 GBK（CP936）代码页的 Windows 上跑：
-// cmd 的 echo 输出本地代码页字节，经 newOutputDecoder 流式转 UTF-8。
+// TestExecGBKOutputWindows 不依赖主机区域设置：先 chcp 936 把控制台代码页切到
+// GBK，再 echo 中文；输出经 newOutputDecoder 流式转 UTF-8。
 func TestExecGBKOutputWindows(t *testing.T) {
-	m, rerr, rec := runExecWindows(t, map[string]any{"command": "echo 中文测试"})
+	m, rerr, rec := runExecWindows(t, map[string]any{"command": "chcp 936 >nul & echo 中文测试"})
 	if rerr != nil {
 		t.Fatal(rerr)
 	}
@@ -90,6 +92,33 @@ func TestExecGBKOutputWindows(t *testing.T) {
 	}
 	if got := string(rec.streamBytes(t, "ada/stdout")); !strings.Contains(got, "中文测试") {
 		t.Fatalf("GBK 应转 UTF-8: %q", got)
+	}
+}
+
+// TestHelperProcessWindows 仅作子进程辅助：被 TestExecArgsWithSpaceWindows 以
+// ADA_EXEC_HELPER=1 调起时回显 argv 后退出（-test.run 只选中它本身）。
+func TestHelperProcessWindows(t *testing.T) {
+	if os.Getenv("ADA_EXEC_HELPER") != "1" {
+		return
+	}
+	fmt.Printf("ARGV=%s\n", strings.Join(os.Args, "|"))
+	os.Exit(0)
+}
+
+// TestExecArgsWithSpaceWindows 端到端验证 cmdline 直控：带引号的命令路径可解析，
+// 含空格的 args 作为单个 argv 到达目标程序（不被 os/exec 二次转义劈开）。
+func TestExecArgsWithSpaceWindows(t *testing.T) {
+	_, rerr, rec := runExecWindows(t, map[string]any{
+		"command": `"` + os.Args[0] + `"`, // 带引号路径：/s 外层引号剥离规则
+		"args":    []string{"-test.run=^TestHelperProcessWindows$", "--", "a b"},
+		"env":     map[string]string{"ADA_EXEC_HELPER": "1"},
+	})
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	out := string(rec.streamBytes(t, "ada/stdout"))
+	if !strings.Contains(out, "|a b") {
+		t.Fatalf("含空格参数应整体到达子进程 argv: %q", out)
 	}
 }
 
