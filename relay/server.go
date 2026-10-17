@@ -39,8 +39,9 @@ type connState struct {
 	entry      *clientEntry
 
 	// sessMu 串行化 sess 的写入（连接建立，handleWS）与读取（入站 OPEN 处理器
-	// goroutine）。proto.NewSession 返回前即启动读循环，读循环可能在 cs.sess
-	// 赋值之前就派生 OPEN 处理器——不加锁时这对读写构成数据竞争（-race 可检出）。
+	// goroutine）。proto.NewSession 返回前即启动读循环，流水线 OPEN 可令读循环
+	// 在赋值之前就派生处理器——写入必须跨 NewSession 持锁（见 handleWS），
+	// 否则处理器可能读到 nil（panic）并与写入构成数据竞争（-race 可检出）。
 	// 后续任务访问 cs.sess 必须持有本锁（或经 closeSess）。
 	sessMu sync.Mutex
 }
@@ -197,10 +198,13 @@ func (s *Server) handleWS(endpointRole string) http.HandlerFunc {
 		var handler proto.Handler
 		if cs != nil {
 			handler = s.clientConnHandler(cs)
+			// 跨 NewSession 持锁：读循环在 NewSession 内启动，流水线 OPEN 可令
+			// 处理器先于赋值抢锁读到 nil；先持锁则处理器首次读取必在赋值之后
+			// （handleWS 从不等待处理器，无死锁、无锁序反转）。
+			cs.sessMu.Lock()
 		}
 		sess := proto.NewSession(tr, sessRole, handler)
 		if cs != nil {
-			cs.sessMu.Lock()
 			cs.sess = sess
 			cs.sessMu.Unlock()
 		}
@@ -286,6 +290,9 @@ func (s *Server) awaitRegister(sess *proto.Session, role, tokenMachine, connID, 
 		entry := newClientEntry("client-"+randomID4(), sess, remoteAddr)
 		s.reg.AddClient(entry)
 		cs.entry = entry
+		// 先发布 registered 再发 ack：合规客户端收到 ack 后立即 OPEN，
+		// 门卫若此时仍未观察到 registered 会误杀已完整注册的会话。
+		cs.registered.Store(true)
 		s.sendEvent(sess, proto.RegisteredEvent{Type: "registered", ProtoVersion: proto.ProtoVersion})
 		go func() {
 			if err := transport.Keepalive(sess, s.cfg.Keepalive.Interval.Std(), s.cfg.Keepalive.Timeout.Std(), nil); err != nil {
@@ -293,9 +300,6 @@ func (s *Server) awaitRegister(sess *proto.Session, role, tokenMachine, connID, 
 				sess.Close()
 			}
 		}()
-	}
-	if cs != nil {
-		cs.registered.Store(true)
 	}
 	return nil
 }
