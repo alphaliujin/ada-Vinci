@@ -54,6 +54,13 @@ func (cs *connState) closeSess() {
 	sess.Close()
 }
 
+// session 返回会话指针（加锁读取，配合 sessMu 的写入串行纪律）。
+func (cs *connState) session() *proto.Session {
+	cs.sessMu.Lock()
+	defer cs.sessMu.Unlock()
+	return cs.sess
+}
+
 // Server 中继服务。测试可直接以 127.0.0.1:0 明文驱动（TLS 由 main.go 套 tls.NewListener）。
 type Server struct {
 	cfg *Config
@@ -313,21 +320,6 @@ func (s *Server) sendEvent(sess *proto.Session, v any) {
 	}
 	if err := sess.SendEvent(b); err != nil {
 		s.log.Debug("事件发送失败", "err", err)
-	}
-}
-
-// clientConnHandler client 连接入站 OPEN 的处理器。
-// 注册门禁在本任务落地；完整桥接（拒绝矩阵 + 双向泵）自 Task 6 起替换本例的拒绝分支。
-func (s *Server) clientConnHandler(cs *connState) proto.HandlerFunc {
-	return func(ch *proto.Channel, open []byte) error {
-		if !cs.registered.Load() {
-			// §5 严格门禁：注册前的 OPEN 视为协议错误，整条会话关闭
-			cs.closeSess()
-			return errNotRegistered
-		}
-		// Task 6 替换为完整桥接；当前一律拒绝
-		ch.CloseReason(proto.CloseRejected)
-		return errUnknownMachine
 	}
 }
 
