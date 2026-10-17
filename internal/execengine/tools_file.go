@@ -1,0 +1,205 @@
+package execengine
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"os"
+	"sort"
+	"strings"
+	"time"
+)
+
+func init() {
+	registerTool("file_read", "读文件（分页，base64）",
+		json.RawMessage(`{"type":"object","required":["path"],"properties":{"path":{"type":"string"},"offset":{"type":"integer","default":0},"limit":{"type":"integer","default":262144}}}`),
+		toolFileRead)
+	registerTool("file_write", "写文件（base64）",
+		json.RawMessage(`{"type":"object","required":["path","data"],"properties":{"path":{"type":"string"},"data":{"type":"string"},"mode":{"type":"integer","default":420}}}`),
+		toolFileWrite)
+	registerTool("file_edit", "编辑文件（oldText 唯一匹配替换）",
+		json.RawMessage(`{"type":"object","required":["path","oldText","newText"],"properties":{"path":{"type":"string"},"oldText":{"type":"string"},"newText":{"type":"string"}}}`),
+		toolFileEdit)
+	registerTool("file_list", "列目录（单层非递归）",
+		json.RawMessage(`{"type":"object","required":["path"],"properties":{"path":{"type":"string"}}}`),
+		toolFileList)
+	registerTool("file_stat", "文件元信息",
+		json.RawMessage(`{"type":"object","required":["path"],"properties":{"path":{"type":"string"}}}`),
+		toolFileStat)
+	registerTool("file_delete", "删除文件/空目录",
+		json.RawMessage(`{"type":"object","required":["path"],"properties":{"path":{"type":"string"}}}`),
+		toolFileDelete)
+}
+
+func notFound(path string) *rpcError {
+	return &rpcError{Code: ErrCodeNotFound, Message: "目标不存在: " + path}
+}
+
+func toolFileRead(ctx context.Context, args json.RawMessage) (any, *rpcError) {
+	var p struct {
+		Path   string `json:"path"`
+		Offset int64  `json:"offset"`
+		Limit  int64  `json:"limit"`
+	}
+	json.Unmarshal(args, &p)
+	if p.Path == "" {
+		return nil, &rpcError{Code: -32602, Message: "path 必填"}
+	}
+	if p.Limit <= 0 {
+		p.Limit = 262144
+	}
+	if p.Offset < 0 {
+		return nil, &rpcError{Code: -32602, Message: "offset 不得为负"}
+	}
+	st, err := os.Stat(p.Path)
+	if err != nil {
+		return nil, notFound(p.Path)
+	}
+	if st.IsDir() {
+		return nil, &rpcError{Code: -32602, Message: "path 是目录: " + p.Path}
+	}
+	f, err := os.Open(p.Path)
+	if err != nil {
+		return nil, notFound(p.Path)
+	}
+	defer f.Close()
+	if _, err := f.Seek(p.Offset, 0); err != nil {
+		return nil, &rpcError{Code: -32003, Message: "seek 失败: " + err.Error()}
+	}
+	buf := make([]byte, p.Limit)
+	n, err := f.Read(buf) // 单次读；文件实现保证短读即 EOF 附近
+	if err != nil && n == 0 {
+		return nil, &rpcError{Code: -32003, Message: "读取失败: " + err.Error()}
+	}
+	return map[string]any{
+		"data":      base64.StdEncoding.EncodeToString(buf[:n]),
+		"totalSize": st.Size(),
+		"eof":       int64(n) < p.Limit,
+	}, nil
+}
+
+func toolFileWrite(ctx context.Context, args json.RawMessage) (any, *rpcError) {
+	var p struct {
+		Path string `json:"path"`
+		Data string `json:"data"`
+		Mode uint32 `json:"mode"`
+	}
+	json.Unmarshal(args, &p)
+	if p.Path == "" || p.Data == "" {
+		return nil, &rpcError{Code: -32602, Message: "path/data 必填"}
+	}
+	raw, err := base64.StdEncoding.DecodeString(p.Data)
+	if err != nil {
+		return nil, &rpcError{Code: -32602, Message: "data 非合法 base64"}
+	}
+	mode := fs.FileMode(0o644)
+	if p.Mode != 0 {
+		mode = fs.FileMode(p.Mode)
+	}
+	if err := os.WriteFile(p.Path, raw, mode); err != nil {
+		return nil, &rpcError{Code: -32003, Message: "写入失败: " + err.Error()}
+	}
+	return map[string]any{"written": len(raw)}, nil
+}
+
+func toolFileEdit(ctx context.Context, args json.RawMessage) (any, *rpcError) {
+	var p struct {
+		Path    string `json:"path"`
+		OldText string `json:"oldText"`
+		NewText string `json:"newText"`
+	}
+	json.Unmarshal(args, &p)
+	if p.Path == "" || p.OldText == "" {
+		return nil, &rpcError{Code: -32602, Message: "path/oldText 必填"}
+	}
+	b, err := os.ReadFile(p.Path)
+	if err != nil {
+		return nil, notFound(p.Path)
+	}
+	switch n := strings.Count(string(b), p.OldText); n {
+	case 0:
+		return nil, notFound(p.Path + "（oldText 未出现）")
+	case 1:
+		nb := strings.Replace(string(b), p.OldText, p.NewText, 1)
+		if err := os.WriteFile(p.Path, []byte(nb), 0o644); err != nil {
+			return nil, &rpcError{Code: -32003, Message: "写回失败: " + err.Error()}
+		}
+		return map[string]any{"replaced": 1}, nil
+	default:
+		return nil, &rpcError{Code: ErrCodeNotUnique, Message: fmt.Sprintf("oldText 出现 %d 次，必须唯一", n)}
+	}
+}
+
+func toolFileList(ctx context.Context, args json.RawMessage) (any, *rpcError) {
+	var p struct {
+		Path string `json:"path"`
+	}
+	json.Unmarshal(args, &p)
+	if p.Path == "" {
+		return nil, &rpcError{Code: -32602, Message: "path 必填"}
+	}
+	des, err := os.ReadDir(p.Path)
+	if err != nil {
+		return nil, notFound(p.Path)
+	}
+	sort.Slice(des, func(i, j int) bool { return des[i].Name() < des[j].Name() })
+	entries := make([]map[string]any, 0, len(des))
+	for _, de := range des {
+		info, err := de.Info() // 符号链接不跟随：ReadDir 的 Lstat 语义
+		if err != nil {
+			continue
+		}
+		entries = append(entries, map[string]any{
+			"name":    de.Name(),
+			"size":    info.Size(),
+			"isDir":   de.IsDir(),
+			"modTime": info.ModTime().UTC().Format(time.RFC3339),
+		})
+	}
+	return map[string]any{"entries": entries}, nil
+}
+
+func toolFileStat(ctx context.Context, args json.RawMessage) (any, *rpcError) {
+	var p struct {
+		Path string `json:"path"`
+	}
+	json.Unmarshal(args, &p)
+	if p.Path == "" {
+		return nil, &rpcError{Code: -32602, Message: "path 必填"}
+	}
+	st, err := os.Stat(p.Path)
+	if err != nil {
+		return nil, notFound(p.Path)
+	}
+	return map[string]any{
+		"size":    st.Size(),
+		"isDir":   st.IsDir(),
+		"modTime": st.ModTime().UTC().Format(time.RFC3339),
+		"mode":    fileModeString(st.Mode()),
+	}, nil
+}
+
+func toolFileDelete(ctx context.Context, args json.RawMessage) (any, *rpcError) {
+	var p struct {
+		Path string `json:"path"`
+	}
+	json.Unmarshal(args, &p)
+	if p.Path == "" {
+		return nil, &rpcError{Code: -32602, Message: "path 必填"}
+	}
+	st, err := os.Stat(p.Path)
+	if err != nil {
+		return nil, notFound(p.Path)
+	}
+	if st.IsDir() {
+		if des, _ := os.ReadDir(p.Path); len(des) > 0 {
+			return nil, &rpcError{Code: -32602, Message: "目录非空，v1 不支持递归删除"}
+		}
+	}
+	if err := os.Remove(p.Path); err != nil {
+		return nil, &rpcError{Code: -32003, Message: "删除失败: " + err.Error()}
+	}
+	return map[string]any{"deleted": true}, nil
+}

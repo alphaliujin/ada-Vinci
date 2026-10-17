@@ -1,0 +1,161 @@
+package execengine
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func callTool(t *testing.T, name string, args map[string]any) (map[string]any, *rpcError) {
+	t.Helper()
+	toolsMu.RLock()
+	te, ok := toolsReg[name]
+	toolsMu.RUnlock()
+	if !ok {
+		t.Fatalf("工具 %s 未注册", name)
+	}
+	b, _ := json.Marshal(args)
+	res, rerr := te.h(context.Background(), b)
+	if rerr != nil {
+		return nil, rerr
+	}
+	// 结果经一次 JSON 往返，模拟 tools/call 线上视图
+	// （数字统一为 float64、切片为 []any），与 engine.reply 的序列化一致。
+	raw, err := json.Marshal(res)
+	if err != nil {
+		t.Fatalf("%s: 结果无法序列化: %v", name, err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("%s: 结果非对象: %v", name, err)
+	}
+	return m, nil
+}
+
+func mustResult(t *testing.T, name string, args map[string]any) map[string]any {
+	t.Helper()
+	m, rerr := callTool(t, name, args)
+	if rerr != nil {
+		t.Fatalf("%s: %v", name, rerr)
+	}
+	return m
+}
+
+func TestFileWriteReadRoundtrip(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "f.txt")
+	data := []byte("hello ada")
+	b64 := base64.StdEncoding.EncodeToString(data)
+	mustResult(t, "file_write", map[string]any{"path": path, "data": b64})
+	m := mustResult(t, "file_read", map[string]any{"path": path})
+	if m["data"].(string) != b64 {
+		t.Fatalf("读回不一致: %v", m["data"])
+	}
+	if int(m["totalSize"].(float64)) != len(data) {
+		t.Fatalf("totalSize: %v", m["totalSize"])
+	}
+	if m["eof"] != true {
+		t.Fatalf("短读应 eof=true: %v", m["eof"])
+	}
+}
+
+func TestFileReadPagination(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "p.bin")
+	os.WriteFile(path, []byte("0123456789"), 0o644)
+	m := mustResult(t, "file_read", map[string]any{"path": path, "offset": 3, "limit": 4})
+	if m["data"].(string) != base64.StdEncoding.EncodeToString([]byte("3456")) {
+		t.Fatalf("分页错误: %v", m["data"])
+	}
+	if m["eof"] != false {
+		t.Fatalf("读满 limit 应 eof=false: %v", m["eof"])
+	}
+}
+
+func TestFileEditUnique(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "e.txt")
+	os.WriteFile(path, []byte("foo bar foo"), 0o644)
+	m := mustResult(t, "file_edit", map[string]any{"path": path, "oldText": "bar", "newText": "baz"})
+	if m["replaced"].(float64) != 1 {
+		t.Fatalf("replaced: %v", m)
+	}
+	b, _ := os.ReadFile(path)
+	if string(b) != "foo baz foo" {
+		t.Fatalf("内容: %q", b)
+	}
+	_, rerr := callTool(t, "file_edit", map[string]any{"path": path, "oldText": "foo", "newText": "x"})
+	if rerr == nil || rerr.Code != ErrCodeNotUnique {
+		t.Fatalf("非唯一应 -32002: %v", rerr)
+	}
+}
+
+func TestFileListSortedSingleLevel(t *testing.T) {
+	dir := t.TempDir()
+	os.Mkdir(filepath.Join(dir, "sub"), 0o755)
+	os.WriteFile(filepath.Join(dir, "b.txt"), []byte("12"), 0o644)
+	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("1"), 0o644)
+	m := mustResult(t, "file_list", map[string]any{"path": dir})
+	entries := m["entries"].([]any)
+	if len(entries) != 3 {
+		t.Fatalf("应含 sub/a/b 三项: %v", entries)
+	}
+	first := entries[0].(map[string]any)
+	if first["name"] != "a.txt" {
+		t.Fatalf("应按名排序: %v", entries)
+	}
+	for _, e := range entries {
+		em := e.(map[string]any)
+		if em["name"] == "sub" && em["isDir"] != true {
+			t.Fatalf("sub 应 isDir: %v", em)
+		}
+		if _, err := time.Parse(time.RFC3339, em["modTime"].(string)); err != nil {
+			t.Fatalf("modTime 非 RFC3339: %v", em["modTime"])
+		}
+	}
+}
+
+func TestFileStat(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "s.txt")
+	os.WriteFile(path, []byte("12345"), 0o644)
+	m := mustResult(t, "file_stat", map[string]any{"path": path})
+	if int(m["size"].(float64)) != 5 || m["isDir"] != false {
+		t.Fatalf("stat: %v", m)
+	}
+	if m["mode"] == nil || m["mode"].(string) == "" {
+		t.Fatalf("mode 应非空: %v", m)
+	}
+}
+
+func TestFileDelete(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "d.txt")
+	os.WriteFile(path, []byte("x"), 0o644)
+	m := mustResult(t, "file_delete", map[string]any{"path": path})
+	if m["deleted"] != true {
+		t.Fatalf("deleted: %v", m)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("文件应已删除")
+	}
+	// 非空目录拒绝
+	sub := filepath.Join(dir, "sub")
+	os.Mkdir(sub, 0o755)
+	os.WriteFile(filepath.Join(sub, "x"), []byte("x"), 0o644)
+	_, rerr := callTool(t, "file_delete", map[string]any{"path": sub})
+	if rerr == nil {
+		t.Fatal("非空目录应报错")
+	}
+}
+
+func TestFileNotFoundCode(t *testing.T) {
+	_, rerr := callTool(t, "file_read", map[string]any{"path": "/definitely/not/exist"})
+	if rerr == nil || rerr.Code != ErrCodeNotFound {
+		t.Fatalf("缺失应 -32003: %v", rerr)
+	}
+}
