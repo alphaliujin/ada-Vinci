@@ -169,6 +169,9 @@ func TestAdminMachinesAndClients(t *testing.T) {
 	if len(cresp.Clients) != 1 || !strings.HasPrefix(cresp.Clients[0].ID, "client-") {
 		t.Fatalf("clients = %+v", cresp.Clients)
 	}
+	if got := len(cresp.Clients[0].ID); got != len("client-")+16 {
+		t.Fatalf("client ID 长度 = %d, want %d", got, len("client-")+16)
+	}
 }
 
 func TestAdminKick(t *testing.T) {

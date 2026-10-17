@@ -308,7 +308,7 @@ func (s *Server) awaitRegister(sess *proto.Session, role, tokenMachine, connID, 
 			}
 		}()
 	} else {
-		entry := newClientEntry("client-"+randomID4(), sess, remoteAddr)
+		entry := newClientEntry("client-"+randomID(), sess, remoteAddr)
 		s.reg.AddClient(entry)
 		cs.entry = entry
 		s.notifyState()
@@ -338,20 +338,11 @@ func (s *Server) sendEvent(sess *proto.Session, v any) {
 	}
 }
 
-// randomID 8 字节随机 hex：连接实例标识（清理归属校验用）。
+// randomID 8 字节随机 hex：连接实例标识与 client 展示 ID 后缀（如 client-7f3a1b2c3d4e5f60）。
 func randomID() string {
 	b := make([]byte, 8)
 	if _, err := rand.Read(b); err != nil {
 		panic(err) // crypto/rand 故障属系统级，panic 即让进程退出
-	}
-	return hex.EncodeToString(b)
-}
-
-// randomID4 2 字节随机 hex：client 展示 ID 后缀（如 client-7f3a）。
-func randomID4() string {
-	b := make([]byte, 2)
-	if _, err := rand.Read(b); err != nil {
-		panic(err)
 	}
 	return hex.EncodeToString(b)
 }
