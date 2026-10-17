@@ -84,6 +84,19 @@ func (e *engine) copyStream(r io.Reader, method string) {
 	}
 }
 
+// waitExecResult 汇总 Wait 结果。OS 级等待失败时 ProcessState 为 nil——
+// 必须先判空再解引用（exitCodeOf 会访问 ps.Sys()，nil 会 panic）。
+func waitExecResult(ps *os.ProcessState, werr error, truncated bool) (execResult, *rpcError) {
+	if ps == nil {
+		msg := "等待进程失败"
+		if werr != nil {
+			msg += ": " + werr.Error()
+		}
+		return execResult{}, &rpcError{Code: -32003, Message: msg}
+	}
+	return execResult{ExitCode: exitCodeOf(ps), Truncated: truncated}, nil
+}
+
 // execTool 命令执行主体（spawn/pipe/流式转发）；超时/取消语义 Task 9 补齐。
 func (e *engine) execTool(ctx context.Context, args json.RawMessage) (any, *rpcError) {
 	var p execParams
@@ -116,9 +129,9 @@ func (e *engine) execTool(ctx context.Context, args json.RawMessage) (any, *rpcE
 	<-done
 	<-done
 	werr := cmd.Wait()
-	res := execResult{ExitCode: exitCodeOf(cmd.ProcessState), Truncated: e.budget.wasTruncated()}
-	if werr != nil && res.ExitCode == 0 && cmd.ProcessState == nil {
-		return nil, &rpcError{Code: -32003, Message: "等待进程失败: " + werr.Error()}
+	res, rerr := waitExecResult(cmd.ProcessState, werr, e.budget.wasTruncated())
+	if rerr != nil {
+		return nil, rerr
 	}
 	return res, nil
 }

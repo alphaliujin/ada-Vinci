@@ -3,6 +3,7 @@ package execengine
 import (
 	"context"
 	"encoding/json"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -133,5 +134,21 @@ func TestExecArgsQuoting(t *testing.T) {
 	joined := strings.Join(lines, "\n")
 	if !strings.Contains(joined, `"data":"YSBiCg=="`) { // base64("a b\n")
 		t.Fatalf("args 应整体转义: %v", lines)
+	}
+}
+
+func TestWaitExecResultNilProcessState(t *testing.T) {
+	// OS 级 Wait 失败时 ProcessState 为 nil；必须先判空返回 -32003，而非解引用 panic。
+	cmd := &exec.Cmd{}
+	werr := cmd.Wait() // "exec: not started"，ProcessState 保持 nil
+	if cmd.ProcessState != nil {
+		t.Fatalf("前置条件失败: ProcessState 应为 nil")
+	}
+	_, rerr := waitExecResult(cmd.ProcessState, werr, false)
+	if rerr == nil || rerr.Code != -32003 {
+		t.Fatalf("nil ProcessState 应 -32003: %v", rerr)
+	}
+	if !strings.Contains(rerr.Message, werr.Error()) {
+		t.Fatalf("错误信息应含 wait 错误文本 %q: %v", werr.Error(), rerr)
 	}
 }

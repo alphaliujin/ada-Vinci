@@ -2,13 +2,12 @@ package execengine
 
 import "strings"
 
-// shellQuote POSIX sh 单引号转义：'a b' → 'a b'；含 ' 时切出引号段。
+// shellQuote POSIX sh 单引号转义：每个非空参数一律用单引号包裹，空串亦然；
+// 参数内部的单引号按 POSIX 惯用法切段。不做"安全字符"快路径——反引号/
+// 制表/换行/CR 等裸传会被 shell 解释（命令替换、IFS 拆分、命令分隔）。
 func shellQuote(s string) string {
 	if s == "" {
 		return "''"
-	}
-	if !strings.ContainsAny(s, ` |&;<>()$\"'*?[]#~=%!{},)`) {
-		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

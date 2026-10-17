@@ -4,11 +4,15 @@ import "testing"
 
 func TestShellQuote(t *testing.T) {
 	cases := map[string]string{
-		"plain": "plain",
-		"a b":   `'a b'`,
-		"it's":  `'it'\''s'`,
-		"a$b":   `'a$b'`,
-		"":      "''",
+		"plain":  `'plain'`,
+		"a b":    `'a b'`,
+		"it's":   `'it'\''s'`,
+		"a$b":    `'a$b'`,
+		"":       "''",
+		"a`id`b": "'a`id`b'",
+		"a\tb":   "'a\tb'",
+		"a\nb":   "'a\nb'",
+		"a\rb":   "'a\rb'",
 	}
 	for in, want := range cases {
 		if got := shellQuote(in); got != want {
@@ -18,7 +22,7 @@ func TestShellQuote(t *testing.T) {
 }
 
 func TestWindowsQuote(t *testing.T) {
-	// MSVCRT 规则：仅含空格/制表或为空才加引号；内部 " 翻倍；尾部 \ 翻倍
+	// MSVCRT 规则：空、含空格/制表/引号、或尾部 \ 时加引号；内部 " 翻倍；尾部 \ 翻倍
 	cases := map[string]string{
 		"plain":        "plain",
 		"a b":          `"a b"`,
