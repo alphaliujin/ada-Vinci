@@ -76,6 +76,28 @@ func TestFileReadPagination(t *testing.T) {
 	}
 }
 
+func TestFileReadEOFAtBoundary(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "boundary.bin")
+	os.WriteFile(path, []byte("abcd"), 0o644)
+	// 文件大小恰为 limit 整数倍：最后一页读满且 eof=false。
+	m := mustResult(t, "file_read", map[string]any{"path": path, "limit": 4})
+	if m["data"].(string) != base64.StdEncoding.EncodeToString([]byte("abcd")) {
+		t.Fatalf("满页读错误: %v", m["data"])
+	}
+	if m["eof"] != false {
+		t.Fatalf("满页应 eof=false: %v", m["eof"])
+	}
+	// 下一页 offset == size：0 字节短读，应返回空数据 eof=true 而非错误。
+	m = mustResult(t, "file_read", map[string]any{"path": path, "offset": 4})
+	if m["data"].(string) != "" {
+		t.Fatalf("EOF 边界应返回空数据: %v", m["data"])
+	}
+	if m["eof"] != true {
+		t.Fatalf("EOF 边界应 eof=true: %v", m["eof"])
+	}
+}
+
 func TestFileEditUnique(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "e.txt")

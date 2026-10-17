@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"sort"
@@ -70,7 +72,15 @@ func toolFileRead(ctx context.Context, args json.RawMessage) (any, *rpcError) {
 	}
 	buf := make([]byte, p.Limit)
 	n, err := f.Read(buf) // 单次读；文件实现保证短读即 EOF 附近
-	if err != nil && n == 0 {
+	if n == 0 && err != nil {
+		if errors.Is(err, io.EOF) {
+			// offset 位于或越过 EOF：0 字节属合法短读，返回空数据而非错误。
+			return map[string]any{
+				"data":      "",
+				"totalSize": st.Size(),
+				"eof":       true,
+			}, nil
+		}
 		return nil, &rpcError{Code: -32003, Message: "读取失败: " + err.Error()}
 	}
 	return map[string]any{
