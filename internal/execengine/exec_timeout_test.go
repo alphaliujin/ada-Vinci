@@ -1,10 +1,16 @@
+//go:build unix
+
 package execengine
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"os/exec"
+	"regexp"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -14,44 +20,113 @@ type discardWriter struct{}
 
 func (discardWriter) Write(p []byte) (int, error) { return len(p), nil }
 
+// treeMarker 超时测试的唯一 sleep 时长标记：\b 词边界保证不会子串命中机器上
+// 无关的 sleep 进程（如 sleep 307770、sleep 30）。
+var treeMarker = regexp.MustCompile(`\bsleep (30777|30778)\b`)
+
+// markedSleeps 扫描进程表，返回命令行命中唯一标记的行。扫描失败返回错误——
+// 不能把「没扫成」当成「没有残留」。
+func markedSleeps(re *regexp.Regexp) ([]string, error) {
+	out, err := exec.Command("ps", "-eo", "pid=,command=").Output()
+	if err != nil {
+		return nil, err
+	}
+	var hits []string
+	for _, line := range strings.Split(string(out), "\n") {
+		if re.MatchString(line) {
+			hits = append(hits, strings.TrimSpace(line))
+		}
+	}
+	return hits, nil
+}
+
+// killMarkedSleeps 清场：杀掉仍带唯一标记的残留进程（尽力而为），
+// 确保失败运行不会污染后续运行。
+func killMarkedSleeps(re *regexp.Regexp) {
+	out, err := exec.Command("ps", "-eo", "pid=,command=").Output()
+	if err != nil {
+		return
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if !re.MatchString(line) {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		if pid, err := strconv.Atoi(fields[0]); err == nil {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	}
+}
+
 func TestExecTimeoutKillsTree(t *testing.T) {
+	t.Cleanup(func() { killMarkedSleeps(treeMarker) })
+
 	e := &engine{w: &ndjsonWriter{w: discardWriter{}}, opts: DefaultOptions().withDefaults()}
-	// 直接调 execTool 等价路径；超时参数 150ms
+	// 直接调 execTool 等价路径；超时参数 150ms。两个 sleep 用唯一时长作为
+	// 进程树标记，避免机器全局字符串扫描的误报/漏报。
 	res, rerr := e.execTool(context.Background(), mustJSON(map[string]any{
-		"command": "sh -c 'sleep 30 & sleep 30 & wait'", "timeoutMs": 150,
+		"command": "sh -c 'sleep 30777 & sleep 30778 & wait'", "timeoutMs": 150,
 	}))
 	_ = res
 	if rerr == nil || rerr.Code != ErrCodeTimeout {
 		t.Fatalf("期望超时错误: %v", rerr)
 	}
-	// 杀树断言：1s 内不应再有 sleep 30 子进程（用 pgrep 类扫描不可移植，
-	// darwin/linux 上扫 /proc 不通用——改用受控模式：命令里 sleep 用特征参数）
+	if !strings.Contains(rerr.Message, "150") {
+		t.Fatalf("超时消息应含超时毫秒数: %v", rerr)
+	}
+	// 杀树断言：200ms 后唯一标记的 sleep 均应消失。
 	time.Sleep(200 * time.Millisecond)
-	out, err := exec.Command("sh", "-c", "ps -eo command | grep -c '[s]leep 30' || true").Output()
-	if err == nil && strings.TrimSpace(string(out)) != "0" {
-		t.Fatalf("杀树后仍有残留 sleep 30 进程: %s", out)
+	survivors, err := markedSleeps(treeMarker)
+	if err != nil {
+		t.Fatalf("进程表扫描失败: %v", err)
+	}
+	if len(survivors) != 0 {
+		t.Fatalf("杀树后仍有残留进程: %v", survivors)
 	}
 }
 
+// cancelMarker 取消测试的长驻子进程唯一标记（后台启动，供清场使用）。
+var cancelMarker = regexp.MustCompile(`\bsleep 30779\b`)
+
 func TestExecCancelledNotification(t *testing.T) {
-	// net.Pipe 全链路：发起长 exec，再发 cancelled，应在远小于自然结束时收到 -32001
+	// net.Pipe 全链路：发起长 exec，先确认 stdout 通知已流出，再发 cancelled，
+	// 应在远小于自然结束时收到 -32001；已流出的通知不丢失。
 	p := startEngine(t, DefaultOptions())
 	p.call(9, "initialize", map[string]any{"protocolVersion": "2025-06-18"}) // initialize 响应
 
-	p.send(10, "tools/call", map[string]any{"name": "exec", "arguments": map[string]any{"command": "sleep 30"}})
-	// Serve 的读 goroutine 与 worker 并发推进：tools/call 入队后 worker 才登记
-	// inFlight，cancelled 若早于登记到达会被 handleNotification 合法忽略。等登记完成。
-	time.Sleep(100 * time.Millisecond)
-	p.notify("notifications/cancelled", map[string]any{"requestId": 10})
+	// 长驻 sleep 必须先于 echo 进入进程组：若写成 `echo ready; sleep 30`，
+	// 客户端看到 ready 后立刻取消的往返可能快于 shell fork sleep 的时刻，
+	// 使 fork 落在进程组 SIGKILL 扫描之后而逃逸（实测高概率挂起、管道不关）。
+	// 后台启动后 wait，收到 ready 即保证长驻子进程已在组内被杀树覆盖。
+	t.Cleanup(func() { killMarkedSleeps(cancelMarker) })
+	p.send(10, "tools/call", map[string]any{"name": "exec", "arguments": map[string]any{"command": "sh -c 'sleep 30779 & echo ready; wait'"}})
+
+	// 先等到 ada/stdout 通知：既证明通知已流出且保留，也确定性表明 exec 已
+	// 登记在 inFlight（不再依赖固定 sleep 猜测登记时刻）。
+	first := p.readLine()
+	if first["method"] != "ada/stdout" {
+		t.Fatalf("取消前应先收到 stdout 通知: %v", first)
+	}
+	params, _ := first["params"].(map[string]any)
+	if params["data"] != base64.StdEncoding.EncodeToString([]byte("ready\n")) {
+		t.Fatalf("stdout 通知内容错误: %v", first)
+	}
 
 	start := time.Now()
-	resp := p.readLine()
+	p.notify("notifications/cancelled", map[string]any{"requestId": 10})
+	resp := p.readLine() // 错误响应必须在已流出的通知之后
 	if time.Since(start) > 5*time.Second {
 		t.Fatalf("取消响应过慢: %v", time.Since(start))
 	}
 	e := resp["error"].(map[string]any)
 	if e["code"].(float64) != float64(ErrCodeTimeout) {
 		t.Fatalf("取消应 -32001: %v", e)
+	}
+	if msg, _ := e["message"].(string); !strings.Contains(msg, "已取消") {
+		t.Fatalf("取消消息应含「已取消」: %v", e)
 	}
 }
 

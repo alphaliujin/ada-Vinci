@@ -127,9 +127,9 @@ func (e *engine) execTool(ctx context.Context, args json.RawMessage) (any, *rpcE
 		return nil, &rpcError{Code: -32003, Message: "启动失败: " + err.Error()}
 	}
 	e.budget = newOutputBudget(e.opts.MaxOutputBytes)
-	// 超时与取消共用同一条杀树路径（进程组 SIGKILL）。timedOut/cancelled
-	// 两个原子位由写入顺序互斥：timer 回调先置 timedOut 再杀；取消 watcher
-	// 只在未超时时置 cancelled。
+	// 超时与取消共用同一条杀树路径（进程组 SIGKILL）。timer 回调置 timedOut
+	// 并杀树；取消 watcher 置 cancelled 并同样杀树。边界上两位可能同时为真，
+	// 最终消息归属由下方判定顺序决定（timedOut 先查，优先报超时）。
 	var timedOut, cancelled atomic.Bool
 	var timer *time.Timer
 	if p.TimeoutMs > 0 {
@@ -144,7 +144,7 @@ func (e *engine) execTool(ctx context.Context, args json.RawMessage) (any, *rpcE
 		select {
 		case <-ctx.Done():
 			if !timedOut.Load() {
-				cancelled.Store(true) // 状态归属为「取消」而非「超时」
+				cancelled.Store(true) // 超时优先：仅在 timer 未置位时标记取消
 			}
 			killTree(cmd.Process.Pid)
 		case <-watchCancel:
