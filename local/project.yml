@@ -75,6 +75,8 @@ targets:
     dependencies:
       - target: AdaLocalCore
       - package: AdaCore
+        product: AdaClient
+      - package: AdaCore
         product: AdaProtocol
       - package: AdaCore
         product: AdaTransport
