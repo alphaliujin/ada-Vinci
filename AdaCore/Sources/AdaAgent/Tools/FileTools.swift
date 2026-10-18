@@ -168,28 +168,19 @@ private func writeFile(_ raw: Data) throws -> [String: Any] {
     }
     // Go 语义：mode 为 0/缺省时用 0644；JSON 数字是 POSIX 权限位（420 = 0o644）。
     var mode = mode_t(0o644)
-    var modeRequested = false
     if let number = o["mode"] as? NSNumber {
         let requested = number.uint32Value & 0o777
-        if requested != 0 {
-            mode = mode_t(requested)
-            modeRequested = true
-        }
+        if requested != 0 { mode = mode_t(requested) }
     }
-    let existed = try checkWritableTarget(path)
+    _ = try checkWritableTarget(path)
     // open + 原位截断写：跟随符号链接写目标（与 Go os.WriteFile 一致），
     // 不会像 Foundation 原子写那样把链接本身替换成普通文件。
+    // Go os.WriteFile 语义：mode 仅在创建时生效且受 umask 掩码，
+    // 绝不修改已存在文件的权限——因此这里不做任何 chmod。
     let fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, mode)
     if fd < 0 { throw RPCError(code: -32003, message: "写入失败: \(errnoMessage())") }
     defer { close(fd) }
     try writeAll(fd, data, errorPrefix: "写入失败")
-    // 新建文件显式落地权限（不受 umask 影响）；覆盖已存在文件时仅在调用方
-    // 显式给出 mode 时改权限，避免默认 0644 放宽原有更严格的权限。
-    if !existed || modeRequested {
-        if chmod(path, mode) != 0 {
-            throw RPCError(code: -32003, message: "设置权限失败: \(errnoMessage())")
-        }
-    }
     return ["written": data.count]
 }
 

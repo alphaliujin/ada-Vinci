@@ -136,28 +136,29 @@ final class FileToolsTests: XCTestCase {
         try? FileManager.default.removeItem(atPath: path)
     }
 
-    /// Go 会应用 mode（JSON 数字，420 = 0o644）；缺省仍为 0o644。
+    /// Go os.WriteFile 语义：mode 仅在创建时生效且受 umask 掩码；覆盖已存在文件绝不改权限。
     func testWriteAppliesMode() async throws {
         let path = tempPath("bin")
         _ = try await call("file_write", ["path": path, "data": "", "mode": 0o600])
-        var perms = (try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? NSNumber)?.intValue
-        XCTAssertEqual(perms, 0o600)
+        let firstPerms = (try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? NSNumber)?.intValue ?? -1
+        XCTAssertEqual(firstPerms & ~0o600, 0, "新文件权限不得含请求 mode 之外的位（umask 可清除位）")
 
+        // 显式 mode 覆盖已存在文件：权限保持不变（chmod 已移除，对齐 Go）。
         _ = try await call("file_write", ["path": path, "data": "", "mode": 0o644])
-        perms = (try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? NSNumber)?.intValue
-        XCTAssertEqual(perms, 0o644)
+        let afterRewrite = (try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? NSNumber)?.intValue ?? -1
+        XCTAssertEqual(afterRewrite, firstPerms, "覆盖已存在文件时显式 mode 不得改变原权限")
 
         let defaultPath = tempPath("bin")
         _ = try await call("file_write", ["path": defaultPath, "data": ""])
-        let defaultPerms = (try FileManager.default.attributesOfItem(atPath: defaultPath)[.posixPermissions] as? NSNumber)?.intValue
-        XCTAssertEqual(defaultPerms, 0o644)
+        let defaultPerms = (try FileManager.default.attributesOfItem(atPath: defaultPath)[.posixPermissions] as? NSNumber)?.intValue ?? -1
+        XCTAssertEqual(defaultPerms & ~0o644, 0, "缺省 0644 之外不得有位（umask 可清除位）")
 
         // 覆盖已存在文件且未显式给 mode 时保留原权限（默认 0644 不得放宽）。
         let preserved = tempPath("bin")
         try Data("x".utf8).write(to: URL(fileURLWithPath: preserved))
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: preserved)
         _ = try await call("file_write", ["path": preserved, "data": Data("y".utf8).base64EncodedString()])
-        let preservedPerms = (try FileManager.default.attributesOfItem(atPath: preserved)[.posixPermissions] as? NSNumber)?.intValue
+        let preservedPerms = (try FileManager.default.attributesOfItem(atPath: preserved)[.posixPermissions] as? NSNumber)?.intValue ?? -1
         XCTAssertEqual(preservedPerms, 0o600)
         try? FileManager.default.removeItem(atPath: path)
         try? FileManager.default.removeItem(atPath: defaultPath)

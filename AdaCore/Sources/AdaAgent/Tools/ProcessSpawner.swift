@@ -24,13 +24,27 @@ public func spawnShell(commandLine: String, cwd: String?, env overrides: [String
         close(outFD[0]); close(outFD[1])
         throw SpawnError.pipeFailed
     }
-    defer { close(outFD[1]); close(errFD[1]) }
+    // 子进程 stdin 重定向自 /dev/null（Go exec.Cmd 的 nil Stdin 行为）：
+    // 否则子进程会继承 agent 的 stdin，与宿主抢输入甚至挂起读取方。
+    // 注意 nullFD 必须保持打开到 posix_spawn 返回（内核会校验 action 中的 fd）。
+    let nullFD = open("/dev/null", O_RDONLY)
+    defer {
+        close(outFD[1]); close(errFD[1])
+        if nullFD >= 0 { close(nullFD) }
+    }
 
     var actions: posix_spawn_file_actions_t?
     posix_spawn_file_actions_init(&actions)
     defer { posix_spawn_file_actions_destroy(&actions) }
     posix_spawn_file_actions_adddup2(&actions, outFD[1], STDOUT_FILENO)
     posix_spawn_file_actions_adddup2(&actions, errFD[1], STDERR_FILENO)
+    if nullFD >= 0 {
+        posix_spawn_file_actions_adddup2(&actions, nullFD, STDIN_FILENO)
+        // nullFD 恰好是 0（agent stdin 已关闭）时 dup2 到自身即可豁免 CLOEXEC_DEFAULT，不 close。
+        if nullFD != STDIN_FILENO {
+            posix_spawn_file_actions_addclose(&actions, nullFD)
+        }
+    }
     for fd in [outFD[0], outFD[1], errFD[0], errFD[1]] {
         posix_spawn_file_actions_addclose(&actions, fd)
     }

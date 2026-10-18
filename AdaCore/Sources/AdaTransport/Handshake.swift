@@ -20,7 +20,10 @@ public enum Handshake {
         dialer: Dialer? = nil, statusProbe: StatusProbe? = nil,
         timeout: Duration = .seconds(10)
     ) async throws -> (Session, RegisteredEvent) {
-        let url = endpointURL(baseURL, endpoint)
+        let url = try endpointURL(baseURL, endpoint)
+        // URLSession.data(for:) 只支持 http/https：探测必须用 http(s) 等价 URL，
+        // 否则对 wss 端点永远拿不到 401/403，无效 token 会被当成可重试的普通错误。
+        let probeURL = httpProbeURL(for: url) ?? url
         let headers = ["Authorization": "Bearer \(token)"]
         let transport: Transport
         do {
@@ -28,7 +31,7 @@ public enum Handshake {
                 WSTransport(url: url, headers: headers)
             })(url, headers)
         } catch {
-            let status = await (statusProbe ?? WSTransport.probeHTTPStatus)(url, headers)
+            let status = await (statusProbe ?? WSTransport.probeHTTPStatus)(probeURL, headers)
             if status == 401 || status == 403 { throw HandshakeError.unauthorized(status!) }
             throw error
         }
@@ -48,7 +51,7 @@ public enum Handshake {
             } catch {
                 // WSTransport.init 立即返回，升级被拒（401/403）会从 send 而非 dial 暴露；
                 // 探测一次状态码，避免把无效 token 当成可重试的普通网络错误。
-                let status = await (statusProbe ?? WSTransport.probeHTTPStatus)(url, headers)
+                let status = await (statusProbe ?? WSTransport.probeHTTPStatus)(probeURL, headers)
                 if status == 401 || status == 403 { throw HandshakeError.unauthorized(status!) }
                 throw error
             }
@@ -76,7 +79,7 @@ public enum Handshake {
                     throw HandshakeError.registerTimeout
                 case .closed:
                     await session.close()
-                    let status = await (statusProbe ?? WSTransport.probeHTTPStatus)(url, headers)
+                    let status = await (statusProbe ?? WSTransport.probeHTTPStatus)(probeURL, headers)
                     if status == 401 || status == 403 { throw HandshakeError.unauthorized(status!) }
                     throw HandshakeError.closed
                 }
@@ -91,13 +94,40 @@ public enum Handshake {
         }
     }
 
-    public static func endpointURL(_ base: URL, _ endpoint: String) -> URL {
-        var components = URLComponents(url: base, resolvingAgainstBaseURL: false)!
-        components.scheme = (components.scheme == "https") ? "wss" : "ws"
-        var path = components.path
+    /// 构造 WebSocket endpoint URL：scheme 大小写不敏感，
+    /// https/wss → wss（TLS），http/ws → ws；其余 scheme 一律拒绝，
+    /// 绝不静默降级为明文（Bearer token 会被泄露）。
+    public static func endpointURL(_ base: URL, _ endpoint: String) throws -> URL {
+        guard let components = URLComponents(url: base, resolvingAgainstBaseURL: false),
+              let rawScheme = components.scheme else {
+            throw HandshakeError.protocolError("无法解析 relay URL")
+        }
+        let wsScheme: String
+        switch rawScheme.lowercased() {
+        case "https", "wss": wsScheme = "wss"
+        case "http", "ws": wsScheme = "ws"
+        default: throw HandshakeError.protocolError("不支持的 relay scheme: \(rawScheme)")
+        }
+        var out = components
+        out.scheme = wsScheme
+        var path = out.path
         if path.hasSuffix("/") { path.removeLast() }
-        components.path = path + "/" + endpoint
-        return components.url!
+        out.path = path + "/" + endpoint
+        guard let url = out.url else {
+            throw HandshakeError.protocolError("无法构造 relay endpoint URL")
+        }
+        return url
+    }
+
+    /// endpoint URL 的 http(s) 等价形式（路径不变），供状态探测使用。
+    static func httpProbeURL(for endpoint: URL) -> URL? {
+        guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else { return nil }
+        switch endpoint.scheme?.lowercased() {
+        case "wss", "https": components.scheme = "https"
+        case "ws", "http": components.scheme = "http"
+        default: return nil
+        }
+        return components.url
     }
 }
 

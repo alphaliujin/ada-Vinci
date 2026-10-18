@@ -160,11 +160,11 @@ func TestSwiftInterop(t *testing.T) {
 	if !ok {
 		t.Fatalf("exec 响应缺少 result: %v", resp)
 	}
-	if code, _ := result["exitCode"].(float64); code != 0 {
-		t.Fatalf("exec exitCode = %v, want 0", result["exitCode"])
+	if code, ok := result["exitCode"].(float64); !ok || code != 0 {
+		t.Fatalf("exec exitCode = %v (%T), want 0", result["exitCode"], result["exitCode"])
 	}
-	if truncated, _ := result["truncated"].(bool); truncated {
-		t.Fatalf("exec 输出被截断: %v", result)
+	if truncated, ok := result["truncated"].(bool); !ok || truncated {
+		t.Fatalf("exec truncated = %v (%T), want false", result["truncated"], result["truncated"])
 	}
 	if out["stdout"] != "中文测试" {
 		t.Fatalf("streamed stdout = %q, want %q", out["stdout"], "中文测试")
@@ -182,8 +182,8 @@ func TestSwiftInterop(t *testing.T) {
 	if !ok {
 		t.Fatalf("file_write 响应缺少 result: %v", writeResp)
 	}
-	if written, _ := writeResult["written"].(float64); int(written) != len(payload) {
-		t.Fatalf("file_write.written = %v, want %d", writeResult["written"], len(payload))
+	if written, ok := writeResult["written"].(float64); !ok || int(written) != len(payload) {
+		t.Fatalf("file_write.written = %v (%T), want %d", writeResult["written"], writeResult["written"], len(payload))
 	}
 	m.send(4, "tools/call", map[string]any{
 		"name": "file_read", "arguments": map[string]any{"path": path},
@@ -208,8 +208,8 @@ func TestSwiftInterop(t *testing.T) {
 	if !ok {
 		t.Fatalf("大输出响应缺少 result: %v", bigResp)
 	}
-	if code, _ := bigResult["exitCode"].(float64); code != 0 {
-		t.Fatalf("大输出 exitCode = %v, want 0", bigResult["exitCode"])
+	if code, ok := bigResult["exitCode"].(float64); !ok || code != 0 {
+		t.Fatalf("大输出 exitCode = %v (%T), want 0", bigResult["exitCode"], bigResult["exitCode"])
 	}
 	if len(bigOut["stdout"]) != 1<<20 {
 		t.Fatalf("大输出长度 = %d, want %d", len(bigOut["stdout"]), 1<<20)
@@ -242,8 +242,23 @@ func TestSwiftInterop(t *testing.T) {
 		t.Fatal(err)
 	}
 	buf := make([]byte, 4)
-	if _, err := io.ReadFull(fwd, buf); err != nil {
-		t.Fatalf("转发读: %v", err)
+	// io.ReadFull 无截止时间：放到独立 goroutine，5s 内未完成即失败，避免测试挂死。
+	type readOutcome struct {
+		n   int
+		err error
+	}
+	readDone := make(chan readOutcome, 1)
+	go func() {
+		n, err := io.ReadFull(fwd, buf)
+		readDone <- readOutcome{n, err}
+	}()
+	select {
+	case ro := <-readDone:
+		if ro.err != nil {
+			t.Fatalf("转发读: %v", ro.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("转发读超时（5s）")
 	}
 	if string(buf) != "ping" {
 		t.Fatalf("转发回显 = %q", buf)

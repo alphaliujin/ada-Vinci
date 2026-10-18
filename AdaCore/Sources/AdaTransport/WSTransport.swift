@@ -46,6 +46,7 @@ public final class WSTransport: Transport, @unchecked Sendable {
     public static func probeHTTPStatus(url: URL, headers: [String: String]) async -> Int? {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
+        request.timeoutInterval = 5
         for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
         guard let (_, response) = try? await URLSession.shared.data(for: request) else { return nil }
         return (response as? HTTPURLResponse)?.statusCode

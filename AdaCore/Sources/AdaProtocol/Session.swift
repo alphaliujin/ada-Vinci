@@ -37,7 +37,6 @@ public actor Session {
 
     private struct PingWaiter {
         let id: UUID
-        let nonce: Data
         let continuation: CheckedContinuation<Void, Error>
     }
 
@@ -84,16 +83,14 @@ public actor Session {
 
     public func ping(timeout: Duration) async throws {
         if closed { throw failure ?? SessionError.closed }
-        var nonce = Data((0..<8).map { _ in UInt8.random(in: 0...255) })
-        while pingWaiters.contains(where: { $0.nonce == nonce }) {
-            nonce = Data((0..<8).map { _ in UInt8.random(in: 0...255) })
-        }
         let token = UUID()
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            pingWaiters.append(PingWaiter(id: token, nonce: nonce, continuation: cont))
+            pingWaiters.append(PingWaiter(id: token, continuation: cont))
             Task {
-                do { try await self.sender.send(Frame(kind: .ping, payload: nonce).encode()) }
-                catch { self.failPing(token, error) }
+                do {
+                    let payload = Data((0..<8).map { _ in UInt8.random(in: 0...255) })
+                    try await self.sender.send(Frame(kind: .ping, payload: payload).encode())
+                } catch { self.failPing(token, error) }
             }
             Task { try? await Task.sleep(for: timeout); self.pingTimeout(token) }
         }
@@ -189,12 +186,11 @@ public actor Session {
             }
             try await sender.send(Frame(kind: .pong, payload: frame.payload).encode())
         case .pong:
-            // PONG 回显 PING payload；只恢复 nonce 匹配的等待者，迟到/无关 PONG 不误唤醒。
-            if frame.channel == 0,
-               let index = pingWaiters.firstIndex(where: { $0.nonce == frame.payload }) {
-                let waiter = pingWaiters.remove(at: index)
-                waiter.continuation.resume()
-            }
+            // §4：任意 channel-0 PONG 都是存活信号（Go proto.Session 同样只看通道），
+            // 不校验 payload 是否回显本端 PING nonce；恢复全部在途等待者。
+            guard frame.channel == 0 else { return }
+            for waiter in pingWaiters { waiter.continuation.resume() }
+            pingWaiters.removeAll()
         case .event:
             guard frame.channel == 0 else {
                 throw ProtocolError.violation("EVENT 非控制通道")

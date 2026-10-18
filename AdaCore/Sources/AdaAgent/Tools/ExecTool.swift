@@ -27,7 +27,17 @@ private func runExec(_ raw: Data, context: ToolContext, options: ExecOptions) as
         throw RPCError(code: -32602, message: "command 必填")
     }
     let args = object["args"] as? [String] ?? []
-    let cwd = object["cwd"] as? String
+    var cwd = object["cwd"] as? String
+    if let requested = cwd, !requested.isEmpty {
+        // Go 对齐：cwd 必须在 spawn 前校验为已存在的目录，否则 -32602
+        //（而非 -32603 的启动失败）。
+        var st = stat()
+        guard stat(requested, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else {
+            throw RPCError(code: -32602, message: "cwd 不存在或非目录: \(requested)")
+        }
+    } else if cwd?.isEmpty == true {
+        cwd = nil // Go：空串等同未设置（cmd.Dir="" 即当前目录）
+    }
     let env = object["env"] as? [String: String] ?? [:]
     let timeoutMs = (object["timeoutMs"] as? NSNumber)?.int64Value ?? 0
     if timeoutMs < 0 { throw RPCError(code: -32602, message: "timeoutMs 非法") }
@@ -58,7 +68,10 @@ private func runExec(_ raw: Data, context: ToolContext, options: ExecOptions) as
     }
 
     let reapState = ProcessReapState()
-    let waitTask = Task.detached { reapState.waitAndReap(spawned.pid) }
+    // 阻塞的 waitpid 不得占用 Swift 协作线程池（并发 exec 下会钉死 worker）：
+    // 放到独立 DispatchQueue 上执行，经 checked continuation 桥回；
+    // 超时/取消语义（killIfRunning + reason 判定）完全不变。
+    let waitQueue = DispatchQueue(label: "ada.exec.waitpid.\(spawned.pid)")
     var timeoutTask: Task<Void, Never>?
     if timeoutMs > 0 {
         timeoutTask = Task {
@@ -68,7 +81,9 @@ private func runExec(_ raw: Data, context: ToolContext, options: ExecOptions) as
         }
     }
     let exitCode: Int32 = await withTaskCancellationHandler {
-        await waitTask.value
+        await withCheckedContinuation { (cont: CheckedContinuation<Int32, Never>) in
+            waitQueue.async { cont.resume(returning: reapState.waitAndReap(spawned.pid)) }
+        }
     } onCancel: {
         reapState.killIfRunning(spawned.pid, reason: .cancelled)
     }

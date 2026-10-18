@@ -68,6 +68,23 @@ final class SessionTests: XCTestCase {
         await a.close()
     }
 
+    /// §4：任意 PONG 都是存活信号——payload 与本端 PING nonce 不同（长度也不同）也必须满足等待。
+    func testPongWithDifferentPayloadStillSatisfiesPing() async throws {
+        let (ta, tb) = await PipeTransport.pair()
+        let a = Session(transport: ta, role: .initiator, handler: nil)
+        defer { withExtendedLifetime(tb) {} }
+        // 对端收到 PING 后回一个 payload 完全不同的 PONG（Go proto.Session 只看通道）。
+        Task {
+            if let data = try? await tb.receive() {
+                let frame = try? Frame.decode(data)
+                XCTAssertEqual(frame?.kind, .ping)
+                try? await tb.send(Frame(kind: .pong, payload: Data([0xde, 0xad])).encode())
+            }
+        }
+        try await a.ping(timeout: .seconds(2))
+        await a.close()
+    }
+
     func testWriteSlicedDataPreservesBytes() async throws {
         let (ta, tb) = await PipeTransport.pair()
         let initiator = Session(transport: ta, role: .initiator, handler: nil)
