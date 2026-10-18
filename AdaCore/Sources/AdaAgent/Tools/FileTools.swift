@@ -292,15 +292,23 @@ private func deletePath(_ raw: Data) throws -> [String: Any] {
     var st = stat()
     guard lstat(path, &st) == 0 else { throw notFound(path) }
     if (st.st_mode & S_IFMT) == S_IFDIR {
-        let entries = (try? FileManager.default.contentsOfDirectory(atPath: path)) ?? []
-        if !entries.isEmpty {
-            throw RPCError(code: -32602, message: "目录非空，v1 不支持递归删除")
+        // rmdir 是原子的权威判空：非空时以 ENOTEMPTY/EEXIST 失败，绝不递归删除。
+        // 不能先列目录再删——检查与删除之间的竞态会静默递归删掉新出现的文件，
+        // 违反 v1「不支持递归删除」契约（Go os.Remove 同样依赖 ENOTEMPTY）。
+        if rmdir(path) != 0 {
+            let code = errno
+            if code == ENOTEMPTY || code == EEXIST {
+                throw RPCError(code: -32602, message: "目录非空，v1 不支持递归删除")
+            }
+            throw RPCError(code: -32003, message: "删除失败: \(String(cString: strerror(code)))")
         }
-    }
-    do {
-        try FileManager.default.removeItem(atPath: path)
-    } catch {
-        throw RPCError(code: -32003, message: "删除失败: \(error)")
+    } else {
+        // 文件与符号链接统一 unlink：符号链接删除链接本身，不触达目标。
+        if unlink(path) != 0 {
+            let code = errno
+            if code == ENOENT { throw notFound(path) }
+            throw RPCError(code: -32003, message: "删除失败: \(String(cString: strerror(code)))")
+        }
     }
     return ["deleted": true]
 }

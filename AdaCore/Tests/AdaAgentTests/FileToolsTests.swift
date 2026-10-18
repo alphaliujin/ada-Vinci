@@ -200,6 +200,16 @@ final class FileToolsTests: XCTestCase {
         try? FileManager.default.removeItem(atPath: dir)
     }
 
+    func testDeleteEmptyDirectorySucceeds() async throws {
+        let dir = try tempDir()
+        let empty = dir + "/empty"
+        try FileManager.default.createDirectory(atPath: empty, withIntermediateDirectories: false)
+        let r = try await call("file_delete", ["path": empty])
+        XCTAssertEqual(r["deleted"] as? Bool, true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: empty))
+        try? FileManager.default.removeItem(atPath: dir)
+    }
+
     func testDeleteNonEmptyDirectoryRejected() async throws {
         let dir = try tempDir()
         let inner = dir + "/x.txt"
@@ -208,6 +218,7 @@ final class FileToolsTests: XCTestCase {
             _ = try await call("file_delete", ["path": dir])
             XCTFail("非空目录应 -32602")
         } catch let e as RPCError { XCTAssertEqual(e.code, -32602) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir))
         XCTAssertTrue(FileManager.default.fileExists(atPath: inner))
         try? FileManager.default.removeItem(atPath: dir)
     }
