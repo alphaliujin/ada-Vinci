@@ -29,6 +29,9 @@ public struct StatusPanelView: View {
                         .textSelection(.enabled)
                 }
             } else {
+                if let runtimeError = model.runtimeError {
+                    runtimeErrorBanner(runtimeError)
+                }
                 statusRow("中转连接", StatusFormat.relayText(model.status.state), color: relayColor)
                 statusRow("本地接入", StatusFormat.attachedText(model.status.attachedCount),
                           color: model.status.attachedCount > 0 ? .green : .secondary)
@@ -65,6 +68,22 @@ public struct StatusPanelView: View {
             Spacer()
             Text(value).font(.callout.weight(.medium)).foregroundStyle(color)
         }
+    }
+
+    private func runtimeErrorBanner(_ message: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label("连接失败", systemImage: "exclamationmark.triangle.fill")
+                .font(.callout)
+                .foregroundStyle(.red)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8)
+        .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
     }
 
     private var relayColor: Color {
