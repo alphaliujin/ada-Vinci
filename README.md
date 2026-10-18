@@ -5,7 +5,7 @@
 
 - 设计文档：`docs/superpowers/specs/2026-10-16-ada-vinci-design.md`
 - 线上协议：`protocol.md`（Go/Swift 双实现的契约）
-- 进度：P0 ✓（协议 + Go 帧库）、P1 ✓（中继 ada-relay，已部署 relay.zaowu.team）、P2 代码完成（真机验收暂缓）、P3 ✓（AdaCore Swift：帧/通道/wss/agent 核心 + Go↔Swift 互操作）
+- 进度：P0 ✓（协议 + Go 帧库）、P1 ✓（中继 ada-relay，已部署 relay.zaowu.team）、P2 代码完成（真机验收暂缓）、P3 ✓（AdaCore Swift + Go↔Swift 互操作）、P4 代码完成（AdaAgent.app，手工验收待执行）
 
 ## Agent（Windows / Linux）
 

@@ -277,7 +277,7 @@ ada-vinci/
 | P1 | 中继 `ada-relay`：注册表、桥接、流控、管理 API、SSE、Web 仪表盘 |
 | P2 | Windows / Linux agent（Go）：核心 + 原生窗口 / TUI |
 | P3 | ✓ `AdaCore`（Swift）+ 互操作测试（Go relay ↔ Swift 核心）（2026-10-18 完成） |
-| P4 | `AdaAgent.app`（macOS 远端 agent） |
+| P4 | `AdaAgent.app`（macOS 远端 agent） ✓（2026-10-18 完成） |
 | P5 | `AdaLocal.app`（macOS 本地客户端 + MCP 桥 + 端口转发） |
 | P6 | 真机手动验收（VPS + 三 OS 远端） |
 
