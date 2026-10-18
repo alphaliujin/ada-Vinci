@@ -60,10 +60,10 @@ func main() {
 	sess := proto.NewSession(tr, proto.RoleInitiator, nil)
 	defer sess.Close()
 	// 整体看门狗：注册/通道读取都可能无限阻塞，超时即关闭会话并以 2 退出。
-	// 先置位并输出，再 Close 唤醒阻塞的读循环，保证「整体超时」不被竞态吞掉。
+	// 先打印再置位、最后 Close：消息不会被竞态吞掉，被唤醒的错误路径也能看到置位。
 	timer := time.AfterFunc(*timeout, func() {
-		timedOut.Store(true)
 		fmt.Fprintln(os.Stderr, "整体超时")
+		timedOut.Store(true)
 		sess.Close()
 		os.Exit(2)
 	})
@@ -87,8 +87,6 @@ func main() {
 			msg = err.Error()
 		}
 		fatal("注册失败: " + msg)
-	case <-time.After(*timeout):
-		fatal("等待 registered 超时")
 	}
 
 	open, _ := json.Marshal(map[string]string{"type": "exec", "target": *machine})
