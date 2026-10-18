@@ -4,6 +4,8 @@ ada Vinci/
 /dist/
 *.test
 coverage.out
+AdaCore/.build/
+AdaCore/.swiftpm/
 
 # 编辑器
 .DS_Store
