@@ -1,4 +1,11 @@
 import Foundation
+import AdaLocalCore
 
-// Task 8 在此加入 mcp / CLI 模式分派；当前仅启动 App。
+let args = Array(CommandLine.arguments.dropFirst())
+if args.first == "mcp" {
+    exit(Shim.run())
+}
+if let first = args.first, ["machines", "status", "forward"].contains(first) {
+    exit(CLI.run(args))
+}
 AdaLocalApp.main()
