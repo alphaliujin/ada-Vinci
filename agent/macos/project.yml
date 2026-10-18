@@ -50,8 +50,24 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_APP_SANDBOX: NO
         ENABLE_HARDENED_RUNTIME: NO
+  AdaAgentUITests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/AdaAgentUITests
+    dependencies:
+      - target: AdaAgentUI
+      - package: AdaCore
+        product: AdaAgent
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
 schemes:
   AdaAgentApp:
     build:
       targets:
         AdaAgentApp: all
+        AdaAgentUITests: [test]
+    test:
+      targets:
+        - AdaAgentUITests

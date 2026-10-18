@@ -7,14 +7,26 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		0D5DD404E1780B5021B1FAAF /* ConfigTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD2B4E567B2DDA04734F3D01 /* ConfigTests.swift */; };
 		13D56A3B82EB0DD89E13A258 /* libAdaAgentUI.a in Frameworks */ = {isa = PBXBuildFile; fileRef = FA8B76321EB250EFBCF5E595 /* libAdaAgentUI.a */; };
-		8D3EAC9E4741C411B105CA07 /* Placeholder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 081BD3A840B10736832B7955 /* Placeholder.swift */; };
+		4E6726041823B1B472F28769 /* StatusFormatTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49542644B841A5E0AFD9FFBE /* StatusFormatTests.swift */; };
+		5222F167032C50736AA5765A /* StatusFormat.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FA0FCD467ABA328BB6E7194 /* StatusFormat.swift */; };
 		97E9BE390AD56EFC064547C5 /* AdaTransport in Frameworks */ = {isa = PBXBuildFile; productRef = 942A7C6631798AB0E6A0066F /* AdaTransport */; };
+		BB5D33A5A897079B29521FEA /* libAdaAgentUI.a in Frameworks */ = {isa = PBXBuildFile; fileRef = FA8B76321EB250EFBCF5E595 /* libAdaAgentUI.a */; };
+		C7D8287AB3B18EE6D0392CDF /* AdaAgent in Frameworks */ = {isa = PBXBuildFile; productRef = FF4028B8805C78C3C959154B /* AdaAgent */; };
 		E749074EB0FF9EABCDA82CE5 /* AdaAgent in Frameworks */ = {isa = PBXBuildFile; productRef = 2E8AC194E988A0237C370714 /* AdaAgent */; };
 		EE0C533C839F9854082DD32D /* AdaAgentApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B38445913940FF7CA834698 /* AdaAgentApp.swift */; };
+		F405E62483884DC761FC5FB5 /* Config.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07E75D9D64FE4B48022502AB /* Config.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		B53A9DEE649B1A4A6CEF3E2C /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 9FA3F270904F807BD9FECD51 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 22EB6BEF990631E511BEE115;
+			remoteInfo = AdaAgentUI;
+		};
 		EA91FA3FAC69F4D2E4614646 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 9FA3F270904F807BD9FECD51 /* Project object */;
@@ -25,14 +37,27 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
-		081BD3A840B10736832B7955 /* Placeholder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Placeholder.swift; sourceTree = "<group>"; };
+		07E75D9D64FE4B48022502AB /* Config.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Config.swift; sourceTree = "<group>"; };
 		34D846E08FEE67D177BF637C /* AdaCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = AdaCore; path = ../../AdaCore; sourceTree = SOURCE_ROOT; };
+		49542644B841A5E0AFD9FFBE /* StatusFormatTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusFormatTests.swift; sourceTree = "<group>"; };
+		7FA0FCD467ABA328BB6E7194 /* StatusFormat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusFormat.swift; sourceTree = "<group>"; };
 		8B38445913940FF7CA834698 /* AdaAgentApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaAgentApp.swift; sourceTree = "<group>"; };
 		A70004101FEEBDA1EB51A494 /* AdaAgentApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AdaAgentApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		BD2B4E567B2DDA04734F3D01 /* ConfigTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfigTests.swift; sourceTree = "<group>"; };
+		F56F6726AE91CE29C837A2DB /* AdaAgentUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AdaAgentUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		FA8B76321EB250EFBCF5E595 /* libAdaAgentUI.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libAdaAgentUI.a; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
+		B49A71592922FA7B5F2DE9A5 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BB5D33A5A897079B29521FEA /* libAdaAgentUI.a in Frameworks */,
+				C7D8287AB3B18EE6D0392CDF /* AdaAgent in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		DFEF89C63AC02806D120638C /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -46,11 +71,22 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		18F8AF7DE773CD6BFEBDC6CC /* AdaAgentUITests */ = {
+			isa = PBXGroup;
+			children = (
+				BD2B4E567B2DDA04734F3D01 /* ConfigTests.swift */,
+				49542644B841A5E0AFD9FFBE /* StatusFormatTests.swift */,
+			);
+			name = AdaAgentUITests;
+			path = Tests/AdaAgentUITests;
+			sourceTree = "<group>";
+		};
 		2844D4013AC7126E4BA5E133 = {
 			isa = PBXGroup;
 			children = (
 				D3E22C186C1BB6B87BB84BC9 /* AdaAgentApp */,
 				E56FDF6723DA8368ED8B4E9D /* AdaAgentUI */,
+				18F8AF7DE773CD6BFEBDC6CC /* AdaAgentUITests */,
 				BBD49C80A6E0BF67E1DAF388 /* Packages */,
 				9BB0C1BAD967B8329E01ED7D /* Products */,
 			);
@@ -60,6 +96,7 @@
 			isa = PBXGroup;
 			children = (
 				A70004101FEEBDA1EB51A494 /* AdaAgentApp.app */,
+				F56F6726AE91CE29C837A2DB /* AdaAgentUITests.xctest */,
 				FA8B76321EB250EFBCF5E595 /* libAdaAgentUI.a */,
 			);
 			name = Products;
@@ -85,7 +122,8 @@
 		E56FDF6723DA8368ED8B4E9D /* AdaAgentUI */ = {
 			isa = PBXGroup;
 			children = (
-				081BD3A840B10736832B7955 /* Placeholder.swift */,
+				07E75D9D64FE4B48022502AB /* Config.swift */,
+				7FA0FCD467ABA328BB6E7194 /* StatusFormat.swift */,
 			);
 			name = AdaAgentUI;
 			path = Sources/AdaAgentUI;
@@ -137,6 +175,26 @@
 			productReference = A70004101FEEBDA1EB51A494 /* AdaAgentApp.app */;
 			productType = "com.apple.product-type.application";
 		};
+		BD6928736D1427BB632CA02A /* AdaAgentUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 4716192742C2984FFB49C6DB /* Build configuration list for PBXNativeTarget "AdaAgentUITests" */;
+			buildPhases = (
+				2F93EB5265666D0715C47C6D /* Sources */,
+				B49A71592922FA7B5F2DE9A5 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				3E1FEA88A002F6003555F52B /* PBXTargetDependency */,
+			);
+			name = AdaAgentUITests;
+			packageProductDependencies = (
+				FF4028B8805C78C3C959154B /* AdaAgent */,
+			);
+			productName = AdaAgentUITests;
+			productReference = F56F6726AE91CE29C837A2DB /* AdaAgentUITests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -150,6 +208,9 @@
 						ProvisioningStyle = Manual;
 					};
 					60F5A5E3B82388F047518199 = {
+						ProvisioningStyle = Manual;
+					};
+					BD6928736D1427BB632CA02A = {
 						ProvisioningStyle = Manual;
 					};
 				};
@@ -173,6 +234,7 @@
 			targets = (
 				60F5A5E3B82388F047518199 /* AdaAgentApp */,
 				22EB6BEF990631E511BEE115 /* AdaAgentUI */,
+				BD6928736D1427BB632CA02A /* AdaAgentUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -197,11 +259,21 @@
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		2F93EB5265666D0715C47C6D /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				0D5DD404E1780B5021B1FAAF /* ConfigTests.swift in Sources */,
+				4E6726041823B1B472F28769 /* StatusFormatTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		71D4AB725F8966535112680E /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				8D3EAC9E4741C411B105CA07 /* Placeholder.swift in Sources */,
+				F405E62483884DC761FC5FB5 /* Config.swift in Sources */,
+				5222F167032C50736AA5765A /* StatusFormat.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -220,6 +292,11 @@
 			isa = PBXTargetDependency;
 			productRef = F5BBCBF41973D01FE06A3998 /* AdaAgent */;
 		};
+		3E1FEA88A002F6003555F52B /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 22EB6BEF990631E511BEE115 /* AdaAgentUI */;
+			targetProxy = B53A9DEE649B1A4A6CEF3E2C /* PBXContainerItemProxy */;
+		};
 		905C243BF6313C97C06B3E60 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 22EB6BEF990631E511BEE115 /* AdaAgentUI */;
@@ -232,6 +309,26 @@
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
+		037E772E2BD61469666DC205 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-ObjC",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "com.ada-vinci.AdaAgentUITests";
+				SDKROOT = macosx;
+			};
+			name = Release;
+		};
 		C4642D9807D6129F0F631BDB /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -329,6 +426,26 @@
 				SWIFT_VERSION = 5.0;
 			};
 			name = Release;
+		};
+		D62B776B65684B53A8F3CC10 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-ObjC",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "com.ada-vinci.AdaAgentUITests";
+				SDKROOT = macosx;
+			};
+			name = Debug;
 		};
 		E594E4A81AD126BACF152A96 /* Release */ = {
 			isa = XCBuildConfiguration;
@@ -447,6 +564,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
 		};
+		4716192742C2984FFB49C6DB /* Build configuration list for PBXNativeTarget "AdaAgentUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D62B776B65684B53A8F3CC10 /* Debug */,
+				037E772E2BD61469666DC205 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 		B059953B6C7C72E632CF5FA9 /* Build configuration list for PBXNativeTarget "AdaAgentApp" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -488,6 +614,10 @@
 			productName = AdaTransport;
 		};
 		F5BBCBF41973D01FE06A3998 /* AdaAgent */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AdaAgent;
+		};
+		FF4028B8805C78C3C959154B /* AdaAgent */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = AdaAgent;
 		};

@@ -21,6 +21,20 @@
                ReferencedContainer = "container:AdaAgent.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "NO"
+            buildForProfiling = "NO"
+            buildForArchiving = "NO"
+            buildForAnalyzing = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "BD6928736D1427BB632CA02A"
+               BuildableName = "AdaAgentUITests.xctest"
+               BlueprintName = "AdaAgentUITests"
+               ReferencedContainer = "container:AdaAgent.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
       </BuildActionEntries>
    </BuildAction>
    <TestAction
@@ -39,7 +53,20 @@
          </BuildableReference>
       </MacroExpansion>
       <Testables>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "BD6928736D1427BB632CA02A"
+               BuildableName = "AdaAgentUITests.xctest"
+               BlueprintName = "AdaAgentUITests"
+               ReferencedContainer = "container:AdaAgent.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
       </Testables>
+      <CommandLineArguments>
+      </CommandLineArguments>
    </TestAction>
    <LaunchAction
       buildConfiguration = "Debug"
