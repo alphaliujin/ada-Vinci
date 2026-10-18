@@ -2,6 +2,7 @@ ada Vinci/
 
 # 构建产物
 /dist/
+build/
 *.test
 coverage.out
 AdaCore/.build/

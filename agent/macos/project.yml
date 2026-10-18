@@ -1,0 +1,57 @@
+name: AdaAgent
+options:
+  bundleIdPrefix: com.ada-vinci
+  deploymentTarget:
+    macOS: "14.0"
+packages:
+  AdaCore:
+    path: ../../AdaCore
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "-"
+    PROVISIONING_PROFILE_SPECIFIER: ""
+targets:
+  AdaAgentUI:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Sources/AdaAgentUI
+    dependencies:
+      - package: AdaCore
+        product: AdaAgent
+      - package: AdaCore
+        product: AdaTransport
+    settings:
+      base:
+        PRODUCT_MODULE_NAME: AdaAgentUI
+        PRODUCT_BUNDLE_IDENTIFIER: com.ada-vinci.AdaAgentUI
+  AdaAgentApp:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/AdaAgentApp
+        excludes:
+          - Info.plist
+    dependencies:
+      - target: AdaAgentUI
+      - package: AdaCore
+        product: AdaAgent
+      - package: AdaCore
+        product: AdaTransport
+    settings:
+      base:
+        PRODUCT_NAME: AdaAgent
+        PRODUCT_MODULE_NAME: AdaAgentApp
+        PRODUCT_BUNDLE_IDENTIFIER: com.ada-vinci.AdaAgent
+        INFOPLIST_FILE: Sources/AdaAgentApp/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_HARDENED_RUNTIME: NO
+schemes:
+  AdaAgentApp:
+    build:
+      targets:
+        AdaAgentApp: all
