@@ -9,6 +9,9 @@
 /* Begin PBXBuildFile section */
 		0D5DD404E1780B5021B1FAAF /* ConfigTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD2B4E567B2DDA04734F3D01 /* ConfigTests.swift */; };
 		13D56A3B82EB0DD89E13A258 /* libAdaAgentUI.a in Frameworks */ = {isa = PBXBuildFile; fileRef = FA8B76321EB250EFBCF5E595 /* libAdaAgentUI.a */; };
+		1FA7D2432487AC8CB4B3F424 /* StatusPanelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8BDC96E6FFC34FEAF093375 /* StatusPanelView.swift */; };
+		2C8B819BF20AA7A54847BDF9 /* AgentViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E067EF3EF9DC08DD75E9A895 /* AgentViewModel.swift */; };
+		312C1483086855AAA57AAC18 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = C8DEE1FD3967A391F664D100 /* AppDelegate.swift */; };
 		4E6726041823B1B472F28769 /* StatusFormatTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49542644B841A5E0AFD9FFBE /* StatusFormatTests.swift */; };
 		5222F167032C50736AA5765A /* StatusFormat.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FA0FCD467ABA328BB6E7194 /* StatusFormat.swift */; };
 		97E9BE390AD56EFC064547C5 /* AdaTransport in Frameworks */ = {isa = PBXBuildFile; productRef = 942A7C6631798AB0E6A0066F /* AdaTransport */; };
@@ -43,7 +46,10 @@
 		7FA0FCD467ABA328BB6E7194 /* StatusFormat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusFormat.swift; sourceTree = "<group>"; };
 		8B38445913940FF7CA834698 /* AdaAgentApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaAgentApp.swift; sourceTree = "<group>"; };
 		A70004101FEEBDA1EB51A494 /* AdaAgentApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AdaAgentApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B8BDC96E6FFC34FEAF093375 /* StatusPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusPanelView.swift; sourceTree = "<group>"; };
 		BD2B4E567B2DDA04734F3D01 /* ConfigTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfigTests.swift; sourceTree = "<group>"; };
+		C8DEE1FD3967A391F664D100 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
+		E067EF3EF9DC08DD75E9A895 /* AgentViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentViewModel.swift; sourceTree = "<group>"; };
 		F56F6726AE91CE29C837A2DB /* AdaAgentUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AdaAgentUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		FA8B76321EB250EFBCF5E595 /* libAdaAgentUI.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libAdaAgentUI.a; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -114,6 +120,7 @@
 			isa = PBXGroup;
 			children = (
 				8B38445913940FF7CA834698 /* AdaAgentApp.swift */,
+				C8DEE1FD3967A391F664D100 /* AppDelegate.swift */,
 			);
 			name = AdaAgentApp;
 			path = Sources/AdaAgentApp;
@@ -122,8 +129,10 @@
 		E56FDF6723DA8368ED8B4E9D /* AdaAgentUI */ = {
 			isa = PBXGroup;
 			children = (
+				E067EF3EF9DC08DD75E9A895 /* AgentViewModel.swift */,
 				07E75D9D64FE4B48022502AB /* Config.swift */,
 				7FA0FCD467ABA328BB6E7194 /* StatusFormat.swift */,
+				B8BDC96E6FFC34FEAF093375 /* StatusPanelView.swift */,
 			);
 			name = AdaAgentUI;
 			path = Sources/AdaAgentUI;
@@ -272,8 +281,10 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				2C8B819BF20AA7A54847BDF9 /* AgentViewModel.swift in Sources */,
 				F405E62483884DC761FC5FB5 /* Config.swift in Sources */,
 				5222F167032C50736AA5765A /* StatusFormat.swift in Sources */,
+				1FA7D2432487AC8CB4B3F424 /* StatusPanelView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -282,6 +293,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				EE0C533C839F9854082DD32D /* AdaAgentApp.swift in Sources */,
+				312C1483086855AAA57AAC18 /* AppDelegate.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
