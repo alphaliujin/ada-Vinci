@@ -78,7 +78,11 @@ public actor ForwardManager: ForwardManaging {
             try await waitReady(listener, port: config.listenPort)
         } catch {
             // 绑定失败（常见于端口被占用）：撤销登记，避免 list() 谎报在听。
-            entries.removeValue(forKey: config.listenPort)
+            // 只回滚本次 add 创建的条目：等待期间同端口可能已被 remove 后
+            // 重新 add，按身份移除才不会误删新条目。
+            if entries[config.listenPort] === entry {
+                entries.removeValue(forKey: config.listenPort)
+            }
             listener.cancel()
             throw error
         }
