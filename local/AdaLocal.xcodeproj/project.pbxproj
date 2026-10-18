@@ -13,6 +13,7 @@
 		42B25E5632C3843C941646E7 /* libAdaLocalCore.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 90B13D83A573CE4744A227A7 /* libAdaLocalCore.a */; };
 		4578CE63CD4C1FEE4A1F214C /* RelayConnectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D361AA0D6ABB0FE3751095E5 /* RelayConnectionTests.swift */; };
 		4944BB07CDB47D3144720352 /* LocalMCPServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D6C49D8152501407FFC5A53 /* LocalMCPServer.swift */; };
+		52D86417AED2F066710A072B /* ForwardManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = C96DB1A2E5708277A6AF8C03 /* ForwardManager.swift */; };
 		5B6E3521638EA95FD111D4C2 /* RelayConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = B794D94E04B41AA807D50989 /* RelayConnection.swift */; };
 		5C16601E0118D28822335441 /* ToolCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DD77F052B14947AFBFD3AD2 /* ToolCatalog.swift */; };
 		65FE363079B861D437A11D36 /* Support.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88D3D42A72E6CF5DA25AE4DC /* Support.swift */; };
@@ -32,6 +33,7 @@
 		E098481269BA404343CE8432 /* AdaProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = C21A19AFDB016FBB171E1B69 /* AdaProtocol */; };
 		E1AD8CD19B6CD5632FF544E1 /* MachineRouterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7CA919BA8FEC59755D0AC2EF /* MachineRouterTests.swift */; };
 		E56E9BA75B0360615D1ACF75 /* libAdaLocalUI.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 98C16054E088C1513C9F287A /* libAdaLocalUI.a */; };
+		FD83F3DFD5D7DDB68BE7B0EA /* ForwardManagerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18729150ECAD2A2BBFEAB389 /* ForwardManagerTests.swift */; };
 		FF0E3386A9B908487F0FEF56 /* MachineSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEF54C397794FE1BBB6CA907 /* MachineSession.swift */; };
 /* End PBXBuildFile section */
 
@@ -69,6 +71,7 @@
 /* Begin PBXFileReference section */
 		0D6C49D8152501407FFC5A53 /* LocalMCPServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalMCPServer.swift; sourceTree = "<group>"; };
 		0F5A57497ADE52EBBE6A9DBB /* Placeholder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Placeholder.swift; sourceTree = "<group>"; };
+		18729150ECAD2A2BBFEAB389 /* ForwardManagerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForwardManagerTests.swift; sourceTree = "<group>"; };
 		1FABDB1AF0AB21B3FB4481FB /* AdaCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = AdaCore; path = ../AdaCore; sourceTree = SOURCE_ROOT; };
 		27114B8D099BEC2D028F8C1C /* Config.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Config.swift; sourceTree = "<group>"; };
 		2DD77F052B14947AFBFD3AD2 /* ToolCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolCatalog.swift; sourceTree = "<group>"; };
@@ -84,6 +87,7 @@
 		98C16054E088C1513C9F287A /* libAdaLocalUI.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libAdaLocalUI.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		B794D94E04B41AA807D50989 /* RelayConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayConnection.swift; sourceTree = "<group>"; };
 		C0A7C480C7A99C39AFDE4199 /* AdaLocalApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaLocalApp.swift; sourceTree = "<group>"; };
+		C96DB1A2E5708277A6AF8C03 /* ForwardManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForwardManager.swift; sourceTree = "<group>"; };
 		CE00D1FD06D773135380A20C /* UnixSocket.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnixSocket.swift; sourceTree = "<group>"; };
 		D361AA0D6ABB0FE3751095E5 /* RelayConnectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayConnectionTests.swift; sourceTree = "<group>"; };
 		E72430C08E0540AC6178FD8F /* LocalMCPServerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalMCPServerTests.swift; sourceTree = "<group>"; };
@@ -122,6 +126,7 @@
 			isa = PBXGroup;
 			children = (
 				6BD3C63057D1944EA1F900D9 /* ConfigTests.swift */,
+				18729150ECAD2A2BBFEAB389 /* ForwardManagerTests.swift */,
 				E72430C08E0540AC6178FD8F /* LocalMCPServerTests.swift */,
 				7CA919BA8FEC59755D0AC2EF /* MachineRouterTests.swift */,
 				D361AA0D6ABB0FE3751095E5 /* RelayConnectionTests.swift */,
@@ -156,6 +161,7 @@
 			isa = PBXGroup;
 			children = (
 				27114B8D099BEC2D028F8C1C /* Config.swift */,
+				C96DB1A2E5708277A6AF8C03 /* ForwardManager.swift */,
 				0D6C49D8152501407FFC5A53 /* LocalMCPServer.swift */,
 				F6FF21FF40A842F9DFC7E61B /* MachineRouter.swift */,
 				EEF54C397794FE1BBB6CA907 /* MachineSession.swift */,
@@ -378,6 +384,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				BF571EBB1A5FFDACF837C602 /* ConfigTests.swift in Sources */,
+				FD83F3DFD5D7DDB68BE7B0EA /* ForwardManagerTests.swift in Sources */,
 				05F93CD08F4F16A11B9BDF40 /* LocalMCPServerTests.swift in Sources */,
 				E1AD8CD19B6CD5632FF544E1 /* MachineRouterTests.swift in Sources */,
 				4578CE63CD4C1FEE4A1F214C /* RelayConnectionTests.swift in Sources */,
@@ -408,6 +415,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				DE9C6AB33DC525E2F0DFF966 /* Config.swift in Sources */,
+				52D86417AED2F066710A072B /* ForwardManager.swift in Sources */,
 				4944BB07CDB47D3144720352 /* LocalMCPServer.swift in Sources */,
 				A488B4F7827A9041F9AB7CD2 /* MachineRouter.swift in Sources */,
 				FF0E3386A9B908487F0FEF56 /* MachineSession.swift in Sources */,

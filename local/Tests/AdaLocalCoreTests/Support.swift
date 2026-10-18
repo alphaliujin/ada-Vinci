@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import AdaProtocol
 @testable import AdaLocalCore
 
@@ -233,6 +234,75 @@ public final class ScriptedMCPAgent: @unchecked Sendable {
         data.append(0x0a)
         try await ch.write(data)
     }
+}
+
+// MARK: - POSIX TCP 工具
+
+/// 由内核分配一个当前空闲的回环 TCP 端口（bind(0) 后立即释放）。
+public func freeTCPPort() throws -> UInt16 {
+    let fd = socket(AF_INET, SOCK_STREAM, 0)
+    guard fd >= 0 else { throw UnixSocketError.systemCall("socket", errno) }
+    defer { close(fd) }
+    var addr = sockaddr_in()
+    addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    addr.sin_family = sa_family_t(AF_INET)
+    addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+    addr.sin_port = 0
+    let rc = withUnsafePointer(to: &addr) { ptr in
+        ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+        }
+    }
+    guard rc == 0 else { throw UnixSocketError.systemCall("bind", errno) }
+    var out = sockaddr_in()
+    var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+    let got = withUnsafeMutablePointer(to: &out) { ptr in
+        ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            getsockname(fd, $0, &len)
+        }
+    }
+    guard got == 0 else { throw UnixSocketError.systemCall("getsockname", errno) }
+    return UInt16(bigEndian: out.sin_port)
+}
+
+/// 连接到 IPv4 地址（host 接受点分十进制字面量，如 "127.0.0.1"）。
+public func connectTCP(host: String, port: UInt16) throws -> Int32 {
+    let fd = socket(AF_INET, SOCK_STREAM, 0)
+    guard fd >= 0 else { throw UnixSocketError.systemCall("socket", errno) }
+    var addr = sockaddr_in()
+    addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    addr.sin_family = sa_family_t(AF_INET)
+    addr.sin_addr.s_addr = inet_addr(host)
+    addr.sin_port = port.bigEndian
+    let rc = withUnsafePointer(to: &addr) { ptr in
+        ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+        }
+    }
+    guard rc == 0 else { let e = errno; close(fd); throw UnixSocketError.systemCall("connect", e) }
+    return fd
+}
+
+public func writeAll(_ fd: Int32, _ data: Data) throws {
+    try data.withUnsafeBytes { raw in
+        var offset = 0
+        while offset < raw.count {
+            let n = write(fd, raw.baseAddress!.advanced(by: offset), raw.count - offset)
+            if n <= 0 { throw UnixSocketError.systemCall("write", errno) }
+            offset += n
+        }
+    }
+}
+
+public func readExactly(_ fd: Int32, _ count: Int) throws -> Data {
+    var data = Data()
+    var buffer = [UInt8](repeating: 0, count: count)
+    while data.count < count {
+        let n = read(fd, &buffer, count - data.count)
+        if n <= 0 { throw UnixSocketError.systemCall("read", errno) }
+        data.append(buffer, count: n)
+    }
+    return data
 }
 
 /// FakeOpening：实现 RelayOpening，在 client 侧 PipeTransport 上为每次调用
