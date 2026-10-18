@@ -740,8 +740,6 @@ schemes:
     build:
       targets:
         AdaAgentApp: all
-    test:
-      targets: []
 ```
 
 `agent/macos/Sources/AdaAgentUI/Placeholder.swift`：
