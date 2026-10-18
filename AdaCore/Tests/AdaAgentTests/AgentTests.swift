@@ -44,6 +44,50 @@ final class AgentTests: XCTestCase {
         await second.close()
         _ = try? await task.value
     }
+
+    func testStopDuringBackoffReturnsCleanly() async throws {
+        var options = AgentOptions()
+        options.dialer = { _, _ in throw TransportError.closed }
+        options.statusProbe = { _, _ in nil }
+        options.registerTimeout = .seconds(1)
+        options.backoffBase = .seconds(5)
+        options.backoffMax = .seconds(5)
+        options.backoffJitter = 0
+
+        let agent = Agent(config: AgentConfig(
+            relayURL: URL(string: "https://relay.test")!, token: "tok", name: "mac-mini"),
+            options: options)
+        let task = Task { try await agent.run() }
+        defer { task.cancel() }
+
+        // 有界等待：拨号失败后进入 5s 退避（reconnecting）。
+        let retryDeadline = ContinuousClock.now + .seconds(2)
+        var state = await agent.status().state
+        while state != .reconnecting && ContinuousClock.now < retryDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+            state = await agent.status().state
+        }
+        XCTAssertEqual(state, .reconnecting, "拨号失败后应进入重连退避")
+
+        await agent.stop()
+
+        // 有界等待：stop 必须打断退避，让状态落定为 stopped。
+        let stoppedDeadline = ContinuousClock.now + .seconds(2)
+        var finalState = await agent.status().state
+        while finalState != .stopped && ContinuousClock.now < stoppedDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+            finalState = await agent.status().state
+        }
+        XCTAssertEqual(finalState, .stopped, "stop 中断退避后状态应落定为 stopped")
+        guard finalState == .stopped else { return }
+
+        // 状态已是终点值，run() 已执行到最后一行；此时断言它正常返回而非抛错。
+        do {
+            try await task.value
+        } catch {
+            XCTFail("stop 中断退避应让 run() 正常返回，实际抛出: \(error)")
+        }
+    }
 }
 
 actor ScriptedDialer {

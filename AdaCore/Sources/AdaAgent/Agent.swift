@@ -55,7 +55,7 @@ public actor Agent {
 
     public func run() async throws {
         var backoff = Backoff(base: options.backoffBase, max: options.backoffMax, jitter: options.backoffJitter)
-        while !stopped {
+        runLoop: while !stopped {
             state = .connecting
             do {
                 let (session, reg) = try await Handshake.connectAndRegister(
@@ -108,17 +108,21 @@ public actor Agent {
                     state = .stopped
                     throw error
                 default:
-                    if stopped { break }
+                    if stopped { break runLoop }
                     state = .reconnecting
-                    try await sleepBackoff(&backoff)
+                    // catch 块内抛出的错误不会被同级 catch 捕获：stop() 在退避
+                    // 期间置位时，必须在本地消化 sleepBackoff 的 CancellationError，
+                    // 否则会逸出 run() 并跳过终止状态。
+                    do { try await sleepBackoff(&backoff) } catch is CancellationError { break runLoop }
                 }
             } catch is CancellationError {
                 break
             } catch {
-                if stopped { break }
+                if stopped { break runLoop }
                 lastError = String(describing: error)
                 state = .reconnecting
-                try await sleepBackoff(&backoff)
+                // 同上：stop() 中断退避是本 catch 块内部的错误，必须在此收尾。
+                do { try await sleepBackoff(&backoff) } catch is CancellationError { break runLoop }
             }
         }
         state = .stopped
