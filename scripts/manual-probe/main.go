@@ -15,21 +15,30 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/alpha/ada-vinci/internal/proto"
 	"github.com/alpha/ada-vinci/internal/transport"
 )
 
+// timedOut 由看门狗置位：此后 fatal 不再打印自己的错误，避免超时信息被竞态覆盖。
+var timedOut atomic.Bool
+
 func main() {
 	relay := flag.String("relay", "https://relay.zaowu.team", "relay base URL")
-	token := flag.String("token", os.Getenv("ADA_CLIENT_TOKEN"), "client token（或环境变量 ADA_CLIENT_TOKEN）")
+	token := flag.String("token", "", "client token（默认读环境变量 ADA_CLIENT_TOKEN）")
 	machine := flag.String("machine", "", "目标机器名")
 	tool := flag.String("tool", "exec", "MCP 工具名")
 	argsJSON := flag.String("args", "", "tools/call arguments JSON")
 	timeout := flag.Duration("timeout", 60*time.Second, "整体超时")
 	flag.Parse()
-	if *token == "" || *machine == "" || *argsJSON == "" {
+	// token 不从 flag 默认值读取，避免 -h / 解析错误时把 token 打印到 stderr。
+	tok := *token
+	if tok == "" {
+		tok = os.Getenv("ADA_CLIENT_TOKEN")
+	}
+	if tok == "" || *machine == "" || *argsJSON == "" {
 		fmt.Fprintln(os.Stderr, "用法: ADA_CLIENT_TOKEN=... go run ./scripts/manual-probe -machine <name> -tool exec -args '<json>'")
 		os.Exit(2)
 	}
@@ -43,13 +52,21 @@ func main() {
 		scheme = "ws://"
 	}
 	hdr := http.Header{}
-	hdr.Set("Authorization", "Bearer "+*token)
+	hdr.Set("Authorization", "Bearer "+tok)
 	tr, err := transport.Dial(ctx, scheme+base+"/client", transport.DialOptions{Header: hdr})
 	if err != nil {
 		fatal("连接 relay 失败: " + err.Error())
 	}
 	sess := proto.NewSession(tr, proto.RoleInitiator, nil)
 	defer sess.Close()
+	// 整体看门狗：注册/通道读取都可能无限阻塞，超时即关闭会话并以 2 退出。
+	// 先置位并输出，再 Close 唤醒阻塞的读循环，保证「整体超时」不被竞态吞掉。
+	timer := time.AfterFunc(*timeout, func() {
+		timedOut.Store(true)
+		fmt.Fprintln(os.Stderr, "整体超时")
+		sess.Close()
+		os.Exit(2)
+	})
 
 	reg, _ := json.Marshal(proto.NewRegisterEvent("client", ""))
 	if err := sess.SendEvent(reg); err != nil {
@@ -64,8 +81,13 @@ func main() {
 			fatal("注册被拒: " + string(bb))
 		}
 	case <-sess.Done():
-		fatal("注册失败: " + sess.Err().Error())
-	case <-time.After(10 * time.Second):
+		// 主动 Close（看门狗）时 Err 为 nil，不能直接 Error()。
+		msg := "会话已关闭"
+		if err := sess.Err(); err != nil {
+			msg = err.Error()
+		}
+		fatal("注册失败: " + msg)
+	case <-time.After(*timeout):
 		fatal("等待 registered 超时")
 	}
 
@@ -115,6 +137,7 @@ func main() {
 	}
 	send(2, "tools/call", map[string]any{"name": *tool, "arguments": args})
 	resp := readResp(2)
+	timer.Stop() // 结果已到，停止看门狗，避免打印后被迟到的超时打断
 	if e := resp["error"]; e != nil {
 		b, _ := json.Marshal(e)
 		fmt.Fprintln(os.Stderr, string(b))
@@ -142,6 +165,9 @@ func printNotification(m map[string]any) {
 }
 
 func fatal(msg string) {
+	if timedOut.Load() {
+		os.Exit(2) // 看门狗已输出「整体超时」
+	}
 	fmt.Fprintln(os.Stderr, msg)
 	os.Exit(2)
 }
