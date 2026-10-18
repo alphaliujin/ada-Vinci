@@ -117,3 +117,139 @@ public actor ScriptedRelay {
 
     public func close() async { await session.close() }
 }
+
+/// ScriptedMCPAgent：在一个 exec 通道上响应 initialize 与 tools/call。
+/// 可选延迟工具响应；记录收到的请求方法、tools/call 请求 ID、是否出现调用并发，
+/// 以及 notifications/cancelled 携带的 requestId，供串行化与取消转发测试断言。
+public final class ScriptedMCPAgent: @unchecked Sendable {
+    public let result: [String: Any]
+    public let notifications: [(String, Data)]
+    public let initDelay: Duration
+    public let callDelay: Duration
+
+    private let lock = NSLock()
+    private var methods: [String] = []
+    private var toolCalls: [Int] = []
+    private var cancelled: [Int] = []
+    private var responsesSent = 0
+    private var overlapping = false
+
+    public init(result: [String: Any] = ["exitCode": 0, "truncated": false],
+                notifications: [(String, Data)] = [],
+                initDelay: Duration = .zero,
+                callDelay: Duration = .zero) {
+        self.result = result
+        self.notifications = notifications
+        self.initDelay = initDelay
+        self.callDelay = callDelay
+    }
+
+    /// 已收到的请求方法（不含取消通知）。
+    public var receivedMethods: [String] { withLock { methods } }
+
+    /// 已收到的 tools/call 请求 ID（按到达顺序）。
+    public var toolCallIDs: [Int] { withLock { toolCalls } }
+
+    /// 已收到的 notifications/cancelled 请求 ID。
+    public var cancelledRequestIDs: [Int] { withLock { cancelled } }
+
+    /// 上一响应尚未发出时又收到 tools/call，即客户端未串行化。
+    public var sawOverlappingToolCalls: Bool { withLock { overlapping } }
+
+    public func serve(_ ch: Channel) async {
+        await serveLoop(ch)
+        await ch.close()
+    }
+
+    private func serveLoop(_ ch: Channel) async {
+        var buffer = Data()
+        while true {
+            let line: Data
+            do { line = try await readLine(ch, buffer: &buffer) }
+            catch { return }
+            guard let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
+                  let method = object["method"] as? String else { continue }
+            let id = object["id"]
+            if method == "notifications/cancelled" {
+                if let params = object["params"] as? [String: Any],
+                   let requestID = (params["requestId"] as? NSNumber)?.intValue {
+                    withLock { cancelled.append(requestID) }
+                }
+                continue
+            }
+            withLock { methods.append(method) }
+            if method == "initialize" {
+                if initDelay > .zero { try? await Task.sleep(for: initDelay) }
+                try? await writeLine(ch, ["jsonrpc": "2.0", "id": id ?? NSNull(),
+                                          "result": ["protocolVersion": "2025-06-18"]])
+            } else if method == "tools/call" {
+                if let requestID = (id as? NSNumber)?.intValue {
+                    withLock {
+                        // 串行客户端只会在上一响应发出后才发下一请求；响应未发出
+                        // 就收到新请求，说明发生并发。
+                        if responsesSent < toolCalls.count { overlapping = true }
+                        toolCalls.append(requestID)
+                    }
+                }
+                for (notificationMethod, data) in notifications {
+                    try? await writeLine(ch, ["jsonrpc": "2.0", "method": notificationMethod,
+                                              "params": ["data": data.base64EncodedString()]])
+                }
+                let agent = self
+                let delay = callDelay
+                let responseResult = result
+                let responseID: Any = id ?? NSNull()
+                Task {
+                    if delay > .zero { try? await Task.sleep(for: delay) }
+                    // 先记响应再写出：并发检测不依赖跨端调度时序。
+                    agent.withLock { agent.responsesSent += 1 }
+                    try? await writeLine(ch, ["jsonrpc": "2.0", "id": responseID, "result": responseResult])
+                }
+            }
+        }
+    }
+
+    private func withLock<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+    }
+
+    private func readLine(_ ch: Channel, buffer: inout Data) async throws -> Data {
+        while true {
+            if let index = buffer.firstIndex(of: 0x0a) {
+                let line = Data(buffer[..<index])
+                buffer.removeSubrange(...index)
+                if line.isEmpty { continue }
+                return line
+            }
+            guard let chunk = try await ch.read() else { throw MachineSessionError.closed }
+            buffer.append(chunk)
+        }
+    }
+
+    private func writeLine(_ ch: Channel, _ object: [String: Any]) async throws {
+        var data = try JSONSerialization.data(withJSONObject: object)
+        data.append(0x0a)
+        try await ch.write(data)
+    }
+}
+
+/// FakeOpening：实现 RelayOpening，在 client 侧 PipeTransport 上为每次调用
+/// 创建一个 initiator Session 并打开对应通道。
+public final class FakeOpening: RelayOpening, @unchecked Sendable {
+    private let transport: Transport
+
+    public init(transport: Transport) { self.transport = transport }
+
+    public func openExec(machine: String) async throws -> Channel {
+        let session = Session(transport: transport, role: .initiator, handler: nil)
+        return try await session.openChannel(try OpenPayload(type: .exec, target: machine).json())
+    }
+
+    public func openForward(machine: String, dialAddr: String) async throws -> Channel {
+        let session = Session(transport: transport, role: .initiator, handler: nil)
+        return try await session.openChannel(
+            try OpenPayload(type: .tcpForward, target: machine, dialAddr: dialAddr).json())
+    }
+}
