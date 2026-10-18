@@ -37,14 +37,26 @@ public protocol ForwardManaging: Sendable {
 public actor ForwardManager: ForwardManaging {
     private let opener: RelayOpening
 
-    private final class Entry {
+    private final class Entry: @unchecked Sendable {
         let config: ForwardConfig
         let listener: NWListener
-        var active = 0
+        /// 按条目身份计数：旧 listener 迟到的 accept 只增减它自己的计数，
+        /// 不会污染同端口上 remove 后重新 add 出来的新条目。
+        let active = ActiveCounter()
         init(config: ForwardConfig, listener: NWListener) {
             self.config = config
             self.listener = listener
         }
+    }
+
+    /// 活动连接计数（仅在 actor 内读写，加锁使 @unchecked Sendable 成立）。
+    private final class ActiveCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+
+        func increment() { lock.lock(); value += 1; lock.unlock() }
+        func decrement() { lock.lock(); value -= 1; lock.unlock() }
+        var count: Int { lock.lock(); defer { lock.unlock() }; return value }
     }
 
     private var entries: [UInt16: Entry] = [:]
@@ -71,8 +83,14 @@ public actor ForwardManager: ForwardManaging {
 
         let entry = Entry(config: config, listener: listener)
         entries[config.listenPort] = entry
-        listener.newConnectionHandler = { [weak self] connection in
-            Task { await self?.accept(connection, config: config) }
+        // 弱持有条目：条目被 remove 后自然释放，旧 listener 不会因闭包而泄漏；
+        // 此时迟到的连接直接取消（端口已不再转发）。accept 使用条目身份计数。
+        listener.newConnectionHandler = { [weak self, weak entry] connection in
+            guard let self, let entry else {
+                connection.cancel()
+                return
+            }
+            Task { await self.accept(connection, entry: entry) }
         }
         do {
             try await waitReady(listener, port: config.listenPort)
@@ -96,7 +114,7 @@ public actor ForwardManager: ForwardManaging {
     public func list() async -> [ForwardStatus] {
         entries.values.sorted { $0.config.listenPort < $1.config.listenPort }.map {
             ForwardStatus(listenPort: $0.config.listenPort, machine: $0.config.machine,
-                          dialAddr: $0.config.dialAddr, activeConnections: $0.active)
+                          dialAddr: $0.config.dialAddr, activeConnections: $0.active.count)
         }
     }
 
@@ -105,12 +123,12 @@ public actor ForwardManager: ForwardManaging {
         entries.removeAll()
     }
 
-    private func accept(_ connection: NWConnection, config: ForwardConfig) async {
-        let port = config.listenPort
-        entries[port]?.active += 1
-        defer { entries[port]?.active -= 1 }
+    private func accept(_ connection: NWConnection, entry: Entry) async {
+        entry.active.increment()
+        defer { entry.active.decrement() }
         do {
-            let channel = try await opener.openForward(machine: config.machine, dialAddr: config.dialAddr)
+            let channel = try await opener.openForward(machine: entry.config.machine,
+                                                       dialAddr: entry.config.dialAddr)
             await ForwardBridge.run(connection: connection, channel: channel)
         } catch {
             connection.cancel()

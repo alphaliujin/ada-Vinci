@@ -305,6 +305,49 @@ public func readExactly(_ fd: Int32, _ count: Int) throws -> Data {
     return data
 }
 
+actor FakeRelay: RelayControlling {
+    func run() async {}
+    func stop() async {}
+    func status() async -> RelayStatus { RelayStatus(state: .connected) }
+    func openExec(machine: String) async throws -> Channel {
+        throw RelayConnectionError.notConnected
+    }
+    func openForward(machine: String, dialAddr: String) async throws -> Channel {
+        throw RelayConnectionError.notConnected
+    }
+}
+
+/// 与 LocalMCPServerTests 中的 FakeRouter 区分：Daemon 装配测试用的无状态路由。
+actor FakeDaemonRouter: MachineRouting {
+    func call(machine: String, tool: String, arguments: Data,
+              onOutput: (@Sendable (String, Data) -> Void)?) async throws -> Data {
+        throw MachineSessionError.unknownMachine
+    }
+    func cancel(machine: String) async {}
+    func statuses(machines: [String]) async -> [MachineStatus] {
+        machines.map { MachineStatus(name: $0, state: .online, channels: 0) }
+    }
+    func refresh(machines: [String]) async {}
+    func reapIdle() async {}
+}
+
+final class FakeForwarder: ForwardManaging, @unchecked Sendable {
+    var configs: [ForwardConfig] = []
+    func start(_ configs: [ForwardConfig]) async throws { self.configs = configs }
+    func add(_ config: ForwardConfig) async throws {
+        if configs.contains(where: { $0.listenPort == config.listenPort }) {
+            throw ForwardManagerError.portInUse(config.listenPort)
+        }
+        configs.append(config)
+    }
+    func remove(port: UInt16) async { configs.removeAll { $0.listenPort == port } }
+    func list() async -> [ForwardStatus] {
+        configs.map { ForwardStatus(listenPort: $0.listenPort, machine: $0.machine,
+                                    dialAddr: $0.dialAddr, activeConnections: 0) }
+    }
+    func stop() async { configs.removeAll() }
+}
+
 /// FakeOpening：实现 RelayOpening，在 client 侧 PipeTransport 上为每次调用
 /// 创建一个 initiator Session 并打开对应通道。
 public final class FakeOpening: RelayOpening, @unchecked Sendable {

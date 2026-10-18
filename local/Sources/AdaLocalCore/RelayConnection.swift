@@ -43,7 +43,9 @@ public actor RelayConnection: RelayControlling {
     private let backoffJitter: Double
 
     private var client: Client?
-    private var state: RelayState = .stopped
+    // 初始即 .connecting：daemon 先 run() 再 refresh，run 尚未拿到执行权时
+    // openExec/openForward 应等待连接就绪，而不是把 .stopped 当作"已停止"快速失败。
+    private var state: RelayState = .connecting
     private var lastError: String?
     private var stopped = false
 

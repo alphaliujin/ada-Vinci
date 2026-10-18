@@ -1,0 +1,90 @@
+import XCTest
+@testable import AdaLocalCore
+
+final class DaemonCLITests: XCTestCase {
+    func testMachinesStatusAndForwardAddPersist() async throws {
+        // /var/folders/... 下的临时目录加上 UUID 会超过 sockaddr_un.sun_path
+        // 的 104 字节上限，这里用短路径的 /tmp。
+        let dir = URL(fileURLWithPath: "/tmp/ada-daemon-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let configURL = dir.appendingPathComponent("config.json")
+        let socketPath = dir.appendingPathComponent("ada-local.sock").path
+        let cfg = LocalFileConfig(relayURL: "https://x.test", clientToken: "tok-123456",
+                                  machines: ["win-pc", "linux-server"], forwards: [])
+        try LocalConfigStore.save(cfg, to: configURL)
+
+        let forwarder = FakeForwarder()
+        let daemon = LocalDaemon(config: cfg, configURL: configURL, socketPath: socketPath,
+                                 relay: FakeRelay(), router: FakeDaemonRouter(), forwards: forwarder)
+        try await daemon.start()
+        defer { Task { await daemon.stop() } }
+
+        let machines = try await CLIClient.request(["command": "machines"], socketPath: socketPath)
+        XCTAssertTrue(machines.ok)
+        let rows = machines.data as? [[String: Any]]
+        XCTAssertEqual(rows?.count, 2)
+        XCTAssertEqual(rows?.first?["name"] as? String, "win-pc")
+
+        let add = try await CLIClient.request([
+            "command": "forward.add", "listenPort": 3000,
+            "machine": "win-pc", "remotePort": 5432,
+        ], socketPath: socketPath)
+        XCTAssertTrue(add.ok)
+        let reloaded = try LocalConfigStore.load(from: configURL)
+        XCTAssertEqual(reloaded.forwards.first?.listenPort, 3000)
+        XCTAssertEqual(reloaded.forwards.first?.dialAddr, "127.0.0.1:5432")
+        let attrs = try FileManager.default.attributesOfItem(atPath: configURL.path)
+        XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+
+        let list = try await CLIClient.request(["command": "forward.list"], socketPath: socketPath)
+        XCTAssertTrue(list.ok)
+        XCTAssertEqual((list.data as? [[String: Any]])?.first?["listenPort"] as? Int, 3000)
+
+        let status = try await CLIClient.request(["command": "status"], socketPath: socketPath)
+        XCTAssertTrue(status.ok)
+        XCTAssertEqual((status.data as? [String: Any])?["relay"] as? String, "connected")
+
+        let remove = try await CLIClient.request([
+            "command": "forward.remove", "listenPort": 3000,
+        ], socketPath: socketPath)
+        XCTAssertTrue(remove.ok)
+        XCTAssertTrue(try LocalConfigStore.load(from: configURL).forwards.isEmpty)
+    }
+
+    /// daemon 启动失败必须整体回滚：已启动的转发监听不能残留，
+    /// socket 也不能留在"看似可用"的状态。
+    func testStartFailureRollsBackForwardsAndSocket() async throws {
+        let dir = URL(fileURLWithPath: "/tmp/ada-daemon-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let configURL = dir.appendingPathComponent("config.json")
+        let socketPath = dir.appendingPathComponent("ada-local.sock").path
+        let cfg = LocalFileConfig(relayURL: "https://x.test", clientToken: "tok-123456",
+                                  machines: ["win-pc"], forwards: [])
+        try LocalConfigStore.save(cfg, to: configURL)
+
+        let forwarder = FailingForwarder()
+        let daemon = LocalDaemon(config: cfg, configURL: configURL, socketPath: socketPath,
+                                 relay: FakeRelay(), router: FakeDaemonRouter(), forwards: forwarder)
+        do {
+            try await daemon.start()
+            XCTFail("forward 启动失败时 daemon.start 应抛错")
+        } catch {
+            XCTAssertEqual(error as? ForwardManagerError, .portInUse(8080))
+        }
+        XCTAssertTrue(forwarder.didStop, "启动失败必须调用 forwards.stop() 回滚已启动的监听")
+        XCTAssertThrowsError(try connectUnixSocket(path: socketPath),
+                             "启动失败后不应留下可连接的 socket")
+    }
+}
+
+/// start 在“已启动一条转发”后失败，用于验证 daemon 启动回滚。
+private final class FailingForwarder: ForwardManaging, @unchecked Sendable {
+    var didStop = false
+    func start(_ configs: [ForwardConfig]) async throws {
+        throw ForwardManagerError.portInUse(8080)
+    }
+    func add(_ config: ForwardConfig) async throws {}
+    func remove(port: UInt16) async {}
+    func list() async -> [ForwardStatus] { [] }
+    func stop() async { didStop = true }
+}

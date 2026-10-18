@@ -24,6 +24,12 @@ public protocol MachineRouting: Sendable {
     func statuses(machines: [String]) async -> [MachineStatus]
     func refresh(machines: [String]) async
     func reapIdle() async
+    func shutdown() async
+}
+
+public extension MachineRouting {
+    /// 默认实现：无状态的 router 无需清理。
+    func shutdown() async {}
 }
 
 /// 按机器维护 MCP 会话：每台机器最多一个 exec 通道（首次调用时惰性建立），
