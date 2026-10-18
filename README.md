@@ -65,3 +65,27 @@ exec（流式）/ file_read / file_write / file_edit / file_list / file_stat / f
 互操作测试（macOS，需 Swift 6 工具链）：
 
     go test -tags interop ./relay -run TestSwiftInterop -v
+
+### macOS Agent（AdaAgent.app）
+
+配置：`~/Library/Application Support/AdaAgent/config.json`（600）：
+
+```bash
+mkdir -p "$HOME/Library/Application Support/AdaAgent"
+# 创建 config.json 后收紧权限
+chmod 600 "$HOME/Library/Application Support/AdaAgent/config.json"
+```
+
+```json
+{"relayURL":"https://relay.zaowu.team","token":"<机器 token>","name":"win-pc"}
+```
+
+构建（需要 Xcode 27 + xcodegen）：
+
+    ./scripts/build-macos-agent.sh
+    open build/macos-agent/Build/Products/Release/AdaAgent.app
+
+手工验收（另开终端，需 client token）：
+
+    ADA_CLIENT_TOKEN=<client token> go run ./scripts/manual-probe -machine win-pc \
+      -tool exec -args '{"command":"uname","args":["-a"]}'
