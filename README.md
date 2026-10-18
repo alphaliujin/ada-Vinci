@@ -56,3 +56,12 @@ exec（流式）/ file_read / file_write / file_edit / file_list / file_stat / f
 模糊测试（示例）：
 
     go test ./internal/proto/ -fuzz FuzzDecodeEncodeRoundtrip -fuzztime 30s
+
+### Swift 核心（AdaCore）
+
+    cd AdaCore && swift test
+    swift build --product adacore-agent
+
+互操作测试（macOS，需 Swift 6 工具链）：
+
+    go test -tags interop ./relay -run TestSwiftInterop -v
