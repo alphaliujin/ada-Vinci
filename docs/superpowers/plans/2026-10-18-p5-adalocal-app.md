@@ -257,29 +257,18 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
-  AdaLocalUITests:
-    type: bundle.unit-test
-    platform: macOS
-    sources:
-      - path: Tests/AdaLocalUITests
-    dependencies:
-      - target: AdaLocalUI
-      - target: AdaLocalCore
-    settings:
-      base:
-        GENERATE_INFOPLIST_FILE: YES
 schemes:
   AdaLocalApp:
     build:
       targets:
         AdaLocalApp: all
         AdaLocalCoreTests: [test]
-        AdaLocalUITests: [test]
     test:
       targets:
         - AdaLocalCoreTests
-        - AdaLocalUITests
 ```
+
+（AdaLocalUITests target 在 Task 9 随真实 UI 测试一起引入。）
 
 `local/Sources/AdaLocalCore/Paths.swift`：
 
@@ -2884,11 +2873,44 @@ git commit -m "feat(local): CLI、mcp shim 与模式分派"
 - Modify: `local/Sources/AdaLocalApp/AdaLocalApp.swift`
 - Delete: `local/Sources/AdaLocalUI/Placeholder.swift`
 - Create: `local/Tests/AdaLocalUITests/FormatTests.swift`
+- Modify: `local/project.yml`（新增 AdaLocalUITests target 与 scheme test action）
 
 **Interfaces:**
 - Produces: `LocalFormat`（中继状态/机器状态/转发文本）、`LocalAppModel`（relay status、machines、forwards、logs、configError/runtimeError、reload/refresh/add/remove/quit）、`StatusPanelView`、AppDelegate（App Nap/accessory）。
 
-- [ ] **Step 1: 写 UI 逻辑测试**
+- [ ] **Step 1: 写 UI 逻辑测试 + 引入测试 target**
+
+先在 `agent` 之外的 `local/project.yml` 的 `targets` 下追加：
+
+```yaml
+  AdaLocalUITests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/AdaLocalUITests
+    dependencies:
+      - target: AdaLocalUI
+      - target: AdaLocalCore
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+```
+
+并把 scheme 改为：
+
+```yaml
+schemes:
+  AdaLocalApp:
+    build:
+      targets:
+        AdaLocalApp: all
+        AdaLocalCoreTests: [test]
+        AdaLocalUITests: [test]
+    test:
+      targets:
+        - AdaLocalCoreTests
+        - AdaLocalUITests
+```
 
 `local/Tests/AdaLocalUITests/FormatTests.swift`：
 
