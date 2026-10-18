@@ -2,10 +2,16 @@ import Foundation
 import AdaAgent
 
 let env = ProcessInfo.processInfo.environment
-guard let relay = env["ADA_RELAY_URL"], let url = URL(string: relay),
+guard let relay = env["ADA_RELAY_URL"], !relay.isEmpty,
       let token = env["ADA_TOKEN"], !token.isEmpty,
       let name = env["ADA_NAME"], !name.isEmpty else {
     FileHandle.standardError.write(Data("缺少 ADA_RELAY_URL / ADA_TOKEN / ADA_NAME\n".utf8))
+    exit(2)
+}
+guard let url = URL(string: relay), url.host != nil,
+      let scheme = url.scheme?.lowercased(),
+      ["http", "https", "ws", "wss"].contains(scheme) else {
+    FileHandle.standardError.write(Data("无效的 ADA_RELAY_URL（需为 http/https/ws/wss 且包含主机）: \(relay)\n".utf8))
     exit(2)
 }
 
