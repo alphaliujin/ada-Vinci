@@ -46,6 +46,7 @@ extension ToolRegistry {
         var registry = ToolRegistry()
         registerExecTools(&registry, options: exec)
         registerFileTools(&registry)
+        registerSystemTools(&registry)
         return registry
     }
 }
