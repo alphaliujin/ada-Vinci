@@ -67,4 +67,121 @@ final class SessionTests: XCTestCase {
         }
         await a.close()
     }
+
+    func testWriteSlicedDataPreservesBytes() async throws {
+        let (ta, tb) = await PipeTransport.pair()
+        let initiator = Session(transport: ta, role: .initiator, handler: nil)
+        let received = expectation(description: "received")
+        let box = LockedData()
+        let acceptor = Session(transport: tb, role: .acceptor) { ch, _ in
+            Task {
+                var data = Data()
+                do {
+                    while let chunk = try await ch.read() { data.append(chunk) }
+                } catch {}
+                box.set(data)
+                received.fulfill()
+            }
+        }
+        let ch = try await initiator.openChannel(Data())
+        let base = Data((0..<64).map { UInt8($0) })
+        let slice = base[10..<50]
+        XCTAssertEqual(slice.startIndex, 10)
+        try await ch.write(slice)
+        await ch.close()
+        await fulfillment(of: [received], timeout: 2)
+        XCTAssertEqual(box.get(), base[10..<50])
+        await initiator.close()
+        await acceptor.close()
+    }
+
+    func testOpenChannelRejectsOversizePayload() async throws {
+        let (ta, tb) = await PipeTransport.pair()
+        let session = Session(transport: ta, role: .initiator, handler: nil)
+        let oversize = Data(repeating: 0x61, count: maxPayload + 1)
+        do {
+            _ = try await session.openChannel(oversize)
+            XCTFail("应抛 ProtocolError.tooLarge")
+        } catch let e as ProtocolError {
+            XCTAssertEqual(e, .tooLarge)
+        }
+        await session.close()
+        _ = tb
+    }
+
+    func testSendEventRejectsOversizePayload() async throws {
+        let (ta, tb) = await PipeTransport.pair()
+        let session = Session(transport: ta, role: .initiator, handler: nil)
+        let oversize = Data(repeating: 0x62, count: maxPayload + 1)
+        do {
+            try await session.sendEvent(oversize)
+            XCTFail("应抛 ProtocolError.tooLarge")
+        } catch let e as ProtocolError {
+            XCTAssertEqual(e, .tooLarge)
+        }
+        await session.close()
+        _ = tb
+    }
+
+    func testHandlerErrorRejectsChannel() async throws {
+        let (ta, tb) = await PipeTransport.pair()
+        let initiator = Session(transport: ta, role: .initiator, handler: nil)
+        let acceptor = Session(transport: tb, role: .acceptor) { _, _ in
+            throw HandlerTestError.boom
+        }
+        let ch = try await initiator.openChannel(Data())
+        do {
+            while let _ = try await ch.read() {}
+            XCTFail("应抛 CloseError")
+        } catch let e as CloseError {
+            XCTAssertEqual(e.reason, .rejected)
+        }
+        await initiator.close()
+        await acceptor.close()
+    }
+
+    func testStaleHandlerErrorDoesNotRemoveReusedChannelID() async throws {
+        let (ta, tb) = await PipeTransport.pair()
+        let session = Session(transport: ta, role: .initiator, handler: nil)
+        let ch = try await session.openChannel(Data())
+        let decoy = Channel(id: ch.id, session: session)
+
+        // 旧通道已按双方关闭从表中移除、同 ID 新通道已注册后，晚到的错误路径仍持有旧实例。
+        await session.removeChannelIfBothClosed(ch.id, ifIdenticalTo: decoy)
+
+        let got = expectation(description: "data delivered")
+        let box = LockedData()
+        Task {
+            do {
+                if let d = try await ch.read() { box.set(d) }
+            } catch {}
+            got.fulfill()
+        }
+        let payload = Data("still-routed".utf8)
+        try await tb.send(Frame(kind: .data, channel: ch.id, payload: payload).encode())
+        await fulfillment(of: [got], timeout: 2)
+        XCTAssertEqual(box.get(), payload)
+        await session.close()
+    }
+}
+
+private enum HandlerTestError: Error {
+    case boom
+}
+
+private final class LockedData: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = Data()
+
+    func set(_ data: Data) {
+        lock.lock()
+        value = data
+        lock.unlock()
+    }
+
+    func get() -> Data {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
 }

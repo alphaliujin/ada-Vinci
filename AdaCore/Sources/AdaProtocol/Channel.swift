@@ -28,7 +28,8 @@ public actor Channel {
         var offset = 0
         while offset < data.count {
             let n = try await reserveCredit(want: data.count - offset)
-            let chunk = data.subdata(in: offset..<(offset + n))
+            let start = data.startIndex + offset
+            let chunk = data.subdata(in: start..<(start + n))
             try await session.sendFrame(Frame(kind: .data, channel: id, payload: chunk))
             offset += n
         }

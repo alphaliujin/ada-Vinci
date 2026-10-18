@@ -47,7 +47,7 @@ public actor Session {
         let ch = Channel(id: id, session: self)
         channels[id] = ch
         do {
-            try await sender.send(Frame(kind: .open, channel: id, payload: payload).encode())
+            try await sendFrame(Frame(kind: .open, channel: id, payload: payload))
         } catch {
             channels.removeValue(forKey: id)
             throw error
@@ -56,7 +56,7 @@ public actor Session {
     }
 
     public func sendEvent(_ payload: Data) async throws {
-        try await sender.send(Frame(kind: .event, payload: payload).encode())
+        try await sendFrame(Frame(kind: .event, payload: payload))
     }
 
     public func nextEvent(timeout: Duration) async -> SessionEventResult {
@@ -97,6 +97,13 @@ public actor Session {
         channels.removeValue(forKey: id)
     }
 
+    /// 仅当 ID 仍映射到预期通道实例时移除，防止晚到的错误路径误删复用同 ID 的新通道。
+    func removeChannelIfBothClosed(_ id: UInt32, ifIdenticalTo ch: Channel) {
+        if channels[id] === ch {
+            channels.removeValue(forKey: id)
+        }
+    }
+
     private func readLoop() async {
         while true {
             let data: Data
@@ -127,7 +134,7 @@ public actor Session {
                     catch {
                         await ch.close(reason: .rejected)
                         _ = await ch.closeRecv(reason: .rejected)
-                        self.removeChannelIfBothClosed(frame.channel)
+                        self.removeChannelIfBothClosed(frame.channel, ifIdenticalTo: ch)
                     }
                 }
             } else {
