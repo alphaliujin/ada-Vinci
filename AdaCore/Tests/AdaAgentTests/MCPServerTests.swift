@@ -85,4 +85,76 @@ final class MCPServerTests: XCTestCase {
         XCTAssertEqual(((err["error"] as? [String: Any])?["code"]) as? Int, -32001)
         await client.close()
     }
+
+    func testOverlongLineGetsParseErrorAndServerStops() async throws {
+        var registry = ToolRegistry()
+        registry.register(Tool(name: "dummy", description: "d", schemaJSON: #"{"type":"object"}"#) { _, _ in
+            ["ok": true]
+        })
+        let configured = registry
+        let (ta, tb) = await PipeTransport.pair()
+        let served = expectation(description: "serve returned")
+        let server = Session(transport: tb, role: .acceptor) { ch, _ in
+            Task {
+                await MCPServer(channel: ch, registry: configured, lineLimit: 64).serve()
+                served.fulfill()
+            }
+        }
+        let client = Session(transport: ta, role: .initiator, handler: nil)
+        let ch = try await client.openChannel(Data(#"{"type":"exec"}"#.utf8))
+
+        try await ch.write(Data(repeating: 0x78, count: 200) + Data([0x0a]))
+        let response = try await readLine(ch)
+        let error = response["error"] as? [String: Any]
+        XCTAssertEqual(error?["code"] as? Int, -32700)
+        XCTAssertEqual(error?["message"] as? String, "行超长或读取失败")
+        XCTAssertNotNil(response["id"] as? NSNull)
+        // serve() returns after the scanner error; the caller owns channel cleanup.
+        await fulfillment(of: [served], timeout: 2)
+
+        await client.close()
+        await server.close()
+    }
+
+    func testCoalescedLinesInOneWriteAreBothProcessed() async throws {
+        let registry = ToolRegistry()
+        let (client, ch) = try await start(registry)
+        let reader = ClientLineReader(ch)
+
+        var batch = Data()
+        batch.append(Data(#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.utf8))
+        batch.append(0x0a)
+        batch.append(Data(#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#.utf8))
+        batch.append(0x0a)
+        try await ch.write(batch)
+
+        let first = try await reader.readLine()
+        let second = try await reader.readLine()
+        XCTAssertEqual(first["id"] as? Int, 1)
+        XCTAssertEqual(second["id"] as? Int, 2)
+        XCTAssertNotNil(first["result"])
+        XCTAssertNotNil(second["result"])
+        await client.close()
+    }
+}
+
+/// 保留跨调用的残余字节，验证一个通道 chunk 里的多行都能被逐行读出。
+private final class ClientLineReader {
+    private var buffer = Data()
+    private let channel: Channel
+
+    init(_ channel: Channel) { self.channel = channel }
+
+    func readLine() async throws -> [String: Any] {
+        while true {
+            if let index = buffer.firstIndex(of: 0x0a) {
+                let line = Data(buffer[..<index])
+                buffer.removeSubrange(...index)
+                if line.isEmpty { continue }
+                return try JSONSerialization.jsonObject(with: line) as! [String: Any]
+            }
+            guard let chunk = try await channel.read() else { throw ChannelError.closedPipe }
+            buffer.append(chunk)
+        }
+    }
 }

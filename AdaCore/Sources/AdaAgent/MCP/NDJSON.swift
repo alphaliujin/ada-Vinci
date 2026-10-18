@@ -3,6 +3,10 @@ import AdaProtocol
 
 public let maxLineBytes = 64 << 20
 
+public enum NDJSONError: Error, Equatable {
+    case lineTooLong
+}
+
 public actor NDJSONWriter {
     private let channel: Channel
     public init(channel: Channel) { self.channel = channel }
@@ -36,8 +40,12 @@ public actor NDJSONWriter {
 
 public struct NDJSONReader {
     private let channel: Channel
+    private let limit: Int
     private var buffer = Data()
-    public init(channel: Channel) { self.channel = channel }
+    public init(channel: Channel, limit: Int = maxLineBytes) {
+        self.channel = channel
+        self.limit = limit
+    }
 
     public mutating func readLine() async throws -> Data? {
         while true {
@@ -45,10 +53,12 @@ public struct NDJSONReader {
                 let line = Data(buffer[..<index])
                 buffer.removeSubrange(...index)
                 if line.isEmpty { continue }
+                if line.count > limit { throw NDJSONError.lineTooLong }
                 return line
             }
-            if buffer.count > maxLineBytes { return nil }
+            if buffer.count > limit { throw NDJSONError.lineTooLong }
             guard let chunk = try await channel.read() else {
+                if buffer.count > limit { throw NDJSONError.lineTooLong }
                 return buffer.isEmpty ? nil : buffer
             }
             buffer.append(chunk)

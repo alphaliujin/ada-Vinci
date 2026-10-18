@@ -5,18 +5,20 @@ public actor MCPServer {
     private let channel: Channel
     private let registry: ToolRegistry
     private let writer: NDJSONWriter
+    private let lineLimit: Int
     private var inFlight: [String: Task<Void, Never>] = [:]
     private var waiter: CheckedContinuation<RPCRequest?, Never>?
     private var inputEnded = false
 
-    public init(channel: Channel, registry: ToolRegistry) {
+    public init(channel: Channel, registry: ToolRegistry, lineLimit: Int = maxLineBytes) {
         self.channel = channel
         self.registry = registry
+        self.lineLimit = lineLimit
         self.writer = NDJSONWriter(channel: channel)
     }
 
     public func serve() async {
-        var reader = NDJSONReader(channel: channel)
+        var reader = NDJSONReader(channel: channel, limit: lineLimit)
         var requests: [RPCRequest] = []
         let worker = Task {
             while true {
@@ -33,7 +35,19 @@ public actor MCPServer {
         }
 
         while true {
-            guard let line = try? await reader.readLine() else { break }
+            let line: Data
+            do {
+                guard let next = try await reader.readLine() else { break }
+                line = next
+            } catch NDJSONError.lineTooLong {
+                // Go 对齐：scanner 错误（行超长/读取失败）回 -32700 后结束，
+                // 由调用方关闭通道。
+                await writer.sendObject(["jsonrpc": "2.0", "id": NSNull(),
+                                         "error": ["code": -32700, "message": "行超长或读取失败"]])
+                break
+            } catch {
+                break
+            }
             guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                   object["jsonrpc"] as? String == "2.0",
                   let method = object["method"] as? String else {
