@@ -14,6 +14,11 @@ public enum Handshake {
     public typealias Dialer = @Sendable (URL, [String: String]) async throws -> Transport
     public typealias StatusProbe = @Sendable (URL, [String: String]) async -> Int?
 
+    /// 默认拨号器：建立 WebSocket 传输。Agent 包装它做流量统计时复用同一实现。
+    public static let defaultDialer: Dialer = { url, headers in
+        WSTransport(url: url, headers: headers)
+    }
+
     public static func connectAndRegister(
         baseURL: URL, endpoint: String, token: String, role: String,
         machineName: String, handler: Session.Handler?,
@@ -27,9 +32,7 @@ public enum Handshake {
         let headers = ["Authorization": "Bearer \(token)"]
         let transport: Transport
         do {
-            transport = try await (dialer ?? { url, headers in
-                WSTransport(url: url, headers: headers)
-            })(url, headers)
+            transport = try await (dialer ?? Handshake.defaultDialer)(url, headers)
         } catch {
             let status = await (statusProbe ?? WSTransport.probeHTTPStatus)(probeURL, headers)
             if status == 401 || status == 403 { throw HandshakeError.unauthorized(status!) }

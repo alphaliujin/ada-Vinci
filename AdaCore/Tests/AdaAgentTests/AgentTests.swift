@@ -32,6 +32,10 @@ final class AgentTests: XCTestCase {
         XCTAssertEqual(s1.state, .connected)
         XCTAssertEqual(s1.attachedCount, 1)
 
+        let traffic = await agent.status()
+        XCTAssertGreaterThan(traffic.bytesIn, 0, "注册/事件帧应计入下行流量")
+        XCTAssertGreaterThan(traffic.bytesOut, 0, "register 帧应计入上行流量")
+
         await first.close()
         let second = await dialer.relay(1)
         _ = await second.nextEvent(timeout: .seconds(2))

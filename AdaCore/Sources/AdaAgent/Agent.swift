@@ -36,16 +36,20 @@ public actor Agent {
     private var clients: Set<String> = []
     private var lastError: String?
     private var stopped = false
+    private let traffic = TrafficStats()
 
     public init(config: AgentConfig, options: AgentOptions = .default) {
         self.config = config
         self.options = options
     }
 
-    public func status() -> AgentStatus {
-        AgentStatus(state: state,
-                    attachedCount: clients.isEmpty ? (attached ? 1 : 0) : clients.count,
-                    lastError: lastError)
+    public func status() async -> AgentStatus {
+        let (bytesIn, bytesOut) = await traffic.snapshot()
+        return AgentStatus(state: state,
+                           attachedCount: clients.isEmpty ? (attached ? 1 : 0) : clients.count,
+                           lastError: lastError,
+                           bytesIn: bytesIn,
+                           bytesOut: bytesOut)
     }
 
     public func stop() async {
@@ -58,6 +62,12 @@ public actor Agent {
         runLoop: while !stopped {
             state = .connecting
             do {
+                // 每条连接的传输都包装为 CountingTransport，累计上下行字节数。
+                let baseDialer = options.dialer ?? Handshake.defaultDialer
+                let dialer: Handshake.Dialer = { [traffic] url, headers in
+                    let inner = try await baseDialer(url, headers)
+                    return CountingTransport(inner, stats: traffic)
+                }
                 let (session, reg) = try await Handshake.connectAndRegister(
                     baseURL: config.relayURL, endpoint: "agent", token: config.token,
                     role: "agent", machineName: config.name,
@@ -65,7 +75,7 @@ public actor Agent {
                         guard let self else { return }
                         try await self.route(ch, open: open)
                     },
-                    dialer: options.dialer, statusProbe: options.statusProbe,
+                    dialer: dialer, statusProbe: options.statusProbe,
                     timeout: options.registerTimeout)
                 current = session
                 if stopped {
