@@ -59,6 +59,11 @@ const (
 	// 到顶后追加全部失败、日志窗冻结。超限时从头裁到一半再整体重建，
 	// 平摊到每行仍是 O(1) 追加。
 	maxLogChars = 60000
+
+	// maxLogLineChars 单行上限（含 "\r\n" 恰好为 maxLogChars/2）。没有它时，
+	// 单条超长行（如整段堆栈拼成一行）会让 trimLog 丢光所有行仍超阈值，
+	// 日志窗被清空且重建后照样超限。
+	maxLogLineChars = maxLogChars/2 - 2 // 预留 1 个 UTF-16 单元给省略号
 )
 
 type wndClassExW struct {
@@ -133,19 +138,41 @@ func utf16Len(s string) int {
 	return n
 }
 
+// clampLogLine 把超长行截断到 maxLogLineChars（按 UTF-16 单元计，保留行首
+// 且不劈开代理对），末尾以省略号标注。
+func clampLogLine(s string) string {
+	if utf16Len(s) <= maxLogLineChars {
+		return s
+	}
+	n := 0
+	for i, r := range s {
+		w := 1
+		if r >= 0x10000 {
+			w = 2
+		}
+		if n+w > maxLogLineChars-1 { // 留 1 单元给 "…"
+			return s[:i] + "…"
+		}
+		n += w
+	}
+	return s
+}
+
 // appendLog 只读 EDIT 追加行并滚到底：光标移到文本末尾后 EM_REPLACESEL
 // 插入；ES_AUTOVSCROLL 让末尾插入自动滚入视野。超限时整窗重建。
 func (u *appUI) appendLog(lines []string) {
-	for _, l := range lines {
-		u.logLines = append(u.logLines, l)
-		u.logChars += utf16Len(l) + 2 // "\r\n"
+	clamped := make([]string, len(lines))
+	for i, l := range lines {
+		clamped[i] = clampLogLine(l)
+		u.logLines = append(u.logLines, clamped[i])
+		u.logChars += utf16Len(clamped[i]) + 2 // "\r\n"
 	}
 	if u.logChars > maxLogChars {
 		u.trimLog()
 		u.rebuildLog()
 		return
 	}
-	for _, l := range lines {
+	for _, l := range clamped {
 		end, _, _ := pSendMessageW.Call(uintptr(u.hwndLog), WM_GETTEXTLENGTH, 0, 0)
 		pSendMessageW.Call(uintptr(u.hwndLog), EM_SETSEL, end, end)
 		p := toUTF16(l + "\r\n")
@@ -155,13 +182,11 @@ func (u *appUI) appendLog(lines []string) {
 }
 
 // trimLog 丢弃头部行直到剩一半上限，避免每来一行就全量重建一次。
+// 单行已被 clampLogLine 限制在 maxLogLineChars，不会出现「丢空仍超限」。
 func (u *appUI) trimLog() {
 	for len(u.logLines) > 0 && u.logChars > maxLogChars/2 {
 		u.logChars -= utf16Len(u.logLines[0]) + 2
 		u.logLines = u.logLines[1:]
-	}
-	if len(u.logLines) == 0 {
-		u.logChars = 0 // 单行即超限时上面会减成负数
 	}
 }
 

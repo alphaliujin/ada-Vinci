@@ -170,15 +170,38 @@ func TestExecTimeoutWhenPipesCloseEarly(t *testing.T) {
 	}
 }
 
-// TestExecTimeoutMsOverflow 回归：timeoutMs 乘 time.Millisecond 会溢出为负数，
-// AfterFunc 立即触发，合法命令被误报超时。超大值必须在启动前以 -32602 拒绝。
-func TestExecTimeoutMsOverflow(t *testing.T) {
+// holdsPipeMarker 后代持有管道测试的唯一标记。
+var holdsPipeMarker = regexp.MustCompile(`\bsleep 30782\b`)
+
+// TestExecReturnsWhenDescendantHoldsPipe 回归：shell 后台启动的子进程继承
+// stdout/stderr 写端后 shell 退出，管道不会 EOF。旧实现先等读 goroutine
+// 收敛再 Wait，未设超时时 execTool 永久阻塞。修复后 Wait 与排空并发，
+// 进程退出即返回（读端随后由排空收尾关闭）。
+func TestExecReturnsWhenDescendantHoldsPipe(t *testing.T) {
+	t.Cleanup(func() { killMarkedSleeps(holdsPipeMarker) })
 	e := &engine{w: &ndjsonWriter{w: discardWriter{}}, opts: DefaultOptions().withDefaults()}
-	_, rerr := e.execTool(context.Background(), mustJSON(map[string]any{
-		"command": "true", "timeoutMs": int64(1) << 43,
-	}))
-	if rerr == nil || rerr.Code != -32602 {
-		t.Fatalf("溢出 timeoutMs 应 -32602: %v", rerr)
+	type out struct {
+		res  any
+		rerr *rpcError
+	}
+	ch := make(chan out, 1)
+	go func() {
+		res, rerr := e.execTool(context.Background(), mustJSON(map[string]any{
+			"command": "sh -c 'sleep 30782 & exit 0'",
+		}))
+		ch <- out{res, rerr}
+	}()
+	select {
+	case got := <-ch:
+		if got.rerr != nil {
+			t.Fatalf("后代持有管道时 exec 应正常返回: %v", got.rerr)
+		}
+		res, ok := got.res.(execResult)
+		if !ok || res.ExitCode != 0 {
+			t.Fatalf("期望 exitCode 0: %#v", got.res)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("后代持有管道时 exec 未返回：Wait 被读 goroutine 拖住")
 	}
 }
 

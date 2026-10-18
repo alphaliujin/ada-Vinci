@@ -8,6 +8,8 @@ import (
 	"errors"
 	"io"
 	"sync"
+
+	"github.com/alpha/ada-vinci/internal/proto"
 )
 
 // Options execengine 行为参数（测试注入小限额/假采集器）。
@@ -71,7 +73,10 @@ func Serve(ctx context.Context, rw io.ReadWriter, opts Options) error {
 	// 仅 proto.Channel 具备带原因码的半关闭；测试用 net.Pipe 等实现退化为 no-op。
 	abort := func() {}
 	if cr, ok := rw.(interface{ CloseReason(uint16) error }); ok {
-		abort = func() { _ = cr.CloseReason(0) } // 0 = CloseNormal（protocol.md §9）
+		// 输出排空停滞说明结果可能已被截断。协议 v1 没有专门的「排空失败」
+		// 关闭码，用 PROTOCOL 作通用异常关闭（同 agent/forward.go 的上游
+		// 错误处理）；用 NORMAL 会把截断伪装成正常结束。
+		abort = func() { _ = cr.CloseReason(proto.CloseProtocol) }
 	}
 	e := &engine{
 		w:        &ndjsonWriter{w: rw},
@@ -162,11 +167,9 @@ func (e *engine) dispatch(ctx context.Context, r rpcRequest) {
 }
 
 func (e *engine) reply(id json.RawMessage, result any, rerr *rpcError) {
-	if rerr != nil {
-		e.w.send(rpcResponse{JSONRPC: "2.0", ID: id, Error: rerr})
-		return
-	}
-	if err := e.w.send(rpcResponse{JSONRPC: "2.0", ID: id, Result: result}); errors.Is(err, errLineTooLong) {
+	if err := e.w.send(rpcResponse{JSONRPC: "2.0", ID: id, Result: result, Error: rerr}); errors.Is(err, errLineTooLong) {
+		// 错误响应也可能超限（如消息里带超长路径）：两种情况统一回送小体积
+		// 错误，否则对端只能等到超时。
 		e.w.send(rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcError{
 			Code: ErrCodeInternal, Message: "响应超过单行上限，请缩小查询范围",
 		}})

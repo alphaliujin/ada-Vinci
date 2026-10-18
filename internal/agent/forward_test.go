@@ -263,6 +263,37 @@ func TestForwardHalfClose(t *testing.T) {
 	}
 }
 
+// TestForwardPeerCloseAcksNormal 回归：客户端主动 CLOSE(0x0004) 后，通道→TCP
+// 方向读到 CloseError 并关闭 conn，另一方向的 Read 随即以 net.ErrClosed 失败。
+// 那是自身关闭而非上游故障，必须回送 NORMAL/EOF 完成收尾，不能回发
+// CLOSE(0x0005) 把客户端的正常半关闭渲染成协议错误。
+func TestForwardPeerCloseAcksNormal(t *testing.T) {
+	addr, _, _ := silentTCPServer(t)
+	_, clientCh, chAccepted := openChannelPair(t)
+	agentCh := <-chAccepted
+	go Forward(context.Background(), agentCh, addr)
+
+	clientCh.CloseReason(proto.CloseOverloaded)
+	done := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 8)
+		for {
+			if _, err := clientCh.Read(buf); err != nil {
+				done <- err
+				return
+			}
+		}
+	}()
+	select {
+	case err := <-done:
+		if !isHalfCloseEOF(err) {
+			t.Fatalf("对端主动关闭后应回 NORMAL/EOF，收到 %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("对端关闭后 Forward 未回送收尾 CLOSE")
+	}
+}
+
 // TestForwardCtxCancelClosesConn 回归：TCP 对端收到 FIN 后仍保持连接打开且不发不收时，
 // ctx 取消必须关闭拨号连接，使阻塞在 conn.Read 上的泵有界退出（此前 Forward 永久挂起）。
 func TestForwardCtxCancelClosesConn(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -140,14 +141,35 @@ func toolFileWrite(e *engine, ctx context.Context, args json.RawMessage) (any, *
 	if p.Mode != 0 {
 		mode = fs.FileMode(p.Mode)
 	}
-	// FIFO/设备在 open 阶段会无限阻塞串行 worker；存在且非普通文件时拒绝。
-	if st, err := os.Stat(p.Path); err == nil && !st.Mode().IsRegular() {
-		return nil, &rpcError{Code: -32602, Message: "仅支持普通文件: " + p.Path}
+	if rerr := checkWritableTarget(p.Path); rerr != nil {
+		return nil, rerr
 	}
 	if err := os.WriteFile(p.Path, raw, mode); err != nil {
 		return nil, &rpcError{Code: -32003, Message: "写入失败: " + err.Error()}
 	}
 	return map[string]any{"written": len(raw)}, nil
+}
+
+// checkWritableTarget file_write 的前置检查。FIFO/设备在 open 阶段会无限
+// 阻塞串行 worker，必须拒绝；不存在的路径只有在父目录可用时才允许新建。
+// 越过 ErrNotExist 的 Stat 失败一律按拒绝处理（fail-closed）：Windows 命名
+// 管道（\\.\pipe\x）等设备路径可能报告不存在，不能再当普通新文件去 open。
+func checkWritableTarget(path string) *rpcError {
+	st, err := os.Stat(path)
+	switch {
+	case err == nil:
+		if !st.Mode().IsRegular() {
+			return &rpcError{Code: -32602, Message: "仅支持普通文件: " + path}
+		}
+		return nil
+	case !errors.Is(err, fs.ErrNotExist):
+		return &rpcError{Code: -32602, Message: "无法检查目标文件: " + path}
+	}
+	dir := filepath.Dir(path)
+	if di, err := os.Stat(dir); err != nil || !di.IsDir() {
+		return &rpcError{Code: -32602, Message: "目标目录不存在或不可用: " + dir}
+	}
+	return nil
 }
 
 func toolFileEdit(e *engine, ctx context.Context, args json.RawMessage) (any, *rpcError) {

@@ -129,77 +129,126 @@ func (e *engine) execTool(ctx context.Context, args json.RawMessage) (any, *rpcE
 	for k, v := range p.Env {
 		cmd.Env = append(cmd.Env, k+"="+v) // 叠加：同键后者覆盖前者（exec 实现语义）
 	}
-	stdout, err1 := cmd.StdoutPipe()
-	stderr, err2 := cmd.StderrPipe()
-	if err1 != nil || err2 != nil {
+	// 自建管道而不用 StdoutPipe：os/exec 的 Wait 会在进程退出后立即关闭
+	// StdoutPipe 的读端，Wait 与排空并发时会截断已缓冲的输出。自建管道的
+	// 读端只由本函数关闭，因此 Wait 可以尽早并发执行——后代进程继承写端、
+	// 管道迟迟不见 EOF 时，进程回收也不会被读 goroutine 拖住。
+	outR, outW, err := os.Pipe()
+	if err != nil {
 		return nil, &rpcError{Code: -32003, Message: "管道创建失败"}
 	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		outR.Close()
+		outW.Close()
+		return nil, &rpcError{Code: -32003, Message: "管道创建失败"}
+	}
+	defer outR.Close()
+	defer outW.Close()
+	defer errR.Close()
+	defer errW.Close()
+	cmd.Stdout = outW
+	cmd.Stderr = errW
 	if err := startExec(cmd); err != nil {
 		return nil, &rpcError{Code: -32003, Message: "启动失败: " + err.Error()}
 	}
+	// 子进程已继承写端；父进程关闭自己的副本，EOF 由全部写端关闭触发。
+	outW.Close()
+	errW.Close()
 	budget := newOutputBudget(e.opts.MaxOutputBytes)
 	// 超时与取消共用同一条杀树路径（进程组 SIGKILL）。timer 回调置 timedOut
 	// 并杀树；取消 watcher 置 cancelled 并同样杀树。边界上两位可能同时为真，
 	// 最终消息归属由下方判定顺序决定（timedOut 先查，优先报超时）。
 	var timedOut, cancelled atomic.Bool
+	var werr error
+	waitDone := make(chan struct{})
+	// killMu/reaped 封闭「Wait 已回收 PID 后，迟到的超时/取消仍向该 PID（组）
+	// 发信号」的窗口：被回收的 PID 可能已被系统复用给无关进程。
+	var killMu sync.Mutex
+	reaped := false // 受 killMu 保护
+	doKill := func() bool {
+		killMu.Lock()
+		defer killMu.Unlock()
+		if reaped {
+			return false
+		}
+		select {
+		case <-waitDone: // 主协程尚未置 reaped，但 Wait 已返回：同样拒绝
+			return false
+		default:
+		}
+		killTree(cmd.Process.Pid)
+		return true
+	}
 	var timer *time.Timer
 	var timerDone chan struct{}
-	killed := make(chan struct{})
-	var killOnce sync.Once
-	signalKilled := func() { killOnce.Do(func() { close(killed) }) }
 	if p.TimeoutMs > 0 {
 		timerDone = make(chan struct{})
 		timer = time.AfterFunc(time.Duration(p.TimeoutMs)*time.Millisecond, func() {
-			timedOut.Store(true)
-			killTree(cmd.Process.Pid)
-			signalKilled()
+			if doKill() {
+				timedOut.Store(true)
+			}
 			close(timerDone)
 		})
 	}
 	// 观察取消（notifications/cancelled → cctx cancel）：与超时同路径杀树。
 	watchCancel := make(chan struct{})
+	watchDone := make(chan struct{})
 	go func() {
+		defer close(watchDone)
 		select {
 		case <-ctx.Done():
-			if !timedOut.Load() {
+			// 进程已回收时 doKill 拒绝杀树：此刻命令已正常结束，也不标记取消。
+			if doKill() && !timedOut.Load() {
 				cancelled.Store(true) // 超时优先：仅在 timer 未置位时标记取消
 			}
-			killTree(cmd.Process.Pid)
-			signalKilled()
 		case <-watchCancel:
 		}
 	}()
 	done := make(chan struct{}, 2)
 	allDone := make(chan struct{})
-	go func() { e.copyStream(stdout, "ada/stdout", budget); done <- struct{}{} }()
-	go func() { e.copyStream(stderr, "ada/stderr", budget); done <- struct{}{} }()
+	go func() { e.copyStream(outR, "ada/stdout", budget); done <- struct{}{} }()
+	go func() { e.copyStream(errR, "ada/stderr", budget); done <- struct{}{} }()
 	go func() { <-done; <-done; close(allDone) }()
-	// 管道 EOF 与杀树谁先到都放行。EOF 先到只说明输出结束，不说明进程退出
-	// （sh 的 exec 优化会让目标进程直接持有管道），此时继续等 Wait，由仍未
-	// 停机的计时器兜底；杀树先到则立即 Wait——Wait 会关闭管道，读 goroutine
-	// 随之收敛（setsid 后代即使仍持有写端也不会再阻塞本端）。
-	select {
-	case <-allDone:
-	case <-killed:
-	}
-	werr := cmd.Wait()
-	close(watchCancel) // 进程已退出：关 watcher，防晚到取消误杀
+	// Wait 与排空并发：管道 EOF 先到只说明输出结束，不说明进程退出（sh 的
+	// exec 优化会让目标进程直接持有管道），继续等 Wait，由仍未停机的计时器
+	// 兜底；反之进程退出而其后代仍持有写端时，waitDone 让本函数照常收尾，
+	// 不会被永远等不到 EOF 的读 goroutine 拖住。
+	go func() {
+		werr = cmd.Wait()
+		close(waitDone)
+	}()
+	<-waitDone // 统一等进程回收；下方读取 cmd.ProcessState/werr 依赖此同步
+
+	killMu.Lock()
+	reaped = true // 此后迟到的超时/取消不再向可能被复用的 PID 发信号
+	killMu.Unlock()
+	close(watchCancel)
+	<-watchDone // 等 watcher 退出：保证 cancelled 已定且无在途杀树
 	if timer != nil && !timer.Stop() {
 		<-timerDone // 回调已启动：等它跑完再读 timedOut，避免读到中间态
 	}
 	afterWait(cmd) // 平台收尾：windows 关闭作业句柄（kill-on-close 清理遗留后代）
-	// Wait 已关闭管道，正常读端应立刻收敛。若读 goroutine 卡在流控 Write
-	// （对端停读、发送窗口耗尽），限时等待后强制半关闭通道：waitCredit 的
-	// 唤醒条件含 sentCls，写者随即返回，串行 worker 不再被永久占住。
+	// 进程已回收，正常读端应很快到 EOF；后代仍持有写端时不会。分三步收敛：
+	// 先等一个 grace；再关读端唤醒阻塞在 Read 的 goroutine；仍不收敛说明读
+	// goroutine 卡在流控 Write（对端停读、发送窗口耗尽），异步半关闭通道把
+	// 它唤醒（waitCredit 的唤醒条件含 sentCls）。abort 要经传输层发送 CLOSE，
+	// 传输层自身阻塞时同步调用会卡死串行 worker，故放 goroutine。
 	select {
 	case <-allDone:
 	case <-time.After(outputDrainGrace):
-		if e.abort != nil {
-			e.abort()
-		}
+		outR.Close()
+		errR.Close()
 		select {
 		case <-allDone:
-		case <-time.After(outputDrainGrace): // 传输层自身阻塞：放弃等待，goroutine 随会话关闭退出
+		case <-time.After(outputDrainGrace):
+			if e.abort != nil {
+				go e.abort()
+			}
+			select {
+			case <-allDone:
+			case <-time.After(outputDrainGrace): // 传输层自身阻塞：放弃等待，goroutine 随会话关闭退出
+			}
 		}
 	}
 	if timedOut.Load() {

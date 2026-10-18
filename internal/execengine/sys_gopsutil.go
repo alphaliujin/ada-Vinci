@@ -18,8 +18,23 @@ import (
 // 缓存对象只承载采样基准，读取一律走 WithContext(当前请求 ctx)：对象创建时
 // 绑定的旧 ctx 可能已随上一次请求取消。
 type gopsutilCollector struct {
-	mu    sync.Mutex
-	procs map[int32]*process.Process // 上一轮采样对象；消失的 PID 及时清理
+	// 不用 sync.Mutex：等待者必须能被请求 ctx 取消。gopsutil 的某些调用在
+	// 慢文件系统/卡死的 NFS 上可能长时间不返回，而锁内是共享采集状态，若
+	// 等待者不可取消，session 取消后 goroutine 仍会挂在 Lock 上。
+	semOnce sync.Once
+	sem     chan struct{}
+	procs   map[int32]*process.Process // 上一轮采样对象；消失的 PID 及时清理
+}
+
+// lock 获取采集权；ctx 取消时返回 false，调用方须原样返回 ctx.Err()。
+func (g *gopsutilCollector) lock(ctx context.Context) bool {
+	g.semOnce.Do(func() { g.sem = make(chan struct{}, 1) })
+	select {
+	case g.sem <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // realCollector 生产采集器；测试不替换 Options.Collector 时使用。
@@ -30,8 +45,10 @@ func (g *gopsutilCollector) ListProcesses(ctx context.Context) ([]ProcessInfo, e
 	if err != nil {
 		return nil, err
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
+	if !g.lock(ctx) {
+		return nil, ctx.Err()
+	}
+	defer func() { <-g.sem }()
 	if g.procs == nil {
 		g.procs = make(map[int32]*process.Process, len(procs))
 	}

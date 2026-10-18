@@ -86,6 +86,14 @@ func TestFileWriteEmptyData(t *testing.T) {
 	}
 }
 
+func TestFileWriteMissingParent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing", "x.bin")
+	_, rerr := callTool(t, "file_write", map[string]any{"path": path, "data": ""})
+	if rerr == nil || rerr.Code != -32602 {
+		t.Fatalf("父目录不存在应 -32602: %v", rerr)
+	}
+}
+
 func TestFileReadPagination(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "p.bin")
