@@ -183,7 +183,12 @@ public actor LocalDaemon {
                 "forwards": forwardCount,
             ]]
         case "machines":
-            await router.refresh(machines: config.machines)
+            // relay 未连接时每台机器的探测都会等满 RelayConnection 的
+            // waitConnected 超时（~10s/台），CLI 会长时间阻塞；此时直接
+            // 返回缓存的 statuses，连接就绪后再实时刷新。
+            if await relay.status().state == .connected {
+                await router.refresh(machines: config.machines)
+            }
             let statuses = await router.statuses(machines: config.machines)
             return ["ok": true, "data": statuses.map { status -> [String: Any] in
                 ["name": status.name, "state": status.state.rawValue, "channels": status.channels]

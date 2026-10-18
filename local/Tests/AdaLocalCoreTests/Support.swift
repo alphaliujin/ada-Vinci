@@ -306,9 +306,11 @@ public func readExactly(_ fd: Int32, _ count: Int) throws -> Data {
 }
 
 actor FakeRelay: RelayControlling {
+    private let state: RelayState
+    init(state: RelayState = .connected) { self.state = state }
     func run() async {}
     func stop() async {}
-    func status() async -> RelayStatus { RelayStatus(state: .connected) }
+    func status() async -> RelayStatus { RelayStatus(state: state) }
     func openExec(machine: String) async throws -> Channel {
         throw RelayConnectionError.notConnected
     }
@@ -319,6 +321,8 @@ actor FakeRelay: RelayControlling {
 
 /// 与 LocalMCPServerTests 中的 FakeRouter 区分：Daemon 装配测试用的无状态路由。
 actor FakeDaemonRouter: MachineRouting {
+    private(set) var refreshCount = 0
+    func resetRefreshCount() { refreshCount = 0 }
     func call(machine: String, tool: String, arguments: Data,
               onOutput: (@Sendable (String, Data) -> Void)?) async throws -> Data {
         throw MachineSessionError.unknownMachine
@@ -327,7 +331,7 @@ actor FakeDaemonRouter: MachineRouting {
     func statuses(machines: [String]) async -> [MachineStatus] {
         machines.map { MachineStatus(name: $0, state: .online, channels: 0) }
     }
-    func refresh(machines: [String]) async {}
+    func refresh(machines: [String]) async { refreshCount += 1 }
     func reapIdle() async {}
 }
 

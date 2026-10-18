@@ -82,4 +82,16 @@ final class UnixSocketTests: XCTestCase {
         listener.stop()
         XCTAssertFalse(FileManager.default.fileExists(atPath: path))
     }
+
+    /// accept 的瞬态错误（EINTR/ECONNABORTED/fd 耗尽）必须继续循环，
+    /// 只有 stop() 路径的错误（EBADF/EINVAL）和未知错误才退出。
+    func testAcceptErrorDisposition() {
+        XCTAssertEqual(acceptErrorDisposition(EINTR), .continueImmediately)
+        XCTAssertEqual(acceptErrorDisposition(ECONNABORTED), .continueImmediately)
+        XCTAssertEqual(acceptErrorDisposition(EMFILE), .retryLater)
+        XCTAssertEqual(acceptErrorDisposition(ENFILE), .retryLater)
+        XCTAssertEqual(acceptErrorDisposition(EBADF), .stop)
+        XCTAssertEqual(acceptErrorDisposition(EINVAL), .stop)
+        XCTAssertEqual(acceptErrorDisposition(ENOTSOCK), .stop, "未知错误不应重试")
+    }
 }

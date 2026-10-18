@@ -125,6 +125,12 @@ public actor LocalMCPServer {
         requestMachines[key] = machine
         let task = Task {
             let box = OutputBox()
+            // 无论成功、失败还是取消，都必须清掉登记表，避免后续同名请求
+            // 命中已结束的任务。
+            defer {
+                self.inFlight.removeValue(forKey: key)
+                self.requestMachines.removeValue(forKey: key)
+            }
             do {
                 let result = try await router.call(machine: machine, tool: name, arguments: argsData) { stream, data in
                     box.append(stream, data)
@@ -148,18 +154,19 @@ public actor LocalMCPServer {
                 if !resultObject.isEmpty { content["structuredContent"] = resultObject }
                 await self.sendResult(id: req.id ?? NSNull(), result: content)
             } catch let error as MachineSessionError {
+                // MCP：请求已取消时不得再发送响应（早取消路径同样静默）。
+                guard !Task.isCancelled else { return }
                 await self.sendResult(id: req.id ?? NSNull(), result: [
                     "content": [["type": "text", "text": self.describe(error)]],
                     "isError": true,
                 ])
             } catch {
+                guard !Task.isCancelled else { return }
                 await self.sendResult(id: req.id ?? NSNull(), result: [
                     "content": [["type": "text", "text": "工具调用失败: \(error)"]],
                     "isError": true,
                 ])
             }
-            self.inFlight.removeValue(forKey: key)
-            self.requestMachines.removeValue(forKey: key)
         }
         inFlight[key] = task
         await task.value

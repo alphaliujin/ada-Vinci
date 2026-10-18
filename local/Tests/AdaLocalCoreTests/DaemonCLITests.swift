@@ -51,6 +51,47 @@ final class DaemonCLITests: XCTestCase {
         XCTAssertTrue(try LocalConfigStore.load(from: configURL).forwards.isEmpty)
     }
 
+    /// relay 不在 connected 状态时，`machines` 不能调用 refresh——
+    /// 否则每台机器都会等满 waitConnected 超时，CLI 阻塞 ~10s/台。
+    /// 此时应直接返回缓存的 statuses。
+    func testMachinesUsesCachedStatusesWhenRelayNotConnected() async throws {
+        let dir = URL(fileURLWithPath: "/tmp/ada-daemon-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let configURL = dir.appendingPathComponent("config.json")
+        let socketPath = dir.appendingPathComponent("ada-local.sock").path
+        let cfg = LocalFileConfig(relayURL: "https://x.test", clientToken: "tok-123456",
+                                  machines: ["win-pc"], forwards: [])
+        try LocalConfigStore.save(cfg, to: configURL)
+
+        let relay = FakeRelay(state: .reconnecting)
+        let router = FakeDaemonRouter()
+        let daemon = LocalDaemon(config: cfg, configURL: configURL, socketPath: socketPath,
+                                 relay: relay, router: router, forwards: FakeForwarder())
+        try await daemon.start()
+        defer { Task { await daemon.stop() } }
+
+        // start() 会异步 refresh 一次（与 relay 状态无关）；等它完成后清零，
+        // 后续计数只反映 machines 命令本身。
+        try await waitForStartupRefresh(router)
+        await router.resetRefreshCount()
+
+        let machines = try await CLIClient.request(["command": "machines"], socketPath: socketPath)
+        XCTAssertTrue(machines.ok)
+        let refreshCount = await router.refreshCount
+        XCTAssertEqual(refreshCount, 0, "relay 未连接时 machines 不应触发 refresh")
+        let rows = machines.data as? [[String: Any]]
+        XCTAssertEqual(rows?.count, 1)
+        XCTAssertEqual(rows?.first?["name"] as? String, "win-pc")
+    }
+
+    private func waitForStartupRefresh(_ router: FakeDaemonRouter) async throws {
+        for _ in 0..<200 {
+            if await router.refreshCount > 0 { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("daemon.start 应触发一次 refresh")
+    }
+
     /// daemon 启动失败必须整体回滚：已启动的转发监听不能残留，
     /// socket 也不能留在"看似可用"的状态。
     func testStartFailureRollsBackForwardsAndSocket() async throws {

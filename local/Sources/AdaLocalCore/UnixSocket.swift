@@ -1,6 +1,29 @@
 import Foundation
 import Darwin
 
+/// accept(2) 失败后的处置。daemon 的控制面不能因为瞬态错误永久退出：
+/// 客户端在 accept 前断开（ECONNABORTED）、fd 暂时耗尽（EMFILE/ENFILE）
+/// 都应继续接受后续连接；只有 listener 已被 stop()（EBADF/EINVAL）
+/// 或未知错误才结束循环。
+enum AcceptDisposition: Equatable {
+    case continueImmediately
+    case retryLater
+    case stop
+}
+
+/// 纯函数：把 accept 的 errno 映射为循环处置，便于单测覆盖各 errno。
+func acceptErrorDisposition(_ code: Int32) -> AcceptDisposition {
+    switch code {
+    case EINTR, ECONNABORTED:
+        return .continueImmediately
+    case EMFILE, ENFILE:
+        return .retryLater
+    default:
+        // EBADF/EINVAL 对应 stop() 关闭 listener；其余未知错误同样退出。
+        return .stop
+    }
+}
+
 public enum UnixSocketError: Error, CustomStringConvertible {
     case systemCall(String, Int32)
     case pathTooLong
@@ -93,8 +116,16 @@ public final class UnixListener: @unchecked Sendable {
                 if serverFD < 0 { return }
                 let client = accept(serverFD, nil, nil)
                 if client < 0 {
-                    if errno == EINTR { continue }
-                    return
+                    switch acceptErrorDisposition(errno) {
+                    case .continueImmediately:
+                        continue
+                    case .retryLater:
+                        // EMFILE/ENFILE：短暂退避，等其他连接释放 fd 后重试。
+                        Thread.sleep(forTimeInterval: 0.05)
+                        continue
+                    case .stop:
+                        return
+                    }
                 }
                 handler(FileHandle(fileDescriptor: client, closeOnDealloc: true))
             }

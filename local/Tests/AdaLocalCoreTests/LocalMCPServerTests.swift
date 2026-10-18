@@ -113,6 +113,24 @@ final class LocalMCPServerTests: XCTestCase {
         XCTAssertEqual(router.cancelledMachines, ["m"])
     }
 
+    /// MCP 规定服务端不得应答已取消的请求：router.call 抛出
+    /// CancellationError 时不能把 isError 结果回写给客户端。
+    func testCancelledCallSendsNoResponse() async throws {
+        let router = FakeRouter()
+        router.blocks = true
+        let source = LineSource([
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"exec","arguments":{"machine":"m","command":"x"}}}"#,
+            #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#,
+        ])
+        let sink = LineSink()
+        let server = LocalMCPServer(router: router) { data in await sink.add(data) }
+        await server.run { await source.next() }
+
+        let objects = await sink.objects
+        XCTAssertTrue(objects.isEmpty, "取消后不应发送任何响应，实际收到: \(objects)")
+        XCTAssertTrue(router.cancelledMachines.contains("m"))
+    }
+
     func testToolCatalogHasTenToolsWithRequiredMachineFirst() throws {
         XCTAssertEqual(ToolCatalog.tools.count, 10)
         XCTAssertEqual(ToolCatalog.tools.map(\.name), [
