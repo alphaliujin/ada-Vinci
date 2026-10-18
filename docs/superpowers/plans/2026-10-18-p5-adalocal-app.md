@@ -221,6 +221,7 @@ targets:
   AdaLocalApp:
     type: application
     platform: macOS
+    productName: AdaLocal
     sources:
       - path: Sources/AdaLocalApp
         excludes:
