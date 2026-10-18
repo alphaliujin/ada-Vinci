@@ -11,10 +11,12 @@
 		3A12C9D578B42236331C2F66 /* AdaProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = AFEF5041E0A5A0EC8B04C9B6 /* AdaProtocol */; };
 		42B25E5632C3843C941646E7 /* libAdaLocalCore.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 90B13D83A573CE4744A227A7 /* libAdaLocalCore.a */; };
 		787714CBDE96FD4D6D815C2F /* Placeholder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F5A57497ADE52EBBE6A9DBB /* Placeholder.swift */; };
+		9807EFB43FBCEA575C74B8F2 /* UnixSocket.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE00D1FD06D773135380A20C /* UnixSocket.swift */; };
 		A3611614E9CF7C16239FF59C /* AdaLocalApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A7C480C7A99C39AFDE4199 /* AdaLocalApp.swift */; };
 		BF571EBB1A5FFDACF837C602 /* ConfigTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BD3C63057D1944EA1F900D9 /* ConfigTests.swift */; };
 		C15C27158E2784104E74DC20 /* AdaTransport in Frameworks */ = {isa = PBXBuildFile; productRef = 120ED5BA856E01E7FE133981 /* AdaTransport */; };
 		C4A0891FFD532144DDF879DD /* Paths.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73604EA68A461F7E185FD097 /* Paths.swift */; };
+		CFA6CFA3FDC2960EA409BB35 /* UnixSocketTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81D79AD7266E26A4CD0C454C /* UnixSocketTests.swift */; };
 		D5C76A6EF16F6CEB187A4A81 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54BF91A5931B4DD30319A2AE /* main.swift */; };
 		D6869058B7F0950A9E1866F8 /* libAdaLocalCore.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 90B13D83A573CE4744A227A7 /* libAdaLocalCore.a */; };
 		D8FED3EE23FBDE0258EB7CD1 /* AdaTransport in Frameworks */ = {isa = PBXBuildFile; productRef = ECF1F889682050E3B16DF43C /* AdaTransport */; };
@@ -62,10 +64,12 @@
 		54BF91A5931B4DD30319A2AE /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
 		6BD3C63057D1944EA1F900D9 /* ConfigTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfigTests.swift; sourceTree = "<group>"; };
 		73604EA68A461F7E185FD097 /* Paths.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Paths.swift; sourceTree = "<group>"; };
+		81D79AD7266E26A4CD0C454C /* UnixSocketTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnixSocketTests.swift; sourceTree = "<group>"; };
 		8857B262D3F9F7367E5AD1DE /* AdaLocalCoreTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AdaLocalCoreTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		90B13D83A573CE4744A227A7 /* libAdaLocalCore.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libAdaLocalCore.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		98C16054E088C1513C9F287A /* libAdaLocalUI.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libAdaLocalUI.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		C0A7C480C7A99C39AFDE4199 /* AdaLocalApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaLocalApp.swift; sourceTree = "<group>"; };
+		CE00D1FD06D773135380A20C /* UnixSocket.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnixSocket.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -98,6 +102,7 @@
 			isa = PBXGroup;
 			children = (
 				6BD3C63057D1944EA1F900D9 /* ConfigTests.swift */,
+				81D79AD7266E26A4CD0C454C /* UnixSocketTests.swift */,
 			);
 			name = AdaLocalCoreTests;
 			path = Tests/AdaLocalCoreTests;
@@ -128,6 +133,7 @@
 			children = (
 				27114B8D099BEC2D028F8C1C /* Config.swift */,
 				73604EA68A461F7E185FD097 /* Paths.swift */,
+				CE00D1FD06D773135380A20C /* UnixSocket.swift */,
 			);
 			name = AdaLocalCore;
 			path = Sources/AdaLocalCore;
@@ -342,6 +348,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				BF571EBB1A5FFDACF837C602 /* ConfigTests.swift in Sources */,
+				CFA6CFA3FDC2960EA409BB35 /* UnixSocketTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -368,6 +375,7 @@
 			files = (
 				DE9C6AB33DC525E2F0DFF966 /* Config.swift in Sources */,
 				C4A0891FFD532144DDF879DD /* Paths.swift in Sources */,
+				9807EFB43FBCEA575C74B8F2 /* UnixSocket.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
