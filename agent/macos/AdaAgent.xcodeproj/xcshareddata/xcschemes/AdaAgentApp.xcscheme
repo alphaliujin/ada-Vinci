@@ -16,7 +16,7 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "60F5A5E3B82388F047518199"
-               BuildableName = "AdaAgentApp.app"
+               BuildableName = "AdaAgent.app"
                BlueprintName = "AdaAgentApp"
                ReferencedContainer = "container:AdaAgent.xcodeproj">
             </BuildableReference>
@@ -47,7 +47,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "60F5A5E3B82388F047518199"
-            BuildableName = "AdaAgentApp.app"
+            BuildableName = "AdaAgent.app"
             BlueprintName = "AdaAgentApp"
             ReferencedContainer = "container:AdaAgent.xcodeproj">
          </BuildableReference>
@@ -83,7 +83,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "60F5A5E3B82388F047518199"
-            BuildableName = "AdaAgentApp.app"
+            BuildableName = "AdaAgent.app"
             BlueprintName = "AdaAgentApp"
             ReferencedContainer = "container:AdaAgent.xcodeproj">
          </BuildableReference>
@@ -100,7 +100,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "60F5A5E3B82388F047518199"
-            BuildableName = "AdaAgentApp.app"
+            BuildableName = "AdaAgent.app"
             BlueprintName = "AdaAgentApp"
             ReferencedContainer = "container:AdaAgent.xcodeproj">
          </BuildableReference>

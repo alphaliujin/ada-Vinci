@@ -45,9 +45,9 @@
 		49542644B841A5E0AFD9FFBE /* StatusFormatTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusFormatTests.swift; sourceTree = "<group>"; };
 		7FA0FCD467ABA328BB6E7194 /* StatusFormat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusFormat.swift; sourceTree = "<group>"; };
 		8B38445913940FF7CA834698 /* AdaAgentApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaAgentApp.swift; sourceTree = "<group>"; };
-		A70004101FEEBDA1EB51A494 /* AdaAgentApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AdaAgentApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B8BDC96E6FFC34FEAF093375 /* StatusPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusPanelView.swift; sourceTree = "<group>"; };
 		BD2B4E567B2DDA04734F3D01 /* ConfigTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfigTests.swift; sourceTree = "<group>"; };
+		C63E768FD9C8C7501F582DD1 /* AdaAgent.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AdaAgent.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		C8DEE1FD3967A391F664D100 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		E067EF3EF9DC08DD75E9A895 /* AgentViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentViewModel.swift; sourceTree = "<group>"; };
 		F56F6726AE91CE29C837A2DB /* AdaAgentUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AdaAgentUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -101,7 +101,7 @@
 		9BB0C1BAD967B8329E01ED7D /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				A70004101FEEBDA1EB51A494 /* AdaAgentApp.app */,
+				C63E768FD9C8C7501F582DD1 /* AdaAgent.app */,
 				F56F6726AE91CE29C837A2DB /* AdaAgentUITests.xctest */,
 				FA8B76321EB250EFBCF5E595 /* libAdaAgentUI.a */,
 			);
@@ -181,7 +181,7 @@
 				942A7C6631798AB0E6A0066F /* AdaTransport */,
 			);
 			productName = AdaAgentApp;
-			productReference = A70004101FEEBDA1EB51A494 /* AdaAgentApp.app */;
+			productReference = C63E768FD9C8C7501F582DD1 /* AdaAgent.app */;
 			productType = "com.apple.product-type.application";
 		};
 		BD6928736D1427BB632CA02A /* AdaAgentUITests */ = {

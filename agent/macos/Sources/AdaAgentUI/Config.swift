@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public struct AgentFileConfig: Codable, Equatable, Sendable {
@@ -35,6 +36,13 @@ public struct ConfigLoader {
     public static func load(from url: URL = defaultURL) throws -> AgentFileConfig {
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw ConfigError.missing(url)
+        }
+        var fileStat = stat()
+        guard stat(url.path, &fileStat) == 0 else {
+            throw ConfigError.invalid(url, "无法读取文件")
+        }
+        guard fileStat.st_mode & 0o077 == 0 else {
+            throw ConfigError.invalid(url, "配置文件权限过宽，请执行 chmod 600")
         }
         let data: Data
         do { data = try Data(contentsOf: url) }
