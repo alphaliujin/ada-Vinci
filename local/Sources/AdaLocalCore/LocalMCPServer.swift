@@ -1,0 +1,247 @@
+import Foundation
+
+/// 面向 AI 工具的本地 MCP server（NDJSON over 注入的读写闭包）。
+/// 对 AI 工具是 MCP server；每个 tools/call 剥离 `machine` 后经 MachineRouting
+/// 路由到对应机器的 exec 通道。initialize/tools/list 为静态应答，
+/// tools/call 由独立任务执行，读循环保持可读以便转发 notifications/cancelled。
+public actor LocalMCPServer {
+    private let router: MachineRouting
+    private let write: @Sendable (Data) async throws -> Void
+    private var inFlight: [String: Task<Void, Never>] = [:]
+    private var requestMachines: [String: String] = [:]
+    /// 取消通知可能先于对应 tools/call 被处理（读循环与 worker 并发）：
+    /// 先记下请求 id，等 worker 真正开始该请求时再补发 router.cancel。
+    private var earlyCancellations: Set<String> = []
+    private var waiter: CheckedContinuation<RPCRequest?, Never>?
+    /// 读循环已结束（EOF/读错误）：worker 处理完剩余请求后必须退出，
+    /// 不能再等待永远不会被 resume 的 continuation（队列非空时读循环会先退出）。
+    private var readerFinished = false
+
+    public init(router: MachineRouting,
+                write: @escaping @Sendable (Data) async throws -> Void) {
+        self.router = router
+        self.write = write
+    }
+
+    public func run(readLine: @escaping @Sendable () async throws -> Data?) async {
+        var requests: [RPCRequest] = []
+        // 与读循环并行：串行处理请求，使长 tools/call 期间仍能读到取消通知。
+        let worker = Task {
+            while true {
+                let req: RPCRequest?
+                if !requests.isEmpty {
+                    req = requests.removeFirst()
+                } else if readerFinished {
+                    req = nil
+                } else {
+                    req = await withCheckedContinuation { self.waiter = $0 }
+                }
+                guard let req else { return }
+                await self.handle(req)
+            }
+        }
+        while true {
+            let line: Data?
+            do { line = try await readLine() } catch { break }
+            guard let line else { break }
+            guard let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
+                  object["jsonrpc"] as? String == "2.0",
+                  let method = object["method"] as? String else {
+                await sendError(id: NSNull(), code: -32700, message: "解析失败")
+                continue
+            }
+            let req = RPCRequest(id: object["id"], method: method,
+                                 params: object["params"] as? [String: Any])
+            if req.isNotification {
+                await handleNotification(req)
+                continue
+            }
+            if let waiter {
+                self.waiter = nil
+                waiter.resume(returning: req)
+            } else {
+                requests.append(req)
+            }
+        }
+        readerFinished = true
+        if let waiter {
+            self.waiter = nil
+            waiter.resume(returning: nil)
+        }
+        await worker.value
+    }
+
+    private struct RPCRequest {
+        let id: Any?
+        let method: String
+        let params: [String: Any]?
+        var isNotification: Bool { id == nil }
+        var idKey: String { "\(id ?? "null")" }
+    }
+
+    private func handle(_ req: RPCRequest) async {
+        switch req.method {
+        case "initialize":
+            await sendResult(id: req.id ?? NSNull(), result: [
+                "protocolVersion": "2025-06-18",
+                "capabilities": ["tools": ["listChanged": false]],
+                "serverInfo": ["name": "ada-local", "version": "0.1.0"],
+            ])
+        case "ping":
+            await sendResult(id: req.id ?? NSNull(), result: [:])
+        case "tools/list":
+            let tools = ToolCatalog.tools.map { tool -> [String: Any] in
+                let schema = (try? JSONSerialization.jsonObject(with: Data(tool.schemaJSON.utf8))) ?? [:]
+                return ["name": tool.name, "description": tool.description, "inputSchema": schema]
+            }
+            await sendResult(id: req.id ?? NSNull(), result: ["tools": tools])
+        case "tools/call":
+            await toolCall(req)
+        default:
+            await sendError(id: req.id ?? NSNull(), code: -32601, message: "未知方法")
+        }
+    }
+
+    private func toolCall(_ req: RPCRequest) async {
+        guard let params = req.params,
+              let name = params["name"] as? String,
+              !name.isEmpty else {
+            await sendError(id: req.id ?? NSNull(), code: -32602, message: "tools/call 参数非法")
+            return
+        }
+        var arguments = params["arguments"] as? [String: Any] ?? [:]
+        guard let machine = arguments.removeValue(forKey: "machine") as? String, !machine.isEmpty else {
+            await sendError(id: req.id ?? NSNull(), code: -32602, message: "machine 必填")
+            return
+        }
+        let key = req.idKey
+        if earlyCancellations.remove(key) != nil {
+            // 请求到达前客户端已取消：不执行、不回复（MCP：取消后不应答）。
+            await router.cancel(machine: machine)
+            return
+        }
+        let argsData = (try? JSONSerialization.data(withJSONObject: arguments)) ?? Data()
+        let progressToken = (params["_meta"] as? [String: Any])?["progressToken"]
+        requestMachines[key] = machine
+        let task = Task {
+            let box = OutputBox()
+            do {
+                let result = try await router.call(machine: machine, tool: name, arguments: argsData) { stream, data in
+                    box.append(stream, data)
+                    if let token = progressToken {
+                        Task {
+                            await self.sendNotification(method: "notifications/progress", params: [
+                                "progressToken": token,
+                                "progress": box.totalBytes,
+                                "message": String(decoding: data, as: UTF8.self),
+                            ])
+                        }
+                    }
+                }
+                let resultObject = (try? JSONSerialization.jsonObject(with: result)) as? [String: Any] ?? [:]
+                let text = renderText(tool: name, result: resultObject,
+                                      stdout: box.stdout, stderr: box.stderr)
+                var content: [String: Any] = [
+                    "content": [["type": "text", "text": text]],
+                    "isError": false,
+                ]
+                if !resultObject.isEmpty { content["structuredContent"] = resultObject }
+                await self.sendResult(id: req.id ?? NSNull(), result: content)
+            } catch let error as MachineSessionError {
+                await self.sendResult(id: req.id ?? NSNull(), result: [
+                    "content": [["type": "text", "text": self.describe(error)]],
+                    "isError": true,
+                ])
+            } catch {
+                await self.sendResult(id: req.id ?? NSNull(), result: [
+                    "content": [["type": "text", "text": "工具调用失败: \(error)"]],
+                    "isError": true,
+                ])
+            }
+            self.inFlight.removeValue(forKey: key)
+            self.requestMachines.removeValue(forKey: key)
+        }
+        inFlight[key] = task
+        await task.value
+    }
+
+    private func handleNotification(_ req: RPCRequest) async {
+        guard req.method == "notifications/cancelled",
+              let id = req.params?["requestId"] else { return }
+        let key = "\(id)"
+        if let task = inFlight[key] {
+            task.cancel()
+            if let machine = requestMachines[key] {
+                await router.cancel(machine: machine)
+            }
+        } else {
+            earlyCancellations.insert(key)
+        }
+    }
+
+    private func sendResult(id: Any, result: [String: Any]) async {
+        await sendPayload(["jsonrpc": "2.0", "id": id, "result": result])
+    }
+
+    private func sendError(id: Any, code: Int, message: String) async {
+        await sendPayload(["jsonrpc": "2.0", "id": id, "error": ["code": code, "message": message]])
+    }
+
+    private func sendNotification(method: String, params: [String: Any]) async {
+        await sendPayload(["jsonrpc": "2.0", "method": method, "params": params])
+    }
+
+    private func sendPayload(_ object: [String: Any]) async {
+        guard var data = try? JSONSerialization.data(withJSONObject: object) else { return }
+        data.append(0x0a)
+        try? await write(data)
+    }
+
+    private func describe(_ error: MachineSessionError) -> String {
+        switch error {
+        case .unknownMachine: return "机器离线或未注册"
+        case .closed: return "通道已关闭"
+        case .protocolError(let message): return message
+        case .toolError(_, let message): return message
+        }
+    }
+}
+
+/// 收集流式输出（stdout/stderr 分桶），onOutput 来自会话读循环，
+/// 与主 worker 可能并发，故用锁保护。
+private final class OutputBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var out = Data()
+    private var err = Data()
+
+    func append(_ stream: String, _ data: Data) {
+        lock.lock()
+        if stream == "ada/stderr" { err.append(data) } else { out.append(data) }
+        lock.unlock()
+    }
+
+    var stdout: Data { lock.lock(); defer { lock.unlock() }; return out }
+    var stderr: Data { lock.lock(); defer { lock.unlock() }; return err }
+    var totalBytes: Int { lock.lock(); defer { lock.unlock() }; return out.count + err.count }
+}
+
+/// 结果 → 文本 content：exec 拼接流式 stdout/stderr 与退出信息，
+/// file_read 解码 base64，其余工具输出格式化 JSON。
+private func renderText(tool: String, result: [String: Any], stdout: Data, stderr: Data) -> String {
+    if tool == "exec" {
+        var text = String(decoding: stdout, as: UTF8.self)
+        if !stderr.isEmpty { text += "\n[stderr]\n" + String(decoding: stderr, as: UTF8.self) }
+        if let code = result["exitCode"] as? Int, code != 0 { text += "\n[exitCode] \(code)" }
+        if result["truncated"] as? Bool == true { text += "\n[truncated]" }
+        return text
+    }
+    if tool == "file_read", let b64 = result["data"] as? String,
+       let data = Data(base64Encoded: b64), let text = String(data: data, encoding: .utf8) {
+        return text
+    }
+    if let data = try? JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]),
+       let text = String(data: data, encoding: .utf8) {
+        return text
+    }
+    return "\(result)"
+}
