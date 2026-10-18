@@ -6,9 +6,13 @@ final class FakeCollector: SystemCollector, @unchecked Sendable {
     var info = SystemInfoEntry(os: "macos", arch: "arm64", hostname: "test-host",
                                loadAvg: [0.1, 0.2, 0.3], uptimeSec: 123)
     var killError: Error?
+    private(set) var killedPIDs: [Int32] = []
 
     func listProcesses() async throws -> [ProcessEntry] { processes }
-    func killProcess(pid: Int32) async throws { if let killError { throw killError } }
+    func killProcess(pid: Int32) async throws {
+        killedPIDs.append(pid)
+        if let killError { throw killError }
+    }
     func systemInfo() async throws -> SystemInfoEntry { info }
 }
 
@@ -35,6 +39,7 @@ final class SysToolsTests: XCTestCase {
         let ok = FakeCollector()
         let killed = try await call("process_kill", ["pid": 42], collector: ok)
         XCTAssertEqual(killed["killed"] as? Bool, true)
+        XCTAssertEqual(ok.killedPIDs, [42])
 
         let missing = FakeCollector()
         missing.killError = SystemToolError.notFound
@@ -47,6 +52,28 @@ final class SysToolsTests: XCTestCase {
             _ = try await call("process_kill", ["pid": 0], collector: ok)
             XCTFail("应 -32602")
         } catch let e as RPCError { XCTAssertEqual(e.code, -32602) }
+    }
+
+    func testProcessKillRejectsInvalidPIDs() async throws {
+        // 布尔/小数/64 位溢出曾被 NSNumber.int32Value 静默截断成合法 pid；
+        // 现在必须统一 -32602，且绝不能到达 collector.killProcess。
+        let invalidArgs: [[String: Any]] = [
+            ["pid": true],
+            ["pid": 1.9],
+            ["pid": 4_294_967_338],
+            ["pid": -1],
+            [:],
+        ]
+        for args in invalidArgs {
+            let collector = FakeCollector()
+            do {
+                _ = try await call("process_kill", args, collector: collector)
+                XCTFail("应 -32602: \(args)")
+            } catch let e as RPCError {
+                XCTAssertEqual(e.code, -32602, "\(args)")
+            }
+            XCTAssertTrue(collector.killedPIDs.isEmpty, "非法 pid 不得到达 kill: \(args)")
+        }
     }
 
     func testSystemInfoShape() async throws {
@@ -64,6 +91,7 @@ final class SysToolsTests: XCTestCase {
         XCTAssertTrue(procs.contains { $0.pid == getpid() }, "进程列表应包含当前进程")
         let info = try await collector.systemInfo()
         XCTAssertEqual(info.os, "macos")
+        XCTAssertTrue(["arm64", "amd64"].contains(info.arch), "arch 应为 arm64/amd64: \(info.arch)")
         XCTAssertFalse(info.hostname.isEmpty)
         XCTAssertGreaterThan(info.uptimeSec, 0)
 
