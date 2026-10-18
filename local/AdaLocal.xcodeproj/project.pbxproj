@@ -48,6 +48,7 @@
 		E56E9BA75B0360615D1ACF75 /* libAdaLocalUI.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 98C16054E088C1513C9F287A /* libAdaLocalUI.a */; };
 		EDAB1DA7AC9DBE5459671DC6 /* LocalAppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CC692AD8F73CD536F6A8E37 /* LocalAppModel.swift */; };
 		F350E9E423556998F4D06C83 /* CLI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AD60A5F8FC39C89FFF18E7F /* CLI.swift */; };
+		F7EA69DF69B949032E30E3A0 /* LocalAppModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDE0BAF0F9A7967974EE0A2B /* LocalAppModelTests.swift */; };
 		FD83F3DFD5D7DDB68BE7B0EA /* ForwardManagerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18729150ECAD2A2BBFEAB389 /* ForwardManagerTests.swift */; };
 		FF0E3386A9B908487F0FEF56 /* MachineSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEF54C397794FE1BBB6CA907 /* MachineSession.swift */; };
 /* End PBXBuildFile section */
@@ -133,6 +134,7 @@
 		E72430C08E0540AC6178FD8F /* LocalMCPServerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalMCPServerTests.swift; sourceTree = "<group>"; };
 		EEF54C397794FE1BBB6CA907 /* MachineSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MachineSession.swift; sourceTree = "<group>"; };
 		F6FF21FF40A842F9DFC7E61B /* MachineRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MachineRouter.swift; sourceTree = "<group>"; };
+		FDE0BAF0F9A7967974EE0A2B /* LocalAppModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalAppModelTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -248,6 +250,7 @@
 			isa = PBXGroup;
 			children = (
 				83D72BA428606BA8D8A3DB33 /* FormatTests.swift */,
+				FDE0BAF0F9A7967974EE0A2B /* LocalAppModelTests.swift */,
 			);
 			name = AdaLocalUITests;
 			path = Tests/AdaLocalUITests;
@@ -499,6 +502,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				946A4C1FC0282C2215F176E9 /* FormatTests.swift in Sources */,
+				F7EA69DF69B949032E30E3A0 /* LocalAppModelTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
