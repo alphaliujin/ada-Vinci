@@ -27,9 +27,19 @@ public actor Session {
     private var closed = false
     private var failure: Error?
     private var pendingEvents: [Data] = []
-    private var eventWaiter: CheckedContinuation<SessionEventResult, Never>?
-    private var pingWaiter: CheckedContinuation<Void, Error>?
+
+    // 每个等待调用持有独立 token：超时或 PONG 只能恢复属于本次调用的等待者，
+    // 不会跨调用恢复或丢失 continuation。预期用法仍是单个事件消费循环，
+    // 但并发重叠调用也是安全的。
+    private var eventWaiters: [(id: UUID, continuation: CheckedContinuation<SessionEventResult, Never>)] = []
+    private var pingWaiters: [PingWaiter] = []
     private var closeWaiter: CheckedContinuation<Void, Never>?
+
+    private struct PingWaiter {
+        let id: UUID
+        let nonce: Data
+        let continuation: CheckedContinuation<Void, Error>
+    }
 
     public init(transport: Transport, role: Role, handler: Handler?) {
         self.transport = transport
@@ -62,22 +72,27 @@ public actor Session {
     public func nextEvent(timeout: Duration) async -> SessionEventResult {
         if !pendingEvents.isEmpty { return .event(pendingEvents.removeFirst()) }
         if closed { return .closed }
+        let token = UUID()
         return await withCheckedContinuation { (cont: CheckedContinuation<SessionEventResult, Never>) in
-            eventWaiter = cont
-            Task { try? await Task.sleep(for: timeout); self.eventTimeout() }
+            eventWaiters.append((id: token, continuation: cont))
+            Task { try? await Task.sleep(for: timeout); self.eventTimeout(token) }
         }
     }
 
     public func ping(timeout: Duration) async throws {
         if closed { throw failure ?? SessionError.closed }
-        let nonce = Data((0..<8).map { _ in UInt8.random(in: 0...255) })
+        var nonce = Data((0..<8).map { _ in UInt8.random(in: 0...255) })
+        while pingWaiters.contains(where: { $0.nonce == nonce }) {
+            nonce = Data((0..<8).map { _ in UInt8.random(in: 0...255) })
+        }
+        let token = UUID()
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            pingWaiter = cont
+            pingWaiters.append(PingWaiter(id: token, nonce: nonce, continuation: cont))
             Task {
                 do { try await self.sender.send(Frame(kind: .ping, payload: nonce).encode()) }
-                catch { self.failPing(error) }
+                catch { self.failPing(token, error) }
             }
-            Task { try? await Task.sleep(for: timeout); self.pingTimeout() }
+            Task { try? await Task.sleep(for: timeout); self.pingTimeout(token) }
         }
     }
 
@@ -171,52 +186,63 @@ public actor Session {
             }
             try await sender.send(Frame(kind: .pong, payload: frame.payload).encode())
         case .pong:
-            if frame.channel == 0 {
-                pingWaiter?.resume()
-                pingWaiter = nil
+            // PONG 回显 PING payload；只恢复 nonce 匹配的等待者，迟到/无关 PONG 不误唤醒。
+            if frame.channel == 0,
+               let index = pingWaiters.firstIndex(where: { $0.nonce == frame.payload }) {
+                let waiter = pingWaiters.remove(at: index)
+                waiter.continuation.resume()
             }
         case .event:
             guard frame.channel == 0 else {
                 throw ProtocolError.violation("EVENT 非控制通道")
             }
-            if let waiter = eventWaiter {
-                eventWaiter = nil
-                waiter.resume(returning: .event(frame.payload))
+            if !eventWaiters.isEmpty {
+                let waiter = eventWaiters.removeFirst()
+                waiter.continuation.resume(returning: .event(frame.payload))
             } else {
                 pendingEvents.append(frame.payload)
             }
         }
     }
 
-    private func eventTimeout() {
-        guard let waiter = eventWaiter else { return }
-        eventWaiter = nil
-        waiter.resume(returning: .timeout)
+    private func eventTimeout(_ token: UUID) {
+        guard let index = eventWaiters.firstIndex(where: { $0.id == token }) else { return }
+        let waiter = eventWaiters.remove(at: index)
+        waiter.continuation.resume(returning: .timeout)
     }
 
-    private func pingTimeout() {
-        guard let waiter = pingWaiter else { return }
-        pingWaiter = nil
-        waiter.resume(throwing: SessionError.pingTimeout)
+    private func pingTimeout(_ token: UUID) {
+        resumePing(token, with: SessionError.pingTimeout)
     }
 
-    private func failPing(_ error: Error) {
-        guard let waiter = pingWaiter else { return }
-        pingWaiter = nil
-        waiter.resume(throwing: error)
+    private func failPing(_ token: UUID, _ error: Error) {
+        resumePing(token, with: error)
+    }
+
+    private func resumePing(_ token: UUID, with error: Error) {
+        guard let index = pingWaiters.firstIndex(where: { $0.id == token }) else { return }
+        let waiter = pingWaiters.remove(at: index)
+        waiter.continuation.resume(throwing: error)
     }
 
     private func finish(error: Error?) async {
         guard !closed else { return }
         closed = true
         failure = error
+        // 先清空 channels 表再 kill：Channel 强引用 Session，清表后不形成引用循环。
         let all = Array(channels.values)
         channels.removeAll()
         for ch in all { await ch.kill() }
-        eventWaiter?.resume(returning: .closed)
-        eventWaiter = nil
-        pingWaiter?.resume(throwing: error ?? SessionError.closed)
-        pingWaiter = nil
+        let eventWaiters = self.eventWaiters
+        self.eventWaiters.removeAll()
+        for waiter in eventWaiters {
+            waiter.continuation.resume(returning: .closed)
+        }
+        let pingWaiters = self.pingWaiters
+        self.pingWaiters.removeAll()
+        for waiter in pingWaiters {
+            waiter.continuation.resume(throwing: error ?? SessionError.closed)
+        }
         closeWaiter?.resume()
         closeWaiter = nil
         await transport.close()

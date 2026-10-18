@@ -7,7 +7,12 @@ public enum ChannelError: Error, Equatable {
 
 public actor Channel {
     public nonisolated let id: UInt32
-    private unowned let session: Session
+
+    /// 强引用而非 unowned：调用方可能在 Session 关闭后仍持有 Channel 并调用
+    /// `close()`/`read()`，unowned 会在 Session 释放后 trap。
+    /// Session.finish 先清空 channels 表再 kill，Channel 只由外部调用方持有，
+    /// 因此该强引用不会形成无法回收的循环。
+    private let session: Session
 
     private var sendCredit = initialWindow
     private var recvCredit = initialWindow
@@ -16,8 +21,13 @@ public actor Channel {
     private var recvReason: CloseReason = .normal
     private var sentClose = false
     private var dead = false
-    private var readWaiter: CheckedContinuation<Void, Error>?
-    private var creditWaiter: CheckedContinuation<Void, Error>?
+
+    // 多个调用者可能并发等待；每个等待者都必须在唤醒时被恢复，
+    // 且写调用之间必须整体串行化（单写闸门 + 排队）。
+    private var readWaiters: [CheckedContinuation<Void, Error>] = []
+    private var creditWaiters: [CheckedContinuation<Void, Error>] = []
+    private var writing = false
+    private var writeWaiters: [CheckedContinuation<Void, Error>] = []
 
     init(id: UInt32, session: Session) {
         self.id = id
@@ -25,6 +35,8 @@ public actor Channel {
     }
 
     public func write(_ data: Data) async throws {
+        try await acquireWrite()
+        defer { releaseWrite() }
         var offset = 0
         while offset < data.count {
             let n = try await reserveCredit(want: data.count - offset)
@@ -54,15 +66,17 @@ public actor Channel {
                 return nil
             }
             if dead { throw ChannelError.sessionClosed }
-            try await withCheckedThrowingContinuation { readWaiter = $0 }
+            try await withCheckedThrowingContinuation { readWaiters.append($0) }
         }
     }
 
     public func close(reason: CloseReason = .normal) async {
         if sentClose { return }
         sentClose = true
-        creditWaiter?.resume(throwing: ChannelError.closedPipe)
-        creditWaiter = nil
+        // 本端不再发送：唤醒所有阻塞的写者。读方向仍保持半关闭语义，
+        // 因此不唤醒 readWaiters（对端仍可继续发数据）。
+        wakeCredit(ChannelError.closedPipe)
+        wakeWrite(ChannelError.closedPipe)
         try? await session.sendFrame(Frame(kind: .close, channel: id, payload: closeReasonData(reason)))
         if readEOF { await session.removeChannelIfBothClosed(id) }
     }
@@ -76,9 +90,49 @@ public actor Channel {
                 sendCredit -= n
                 return n
             }
-            try await withCheckedThrowingContinuation { creditWaiter = $0 }
+            try await withCheckedThrowingContinuation { creditWaiters.append($0) }
         }
     }
+
+    // MARK: - 写闸门
+
+    private func acquireWrite() async throws {
+        while writing {
+            try await withCheckedThrowingContinuation { writeWaiters.append($0) }
+        }
+        writing = true
+    }
+
+    private func releaseWrite() {
+        writing = false
+        if !writeWaiters.isEmpty {
+            writeWaiters.removeFirst().resume()
+        }
+    }
+
+    // MARK: - 等待者唤醒
+
+    private func wakeRead(_ error: Error? = nil) {
+        while !readWaiters.isEmpty {
+            let w = readWaiters.removeFirst()
+            if let error { w.resume(throwing: error) } else { w.resume() }
+        }
+    }
+
+    private func wakeCredit(_ error: Error? = nil) {
+        while !creditWaiters.isEmpty {
+            let w = creditWaiters.removeFirst()
+            if let error { w.resume(throwing: error) } else { w.resume() }
+        }
+    }
+
+    private func wakeWrite(_ error: Error) {
+        while !writeWaiters.isEmpty {
+            writeWaiters.removeFirst().resume(throwing: error)
+        }
+    }
+
+    // MARK: - Session 回调
 
     func deliver(_ data: Data) async throws {
         if readEOF { return }
@@ -87,29 +141,25 @@ public actor Channel {
         }
         recvCredit -= data.count
         buffer.append(data)
-        readWaiter?.resume()
-        readWaiter = nil
+        wakeRead()
     }
 
     func closeRecv(reason: CloseReason) -> Bool {
         readEOF = true
         recvReason = reason
-        readWaiter?.resume()
-        readWaiter = nil
+        wakeRead()
         return sentClose
     }
 
     func addCredit(_ n: Int) {
         sendCredit += n
-        creditWaiter?.resume()
-        creditWaiter = nil
+        wakeCredit()
     }
 
     func kill() {
         dead = true
-        creditWaiter?.resume(throwing: ChannelError.sessionClosed)
-        creditWaiter = nil
-        readWaiter?.resume(throwing: ChannelError.sessionClosed)
-        readWaiter = nil
+        wakeCredit(ChannelError.sessionClosed)
+        wakeRead(ChannelError.sessionClosed)
+        wakeWrite(ChannelError.sessionClosed)
     }
 }
