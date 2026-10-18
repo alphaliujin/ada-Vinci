@@ -157,15 +157,10 @@ final class MachineRouterTests: XCTestCase {
         await agentSession.close()
     }
 
-    func testInitializeTimeoutIsBounded() async throws {
-        // agent 读但不响应 initialize；看到对端 CLOSE 后回关。
-        let (clientTr, agentTr) = await PipeTransport.pair()
-        let agentSession = Session(transport: agentTr, role: .acceptor) { ch, _ in
-            _ = Task {
-                while (try? await ch.read()) != nil {}
-                await ch.close()
-            }
-        }
+    func testInitializeTimeoutIsBoundedWithUnresponsivePeer() async throws {
+        // agent 收到 initialize 后睡 5 秒且不回关：initialize 仍须在超时内失败。
+        let agent = ScriptedMCPAgent(initDelay: .seconds(5))
+        let (clientTr, agentSession) = await startAgent(agent)
         let channel = try await FakeOpening(transport: clientTr).openExec(machine: "m")
         let session = MachineSession(channel: channel)
 
@@ -175,11 +170,42 @@ final class MachineRouterTests: XCTestCase {
             try await session.initialize(timeout: .milliseconds(200))
             XCTFail("initialize 应超时失败")
         } catch {
-            XCTAssertEqual(error as? MachineSessionError, .closed)
+            XCTAssertEqual(error as? MachineSessionError, .protocolError("initialize 超时"))
         }
-        XCTAssertLessThan(clock.now - start, .seconds(2), "initialize 等待必须有界")
+        XCTAssertLessThan(clock.now - start, .seconds(1), "initialize 等待必须有界")
 
         await session.close()
+        await agentSession.close()
+    }
+
+    func testReapIdleDoesNotReapInFlightCall() async throws {
+        // idleTimeout 远小于调用耗时：在途调用期间 reapIdle 不得关闭会话。
+        let agent = ScriptedMCPAgent(callDelay: .milliseconds(300))
+        let (clientTr, agentSession) = await startAgent(agent)
+        let router = MachineRouter(relay: FakeOpening(transport: clientTr),
+                                   idleTimeout: .milliseconds(50))
+
+        let callTask = Task {
+            try await router.call(machine: "m", tool: "exec",
+                                  arguments: Data(#"{"command":"sleep 1"}"#.utf8),
+                                  onOutput: nil)
+        }
+        let gotCall = await waitUntil { agent.toolCallIDs.count == 1 }
+        XCTAssertTrue(gotCall, "未收到 tools/call")
+
+        try await Task.sleep(for: .milliseconds(150))
+        await router.reapIdle()
+
+        let during = await router.statuses(machines: ["m"])
+        XCTAssertEqual(during.first?.channels, 1, "在途调用期间不得回收会话")
+
+        let result = try await callTask.value
+        XCTAssertTrue(String(decoding: result, as: UTF8.self).contains("exitCode"))
+        let after = await router.statuses(machines: ["m"])
+        XCTAssertEqual(after.first?.state, .online)
+        XCTAssertEqual(after.first?.channels, 1)
+
+        await router.shutdown()
         await agentSession.close()
     }
 }

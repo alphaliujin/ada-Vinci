@@ -37,6 +37,8 @@ public actor MachineRouter: MachineRouting {
     private var opening: [String: Task<MachineSession, Error>] = [:]
     private var states: [String: OnlineState] = [:]
     private var lastUsed: [String: ContinuousClock.Instant] = [:]
+    /// 每台机器的在途调用数：reapIdle 不得回收正在执行长命令的会话。
+    private var activeCalls: [String: Int] = [:]
     private var stopped = false
 
     public init(relay: RelayOpening, idleTimeout: Duration = .seconds(60)) {
@@ -46,6 +48,17 @@ public actor MachineRouter: MachineRouting {
 
     public func call(machine: String, tool: String, arguments: Data,
                      onOutput: (@Sendable (String, Data) -> Void)?) async throws -> Data {
+        activeCalls[machine, default: 0] += 1
+        lastUsed[machine] = ContinuousClock.now
+        defer {
+            let remaining = (activeCalls[machine] ?? 1) - 1
+            if remaining <= 0 {
+                activeCalls.removeValue(forKey: machine)
+            } else {
+                activeCalls[machine] = remaining
+            }
+            lastUsed[machine] = ContinuousClock.now
+        }
         do {
             let session = try await session(for: machine)
             let result = try await session.call(tool: tool, arguments: arguments, onOutput: onOutput)
@@ -106,7 +119,8 @@ public actor MachineRouter: MachineRouting {
 
     public func reapIdle() async {
         let now = ContinuousClock.now
-        for (name, used) in lastUsed where now - used > idleTimeout {
+        for (name, used) in lastUsed
+        where (activeCalls[name] ?? 0) == 0 && now - used > idleTimeout {
             if let session = sessions.removeValue(forKey: name) { await session.close() }
             lastUsed.removeValue(forKey: name)
             if states[name] == .online { states[name] = .unknown }

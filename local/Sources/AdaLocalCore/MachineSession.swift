@@ -8,8 +8,39 @@ public enum MachineSessionError: Error, Equatable, Sendable {
     case toolError(code: Int, message: String)
 }
 
+/// 一次性结果盒：读者与计时器竞速，只有第一个 resolve 生效，其余被忽略。
+private final class OneShotBox<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Result<T, Error>?
+    private var continuation: CheckedContinuation<Result<T, Error>, Never>?
+
+    func install(_ continuation: CheckedContinuation<Result<T, Error>, Never>) {
+        lock.lock()
+        if let stored {
+            lock.unlock()
+            continuation.resume(returning: stored)
+        } else {
+            self.continuation = continuation
+            lock.unlock()
+        }
+    }
+
+    func resolve(_ result: Result<T, Error>) {
+        lock.lock()
+        guard stored == nil else {
+            lock.unlock()
+            return
+        }
+        stored = result
+        let continuation = self.continuation
+        self.continuation = nil
+        lock.unlock()
+        continuation?.resume(returning: result)
+    }
+}
+
 /// 一台机器上的 MCP 会话：一条 exec 通道上的 JSON-RPC 客户端。
-/// initialize 带超时看门狗（超时关闭通道）；tools/call 串行执行；
+/// initialize 带有界竞速（超时即失败，不依赖对端回关）；tools/call 串行执行；
 /// 期间收到的 `ada/stdout`/`ada/stderr` 通知解码后转发给调用方。
 public actor MachineSession {
     private let channel: Channel
@@ -27,14 +58,35 @@ public actor MachineSession {
         let id = allocateID()
         try await send(["jsonrpc": "2.0", "id": id, "method": "initialize",
                         "params": ["protocolVersion": "2025-06-18"]])
-        // 超时看门狗：关闭通道，对端（AdaAgent 在 serve 返回后会关闭通道）
-        // 回关后本地阻塞中的 read 立即失败，保证 initialize 不会永久挂起。
-        let watchdog = Task { [channel] in
-            try? await Task.sleep(for: timeout)
-            if !Task.isCancelled { await channel.close() }
+
+        // 读者与计时器竞速，不能只靠关闭通道：Channel.close 是发送半关闭，
+        // 不会唤醒本地 readWaiters；对端若卡死永不回关，等待会无限挂起。
+        // 超时后不等待读者的 loser 任务（withThrowingTaskGroup 作用域退出会等它）。
+        let box = OneShotBox<[String: Any]>()
+        let reader = Task { [weak self] in
+            guard let self else {
+                box.resolve(.failure(MachineSessionError.closed))
+                return
+            }
+            do {
+                box.resolve(.success(try await self.readResponse(id: id)))
+            } catch {
+                box.resolve(.failure(error))
+            }
         }
-        defer { watchdog.cancel() }
-        let response = try await readResponse(id: id)
+        let channel = self.channel
+        let timer = Task {
+            try? await Task.sleep(for: timeout)
+            guard !Task.isCancelled else { return }
+            box.resolve(.failure(MachineSessionError.protocolError("initialize 超时")))
+            // 尽力告知对端；读者是否被唤醒不影响本端超时返回。
+            await channel.close()
+        }
+        let outcome = await withCheckedContinuation { box.install($0) }
+        reader.cancel()
+        timer.cancel()
+
+        let response = try outcome.get()
         if response["error"] != nil {
             throw MachineSessionError.protocolError("initialize 失败")
         }
