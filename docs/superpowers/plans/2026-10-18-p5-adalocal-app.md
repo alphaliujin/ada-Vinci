@@ -497,7 +497,7 @@ git commit -m "feat(local): AdaLocal 工程骨架与配置"
 - Create: `local/Tests/AdaLocalCoreTests/UnixSocketTests.swift`
 
 **Interfaces:**
-- Produces: `UnixSocketError`、`UnixListener(path).start(handler:)`/`stop()`、`UnixConnection(handle:)`（`readLine`/`write`/`writeLine`/`close`）、`connectUnixSocket(path:)`、`hardenedSocketPath`。
+- Produces: `UnixSocketError`、`UnixListener(path).start(handler:)`/`stop()`、`UnixConnection(handle:)`（`readLine`/`write`/`writeLine`/`close`）、`connectUnixSocket(path:)`。
 
 - [ ] **Step 1: 写失败测试**
 
