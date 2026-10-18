@@ -33,7 +33,7 @@ public actor Session {
     // 但并发重叠调用也是安全的。
     private var eventWaiters: [(id: UUID, continuation: CheckedContinuation<SessionEventResult, Never>)] = []
     private var pingWaiters: [PingWaiter] = []
-    private var closeWaiter: CheckedContinuation<Void, Never>?
+    private var closeWaiters: [CheckedContinuation<Void, Never>] = []
 
     private struct PingWaiter {
         let id: UUID
@@ -50,6 +50,9 @@ public actor Session {
     }
 
     public func openChannel(_ payload: Data) async throws -> Channel {
+        // 必须在分配 ID / 注册通道前拒绝：finish 清表后会 await kill，
+        // 期间的重入不得再向表中加入 finish 快照之外的通道。
+        guard !closed else { throw SessionError.closed }
         guard role == .initiator else { throw SessionError.notInitiator }
         guard nextID < UInt32.max / 2 - 1 else { throw SessionError.idExhausted }
         nextID += 1
@@ -98,7 +101,7 @@ public actor Session {
 
     public func waitClosed() async {
         if closed { return }
-        await withCheckedContinuation { closeWaiter = $0 }
+        await withCheckedContinuation { closeWaiters.append($0) }
     }
 
     public func close() async { await finish(error: nil) }
@@ -243,8 +246,9 @@ public actor Session {
         for waiter in pingWaiters {
             waiter.continuation.resume(throwing: error ?? SessionError.closed)
         }
-        closeWaiter?.resume()
-        closeWaiter = nil
+        let closeWaiters = self.closeWaiters
+        self.closeWaiters.removeAll()
+        for waiter in closeWaiters { waiter.resume() }
         await transport.close()
     }
 }

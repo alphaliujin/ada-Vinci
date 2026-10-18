@@ -155,6 +155,44 @@ final class FlowControlTests: XCTestCase {
         }
         _ = tb
     }
+
+    // MARK: - Review fix round 1：关闭后的生命周期安全
+
+    func testOpenChannelAfterCloseThrowsSessionClosed() async throws {
+        let (ta, tb) = await PipeTransport.pair()
+        let session = Session(transport: ta, role: .initiator, handler: nil)
+        await session.close()
+
+        do {
+            _ = try await session.openChannel(Data())
+            XCTFail("关闭后 openChannel 应抛 SessionError.closed")
+        } catch let e as SessionError {
+            XCTAssertEqual(e, .closed)
+        }
+        _ = tb
+    }
+
+    func testConcurrentWaitClosedCallersAllResume() async throws {
+        let (ta, tb) = await PipeTransport.pair()
+        let session = Session(transport: ta, role: .initiator, handler: nil)
+        let first = expectation(description: "first waitClosed")
+        let second = expectation(description: "second waitClosed")
+
+        Task {
+            await session.waitClosed()
+            first.fulfill()
+        }
+        Task {
+            await session.waitClosed()
+            second.fulfill()
+        }
+        // 给两个 waitClosed 调用注册的机会，再关闭会话。
+        try? await Task.sleep(for: .milliseconds(50))
+        await session.close()
+
+        await fulfillment(of: [first, second], timeout: 2)
+        _ = tb
+    }
 }
 
 private final class WeakRef<T: AnyObject>: @unchecked Sendable {
