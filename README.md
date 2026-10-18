@@ -5,7 +5,7 @@
 
 - 设计文档：`docs/superpowers/specs/2026-10-16-ada-vinci-design.md`
 - 线上协议：`protocol.md`（Go/Swift 双实现的契约）
-- 进度：P0 ✓（协议 + Go 帧库）、P1 ✓（中继 ada-relay：TLS 三模式、token 鉴权、盲桥接、仪表盘+SSE、管理 API）；P2 代码完成（Win/Linux agent，两轮评审修复已入库），真机验收待执行
+- 进度：P0 ✓（协议 + Go 帧库）、P1 ✓（中继 ada-relay，已部署 relay.zaowu.team）、P2 代码完成（真机验收暂缓）、P3 ✓（AdaCore Swift：帧/通道/wss/agent 核心 + Go↔Swift 互操作）
 
 ## Agent（Windows / Linux）
 
@@ -56,3 +56,12 @@ exec（流式）/ file_read / file_write / file_edit / file_list / file_stat / f
 模糊测试（示例）：
 
     go test ./internal/proto/ -fuzz FuzzDecodeEncodeRoundtrip -fuzztime 30s
+
+### Swift 核心（AdaCore）
+
+    cd AdaCore && swift test
+    swift build --product adacore-agent
+
+互操作测试（macOS，需 Swift 6 工具链）：
+
+    go test -tags interop ./relay -run TestSwiftInterop -v

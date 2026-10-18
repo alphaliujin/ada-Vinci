@@ -1,0 +1,186 @@
+import Foundation
+import AdaProtocol
+import AdaTransport
+
+public struct AgentConfig: Sendable {
+    public var relayURL: URL
+    public var token: String
+    public var name: String
+    public init(relayURL: URL, token: String, name: String) {
+        self.relayURL = relayURL
+        self.token = token
+        self.name = name
+    }
+}
+
+public struct AgentOptions: Sendable {
+    public var registerTimeout: Duration = .seconds(10)
+    public var keepaliveInterval: Duration = .seconds(30)
+    public var keepaliveTimeout: Duration = .seconds(60)
+    public var backoffBase: Duration = .seconds(1)
+    public var backoffMax: Duration = .seconds(60)
+    public var backoffJitter: Double = 0.2
+    public var dialer: Handshake.Dialer?
+    public var statusProbe: Handshake.StatusProbe?
+    public var exec: ExecOptions = ExecOptions()
+    public init() {}
+    public static let `default` = AgentOptions()
+}
+
+public actor Agent {
+    private let config: AgentConfig
+    private let options: AgentOptions
+    private var current: Session?
+    private var state: RelayState = .stopped
+    private var attached = false
+    private var clients: Set<String> = []
+    private var lastError: String?
+    private var stopped = false
+
+    public init(config: AgentConfig, options: AgentOptions = .default) {
+        self.config = config
+        self.options = options
+    }
+
+    public func status() -> AgentStatus {
+        AgentStatus(state: state,
+                    attachedCount: clients.isEmpty ? (attached ? 1 : 0) : clients.count,
+                    lastError: lastError)
+    }
+
+    public func stop() async {
+        stopped = true
+        await current?.close()
+    }
+
+    public func run() async throws {
+        var backoff = Backoff(base: options.backoffBase, max: options.backoffMax, jitter: options.backoffJitter)
+        runLoop: while !stopped {
+            state = .connecting
+            do {
+                let (session, reg) = try await Handshake.connectAndRegister(
+                    baseURL: config.relayURL, endpoint: "agent", token: config.token,
+                    role: "agent", machineName: config.name,
+                    handler: { [weak self] ch, open in
+                        guard let self else { return }
+                        try await self.route(ch, open: open)
+                    },
+                    dialer: options.dialer, statusProbe: options.statusProbe,
+                    timeout: options.registerTimeout)
+                current = session
+                if stopped {
+                    // stop() 与注册阶段竞态：注册完成时已无 current 可关，
+                    // 必须在此收尾，否则 run 会一直阻塞在 waitClosed。
+                    await session.close()
+                    current = nil
+                    break
+                }
+                backoff.reset()
+                attached = reg.attached
+                clients.removeAll()
+                state = .connected
+
+                let keepalive = Task { [weak self] in
+                    guard let self else { return }
+                    if let error = await Keepalive.loop(
+                        session: session,
+                        interval: self.options.keepaliveInterval,
+                        timeout: self.options.keepaliveTimeout) {
+                        if error is CancellationError { return }
+                        await self.setError(String(describing: error))
+                        await session.close()
+                    }
+                }
+                let events = Task { [weak self] in await self?.eventLoop(session) }
+                await session.waitClosed()
+                keepalive.cancel()
+                await events.value
+                current = nil
+                clients.removeAll()
+                attached = false
+                if stopped { break }
+                state = .reconnecting
+                try await sleepBackoff(&backoff)
+            } catch let error as HandshakeError {
+                lastError = String(describing: error)
+                switch error {
+                case .unauthorized, .versionMismatch, .machineMismatch:
+                    state = .stopped
+                    throw error
+                default:
+                    if stopped { break runLoop }
+                    state = .reconnecting
+                    // catch 块内抛出的错误不会被同级 catch 捕获：stop() 在退避
+                    // 期间置位时，必须在本地消化 sleepBackoff 的 CancellationError，
+                    // 否则会逸出 run() 并跳过终止状态。
+                    do { try await sleepBackoff(&backoff) } catch is CancellationError { break runLoop }
+                }
+            } catch is CancellationError {
+                break
+            } catch {
+                if stopped { break runLoop }
+                lastError = String(describing: error)
+                state = .reconnecting
+                // 同上：stop() 中断退避是本 catch 块内部的错误，必须在此收尾。
+                do { try await sleepBackoff(&backoff) } catch is CancellationError { break runLoop }
+            }
+        }
+        state = .stopped
+    }
+
+    private func sleepBackoff(_ backoff: inout Backoff) async throws {
+        let total = backoff.next()
+        var waited = Duration.zero
+        while waited < total {
+            if stopped { throw CancellationError() }
+            let step = min(total - waited, .milliseconds(100))
+            try await Task.sleep(for: step)
+            waited += step
+        }
+    }
+
+    private func eventLoop(_ session: Session) async {
+        while true {
+            switch await session.nextEvent(timeout: .seconds(86_400)) {
+            case .event(let raw):
+                guard let object = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any],
+                      let type = object["type"] as? String else { continue }
+                if type == "attach", let client = object["client"] as? String {
+                    clients.insert(client)
+                    attached = false
+                } else if type == "detach", let client = object["client"] as? String {
+                    clients.remove(client)
+                    attached = false
+                }
+            case .timeout:
+                continue
+            case .closed:
+                return
+            }
+        }
+    }
+
+    private func route(_ ch: Channel, open: Data) async throws {
+        let payload = try OpenPayload(json: open)
+        switch payload.type {
+        case .exec:
+            Task {
+                await MCPServer(channel: ch, registry: .default(exec: options.exec)).serve()
+                await ch.close()
+            }
+        case .tcpForward:
+            guard let addr = payload.dialAddr else {
+                await ch.close(reason: .rejected)
+                Task { while (try? await ch.read()) != nil {} }
+                return
+            }
+            Task { [weak self] in
+                if let error = await Forward.run(channel: ch, dialAddr: addr) {
+                    await self?.setError("tcp-forward: \(error)")
+                }
+            }
+        }
+    }
+
+    private func setError(_ message: String) { lastError = message }
+}
