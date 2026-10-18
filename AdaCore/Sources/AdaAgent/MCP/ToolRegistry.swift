@@ -40,3 +40,12 @@ public struct ToolRegistry {
     public var list: [Tool] { order.compactMap { tools[$0] } }
     public var names: [String] { order }
 }
+
+extension ToolRegistry {
+    public static func `default`(exec: ExecOptions) -> ToolRegistry {
+        var registry = ToolRegistry()
+        registerExecTools(&registry, options: exec)
+        registerFileTools(&registry)
+        return registry
+    }
+}
