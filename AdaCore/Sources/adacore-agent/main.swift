@@ -8,7 +8,7 @@ guard let relay = env["ADA_RELAY_URL"], !relay.isEmpty,
     FileHandle.standardError.write(Data("缺少 ADA_RELAY_URL / ADA_TOKEN / ADA_NAME\n".utf8))
     exit(2)
 }
-guard let url = URL(string: relay), url.host != nil,
+guard let url = URL(string: relay), url.host?.isEmpty == false,
       let scheme = url.scheme?.lowercased(),
       ["http", "https", "ws", "wss"].contains(scheme) else {
     FileHandle.standardError.write(Data("无效的 ADA_RELAY_URL（需为 http/https/ws/wss 且包含主机）: \(relay)\n".utf8))
