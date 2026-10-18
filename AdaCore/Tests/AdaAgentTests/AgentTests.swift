@@ -32,6 +32,9 @@ final class AgentTests: XCTestCase {
         XCTAssertEqual(s1.state, .connected)
         XCTAssertEqual(s1.attachedCount, 1)
 
+        let logs = agent.logs.snapshot()
+        XCTAssertTrue(logs.contains { $0.contains("已连接 relay") }, "应记录连接成功日志: \(logs)")
+
         let traffic = await agent.status()
         XCTAssertGreaterThan(traffic.bytesIn, 0, "注册/事件帧应计入下行流量")
         XCTAssertGreaterThan(traffic.bytesOut, 0, "register 帧应计入上行流量")

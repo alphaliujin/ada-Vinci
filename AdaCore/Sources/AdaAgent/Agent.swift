@@ -28,6 +28,7 @@ public struct AgentOptions: Sendable {
 }
 
 public actor Agent {
+    public nonisolated let logs = LogQueue()
     private let config: AgentConfig
     private let options: AgentOptions
     private var current: Session?
@@ -60,7 +61,7 @@ public actor Agent {
     public func run() async throws {
         var backoff = Backoff(base: options.backoffBase, max: options.backoffMax, jitter: options.backoffJitter)
         runLoop: while !stopped {
-            state = .connecting
+            setState(.connecting)
             do {
                 // 每条连接的传输都包装为 CountingTransport，累计上下行字节数。
                 let baseDialer = options.dialer ?? Handshake.defaultDialer
@@ -88,7 +89,8 @@ public actor Agent {
                 backoff.reset()
                 attached = reg.attached
                 clients.removeAll()
-                state = .connected
+                setState(.connected)
+                logs.append("已连接 relay，机器名 \(config.name)")
 
                 let keepalive = Task { [weak self] in
                     guard let self else { return }
@@ -103,23 +105,24 @@ public actor Agent {
                 }
                 let events = Task { [weak self] in await self?.eventLoop(session) }
                 await session.waitClosed()
+                logs.append("会话断开")
                 keepalive.cancel()
                 await events.value
                 current = nil
                 clients.removeAll()
                 attached = false
                 if stopped { break }
-                state = .reconnecting
+                setState(.reconnecting)
                 try await sleepBackoff(&backoff)
             } catch let error as HandshakeError {
-                lastError = String(describing: error)
+                setError(String(describing: error))
                 switch error {
                 case .unauthorized, .versionMismatch, .machineMismatch:
-                    state = .stopped
+                    setState(.stopped)
                     throw error
                 default:
                     if stopped { break runLoop }
-                    state = .reconnecting
+                    setState(.reconnecting)
                     // catch 块内抛出的错误不会被同级 catch 捕获：stop() 在退避
                     // 期间置位时，必须在本地消化 sleepBackoff 的 CancellationError，
                     // 否则会逸出 run() 并跳过终止状态。
@@ -129,13 +132,13 @@ public actor Agent {
                 break
             } catch {
                 if stopped { break runLoop }
-                lastError = String(describing: error)
-                state = .reconnecting
+                setError(String(describing: error))
+                setState(.reconnecting)
                 // 同上：stop() 中断退避是本 catch 块内部的错误，必须在此收尾。
                 do { try await sleepBackoff(&backoff) } catch is CancellationError { break runLoop }
             }
         }
-        state = .stopped
+        setState(.stopped)
     }
 
     private func sleepBackoff(_ backoff: inout Backoff) async throws {
@@ -158,9 +161,11 @@ public actor Agent {
                 if type == "attach", let client = object["client"] as? String {
                     clients.insert(client)
                     attached = false
+                    logs.append("客户端接入: \(client)")
                 } else if type == "detach", let client = object["client"] as? String {
                     clients.remove(client)
                     attached = false
+                    logs.append("客户端断开: \(client)")
                 }
             case .timeout:
                 continue
@@ -192,5 +197,23 @@ public actor Agent {
         }
     }
 
-    private func setError(_ message: String) { lastError = message }
+    private func setState(_ newState: RelayState) {
+        guard state != newState else { return }
+        state = newState
+        logs.append("状态: \(stateLabel(newState))")
+    }
+
+    private func stateLabel(_ s: RelayState) -> String {
+        switch s {
+        case .connecting: "连接中"
+        case .connected: "已连接"
+        case .reconnecting: "重连中"
+        case .stopped: "已停止"
+        }
+    }
+
+    private func setError(_ message: String) {
+        lastError = message
+        logs.append("错误: \(message)")
+    }
 }
