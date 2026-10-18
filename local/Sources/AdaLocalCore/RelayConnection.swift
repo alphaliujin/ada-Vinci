@@ -133,16 +133,19 @@ public actor RelayConnection: RelayControlling {
 
     private func waitConnected(timeout: Duration = .seconds(10)) async throws {
         if client != nil { return }
-        if state == .failed { throw RelayConnectionError.notConnected }
         let deadline = ContinuousClock.now + timeout
         while client == nil {
-            if ContinuousClock.now >= deadline { throw RelayConnectionError.notConnected }
             switch state {
-            case .failed: throw RelayConnectionError.notConnected
-            case .connected: return
+            case .failed, .stopped:
+                throw RelayConnectionError.notConnected
+            case .connected:
+                return
             default:
-                try? await Task.sleep(for: .milliseconds(50))
+                break
             }
+            if ContinuousClock.now >= deadline { throw RelayConnectionError.notConnected }
+            // 取消必须穿透（CancellationError），不能吞掉后忙等。
+            try await Task.sleep(for: .milliseconds(50))
         }
     }
 
