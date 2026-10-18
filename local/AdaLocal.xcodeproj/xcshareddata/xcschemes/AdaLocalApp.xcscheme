@@ -35,6 +35,20 @@
                ReferencedContainer = "container:AdaLocal.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "NO"
+            buildForProfiling = "NO"
+            buildForArchiving = "NO"
+            buildForAnalyzing = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "CE6FA134DD96C8F9B490022E"
+               BuildableName = "AdaLocalUITests.xctest"
+               BlueprintName = "AdaLocalUITests"
+               ReferencedContainer = "container:AdaLocal.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
       </BuildActionEntries>
    </BuildAction>
    <TestAction
@@ -61,6 +75,17 @@
                BlueprintIdentifier = "045001A1B5DF3482C1535974"
                BuildableName = "AdaLocalCoreTests.xctest"
                BlueprintName = "AdaLocalCoreTests"
+               ReferencedContainer = "container:AdaLocal.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "CE6FA134DD96C8F9B490022E"
+               BuildableName = "AdaLocalUITests.xctest"
+               BlueprintName = "AdaLocalUITests"
                ReferencedContainer = "container:AdaLocal.xcodeproj">
             </BuildableReference>
          </TestableReference>

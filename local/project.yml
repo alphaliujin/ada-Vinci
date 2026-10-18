@@ -83,12 +83,31 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
+  AdaLocalUITests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/AdaLocalUITests
+    dependencies:
+      - target: AdaLocalUI
+      - target: AdaLocalCore
+      - package: AdaCore
+        product: AdaClient
+      - package: AdaCore
+        product: AdaProtocol
+      - package: AdaCore
+        product: AdaTransport
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
 schemes:
   AdaLocalApp:
     build:
       targets:
         AdaLocalApp: all
         AdaLocalCoreTests: [test]
+        AdaLocalUITests: [test]
     test:
       targets:
         - AdaLocalCoreTests
+        - AdaLocalUITests

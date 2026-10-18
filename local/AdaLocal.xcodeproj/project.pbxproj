@@ -9,19 +9,27 @@
 /* Begin PBXBuildFile section */
 		05F93CD08F4F16A11B9BDF40 /* LocalMCPServerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E72430C08E0540AC6178FD8F /* LocalMCPServerTests.swift */; };
 		0D3137F76A2E6E23D3A8B64D /* ShimTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36F76863F382FF5426E7DA3A /* ShimTests.swift */; };
+		112AF61C2A37067C186F16B5 /* AdaClient in Frameworks */ = {isa = PBXBuildFile; productRef = 9F2AA90D8A11596676D31AC9 /* AdaClient */; };
 		1541B7BDAEEE17547E667243 /* Shim.swift in Sources */ = {isa = PBXBuildFile; fileRef = 899D0B9AAF29969388347682 /* Shim.swift */; };
+		17A2B012A8043795D9198BC4 /* AdaProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = EE2AAFB1C399FFCC75523090 /* AdaProtocol */; };
+		1923BC0A7014C8D99ED792D1 /* libAdaLocalUI.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 98C16054E088C1513C9F287A /* libAdaLocalUI.a */; };
 		21F1426848D1E06B265B3911 /* AdaClient in Frameworks */ = {isa = PBXBuildFile; productRef = DB1921364D7DF4E815896CE9 /* AdaClient */; };
+		23E2D057F6DD8C85E8D816E8 /* libAdaLocalCore.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 90B13D83A573CE4744A227A7 /* libAdaLocalCore.a */; };
+		25F3AA2BC7715546AEA0481A /* AdaTransport in Frameworks */ = {isa = PBXBuildFile; productRef = 6CAA794CE37A3842D5731CC6 /* AdaTransport */; };
 		300AC2C95FA1D6E714C04FE0 /* LocalDaemon.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6170BA1FF8C000C085CCC72 /* LocalDaemon.swift */; };
 		3A12C9D578B42236331C2F66 /* AdaClient in Frameworks */ = {isa = PBXBuildFile; productRef = 3382460D8AFB11661D792BB1 /* AdaClient */; };
 		42B25E5632C3843C941646E7 /* libAdaLocalCore.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 90B13D83A573CE4744A227A7 /* libAdaLocalCore.a */; };
 		4578CE63CD4C1FEE4A1F214C /* RelayConnectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D361AA0D6ABB0FE3751095E5 /* RelayConnectionTests.swift */; };
+		48D0A8349BFCA3C4550FD2F7 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A9A81443ABDE119E38436B4 /* AppDelegate.swift */; };
 		4944BB07CDB47D3144720352 /* LocalMCPServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D6C49D8152501407FFC5A53 /* LocalMCPServer.swift */; };
 		52D86417AED2F066710A072B /* ForwardManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = C96DB1A2E5708277A6AF8C03 /* ForwardManager.swift */; };
+		5892A526DECDC29BC80DE9CE /* StatusPanelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5683D913135C068738EF6B0 /* StatusPanelView.swift */; };
 		5B6E3521638EA95FD111D4C2 /* RelayConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = B794D94E04B41AA807D50989 /* RelayConnection.swift */; };
 		5C16601E0118D28822335441 /* ToolCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DD77F052B14947AFBFD3AD2 /* ToolCatalog.swift */; };
 		65FE363079B861D437A11D36 /* Support.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88D3D42A72E6CF5DA25AE4DC /* Support.swift */; };
 		6B84FCAE60D62A4170FE57C8 /* AdaTransport in Frameworks */ = {isa = PBXBuildFile; productRef = ECF1F889682050E3B16DF43C /* AdaTransport */; };
-		787714CBDE96FD4D6D815C2F /* Placeholder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F5A57497ADE52EBBE6A9DBB /* Placeholder.swift */; };
+		786823C5BC1A0191499CC677 /* Format.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3C2BB0C33EF9DCCB14A90A4 /* Format.swift */; };
+		946A4C1FC0282C2215F176E9 /* FormatTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83D72BA428606BA8D8A3DB33 /* FormatTests.swift */; };
 		9807EFB43FBCEA575C74B8F2 /* UnixSocket.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE00D1FD06D773135380A20C /* UnixSocket.swift */; };
 		A3611614E9CF7C16239FF59C /* AdaLocalApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A7C480C7A99C39AFDE4199 /* AdaLocalApp.swift */; };
 		A488B4F7827A9041F9AB7CD2 /* MachineRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6FF21FF40A842F9DFC7E61B /* MachineRouter.swift */; };
@@ -38,6 +46,7 @@
 		E098481269BA404343CE8432 /* AdaProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = C21A19AFDB016FBB171E1B69 /* AdaProtocol */; };
 		E1AD8CD19B6CD5632FF544E1 /* MachineRouterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7CA919BA8FEC59755D0AC2EF /* MachineRouterTests.swift */; };
 		E56E9BA75B0360615D1ACF75 /* libAdaLocalUI.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 98C16054E088C1513C9F287A /* libAdaLocalUI.a */; };
+		EDAB1DA7AC9DBE5459671DC6 /* LocalAppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CC692AD8F73CD536F6A8E37 /* LocalAppModel.swift */; };
 		F350E9E423556998F4D06C83 /* CLI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AD60A5F8FC39C89FFF18E7F /* CLI.swift */; };
 		FD83F3DFD5D7DDB68BE7B0EA /* ForwardManagerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18729150ECAD2A2BBFEAB389 /* ForwardManagerTests.swift */; };
 		FF0E3386A9B908487F0FEF56 /* MachineSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEF54C397794FE1BBB6CA907 /* MachineSession.swift */; };
@@ -58,6 +67,20 @@
 			remoteGlobalIDString = D5DFBBC845FF0B10B2645193;
 			remoteInfo = AdaLocalCore;
 		};
+		53004C74E2D9DE10E1DFEA7D /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A0B18E2939FAF9BF4C557243 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = D5DFBBC845FF0B10B2645193;
+			remoteInfo = AdaLocalCore;
+		};
+		87C5E107407754BC0D8A746D /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A0B18E2939FAF9BF4C557243 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5CBDA52994CE25D3467EDDB2;
+			remoteInfo = AdaLocalUI;
+		};
 		A8DCDFE9A3EB1E918603C43D /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = A0B18E2939FAF9BF4C557243 /* Project object */;
@@ -76,7 +99,6 @@
 
 /* Begin PBXFileReference section */
 		0D6C49D8152501407FFC5A53 /* LocalMCPServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalMCPServer.swift; sourceTree = "<group>"; };
-		0F5A57497ADE52EBBE6A9DBB /* Placeholder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Placeholder.swift; sourceTree = "<group>"; };
 		18729150ECAD2A2BBFEAB389 /* ForwardManagerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForwardManagerTests.swift; sourceTree = "<group>"; };
 		1FABDB1AF0AB21B3FB4481FB /* AdaCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = AdaCore; path = ../AdaCore; sourceTree = SOURCE_ROOT; };
 		27114B8D099BEC2D028F8C1C /* Config.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Config.swift; sourceTree = "<group>"; };
@@ -84,23 +106,29 @@
 		2ECCCED4885530EBA065DF62 /* AdaLocal.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AdaLocal.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		36F76863F382FF5426E7DA3A /* ShimTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShimTests.swift; sourceTree = "<group>"; };
 		3AD60A5F8FC39C89FFF18E7F /* CLI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CLI.swift; sourceTree = "<group>"; };
+		4A9A81443ABDE119E38436B4 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		54BF91A5931B4DD30319A2AE /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
 		5886D60CE45119A1A281A200 /* CLIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CLIClient.swift; sourceTree = "<group>"; };
+		60F30E22D0D0F67DA35D0FAB /* AdaLocalUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AdaLocalUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		6BD3C63057D1944EA1F900D9 /* ConfigTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfigTests.swift; sourceTree = "<group>"; };
+		6CC692AD8F73CD536F6A8E37 /* LocalAppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalAppModel.swift; sourceTree = "<group>"; };
 		73604EA68A461F7E185FD097 /* Paths.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Paths.swift; sourceTree = "<group>"; };
 		7CA919BA8FEC59755D0AC2EF /* MachineRouterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MachineRouterTests.swift; sourceTree = "<group>"; };
 		81D79AD7266E26A4CD0C454C /* UnixSocketTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnixSocketTests.swift; sourceTree = "<group>"; };
+		83D72BA428606BA8D8A3DB33 /* FormatTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FormatTests.swift; sourceTree = "<group>"; };
 		8857B262D3F9F7367E5AD1DE /* AdaLocalCoreTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AdaLocalCoreTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		88D3D42A72E6CF5DA25AE4DC /* Support.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Support.swift; sourceTree = "<group>"; };
 		899D0B9AAF29969388347682 /* Shim.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shim.swift; sourceTree = "<group>"; };
 		90B13D83A573CE4744A227A7 /* libAdaLocalCore.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libAdaLocalCore.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		98C16054E088C1513C9F287A /* libAdaLocalUI.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libAdaLocalUI.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		9995F8944B8221D09DA70681 /* DaemonCLITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DaemonCLITests.swift; sourceTree = "<group>"; };
+		A5683D913135C068738EF6B0 /* StatusPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusPanelView.swift; sourceTree = "<group>"; };
 		B794D94E04B41AA807D50989 /* RelayConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayConnection.swift; sourceTree = "<group>"; };
 		C0A7C480C7A99C39AFDE4199 /* AdaLocalApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaLocalApp.swift; sourceTree = "<group>"; };
 		C96DB1A2E5708277A6AF8C03 /* ForwardManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForwardManager.swift; sourceTree = "<group>"; };
 		CE00D1FD06D773135380A20C /* UnixSocket.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnixSocket.swift; sourceTree = "<group>"; };
 		D361AA0D6ABB0FE3751095E5 /* RelayConnectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayConnectionTests.swift; sourceTree = "<group>"; };
+		D3C2BB0C33EF9DCCB14A90A4 /* Format.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Format.swift; sourceTree = "<group>"; };
 		D6170BA1FF8C000C085CCC72 /* LocalDaemon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalDaemon.swift; sourceTree = "<group>"; };
 		E72430C08E0540AC6178FD8F /* LocalMCPServerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalMCPServerTests.swift; sourceTree = "<group>"; };
 		EEF54C397794FE1BBB6CA907 /* MachineSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MachineSession.swift; sourceTree = "<group>"; };
@@ -116,6 +144,18 @@
 				3A12C9D578B42236331C2F66 /* AdaClient in Frameworks */,
 				D8FED3EE23FBDE0258EB7CD1 /* AdaProtocol in Frameworks */,
 				6B84FCAE60D62A4170FE57C8 /* AdaTransport in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		20ED25D37DD1F694A88EE1F6 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1923BC0A7014C8D99ED792D1 /* libAdaLocalUI.a in Frameworks */,
+				23E2D057F6DD8C85E8D816E8 /* libAdaLocalCore.a in Frameworks */,
+				112AF61C2A37067C186F16B5 /* AdaClient in Frameworks */,
+				17A2B012A8043795D9198BC4 /* AdaProtocol in Frameworks */,
+				25F3AA2BC7715546AEA0481A /* AdaTransport in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -166,6 +206,7 @@
 				5BDB09EC81BAFFE12A074247 /* AdaLocalCore */,
 				4CFFFB5B11C38BCB0BC62C7F /* AdaLocalCoreTests */,
 				F415662C649156E5689F8DD6 /* AdaLocalUI */,
+				D9B79FFC310208746D9D7CF3 /* AdaLocalUITests */,
 				57DF9AD581F9134F2D27B1A3 /* Packages */,
 				FC7416190D528FFEBE34A4DA /* Products */,
 			);
@@ -196,16 +237,28 @@
 			isa = PBXGroup;
 			children = (
 				C0A7C480C7A99C39AFDE4199 /* AdaLocalApp.swift */,
+				4A9A81443ABDE119E38436B4 /* AppDelegate.swift */,
 				54BF91A5931B4DD30319A2AE /* main.swift */,
 			);
 			name = AdaLocalApp;
 			path = Sources/AdaLocalApp;
 			sourceTree = "<group>";
 		};
+		D9B79FFC310208746D9D7CF3 /* AdaLocalUITests */ = {
+			isa = PBXGroup;
+			children = (
+				83D72BA428606BA8D8A3DB33 /* FormatTests.swift */,
+			);
+			name = AdaLocalUITests;
+			path = Tests/AdaLocalUITests;
+			sourceTree = "<group>";
+		};
 		F415662C649156E5689F8DD6 /* AdaLocalUI */ = {
 			isa = PBXGroup;
 			children = (
-				0F5A57497ADE52EBBE6A9DBB /* Placeholder.swift */,
+				D3C2BB0C33EF9DCCB14A90A4 /* Format.swift */,
+				6CC692AD8F73CD536F6A8E37 /* LocalAppModel.swift */,
+				A5683D913135C068738EF6B0 /* StatusPanelView.swift */,
 			);
 			name = AdaLocalUI;
 			path = Sources/AdaLocalUI;
@@ -216,6 +269,7 @@
 			children = (
 				2ECCCED4885530EBA065DF62 /* AdaLocal.app */,
 				8857B262D3F9F7367E5AD1DE /* AdaLocalCoreTests.xctest */,
+				60F30E22D0D0F67DA35D0FAB /* AdaLocalUITests.xctest */,
 				90B13D83A573CE4744A227A7 /* libAdaLocalCore.a */,
 				98C16054E088C1513C9F287A /* libAdaLocalUI.a */,
 			);
@@ -289,6 +343,29 @@
 			productReference = 98C16054E088C1513C9F287A /* libAdaLocalUI.a */;
 			productType = "com.apple.product-type.library.static";
 		};
+		CE6FA134DD96C8F9B490022E /* AdaLocalUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 8924A7C2DB0FFCC6DCDD6C81 /* Build configuration list for PBXNativeTarget "AdaLocalUITests" */;
+			buildPhases = (
+				925FBDFC01EAD7F566B4878C /* Sources */,
+				20ED25D37DD1F694A88EE1F6 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				E30052AADD17D57CA041080F /* PBXTargetDependency */,
+				BA75BE46020E24BF793342D0 /* PBXTargetDependency */,
+			);
+			name = AdaLocalUITests;
+			packageProductDependencies = (
+				9F2AA90D8A11596676D31AC9 /* AdaClient */,
+				EE2AAFB1C399FFCC75523090 /* AdaProtocol */,
+				6CAA794CE37A3842D5731CC6 /* AdaTransport */,
+			);
+			productName = AdaLocalUITests;
+			productReference = 60F30E22D0D0F67DA35D0FAB /* AdaLocalUITests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 		D5DFBBC845FF0B10B2645193 /* AdaLocalCore */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = D6B918A00ED41446542A08D9 /* Build configuration list for PBXNativeTarget "AdaLocalCore" */;
@@ -331,6 +408,9 @@
 					5CBDA52994CE25D3467EDDB2 = {
 						ProvisioningStyle = Manual;
 					};
+					CE6FA134DD96C8F9B490022E = {
+						ProvisioningStyle = Manual;
+					};
 					D5DFBBC845FF0B10B2645193 = {
 						ProvisioningStyle = Manual;
 					};
@@ -357,6 +437,7 @@
 				D5DFBBC845FF0B10B2645193 /* AdaLocalCore */,
 				045001A1B5DF3482C1535974 /* AdaLocalCoreTests */,
 				5CBDA52994CE25D3467EDDB2 /* AdaLocalUI */,
+				CE6FA134DD96C8F9B490022E /* AdaLocalUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -413,11 +494,21 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		925FBDFC01EAD7F566B4878C /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				946A4C1FC0282C2215F176E9 /* FormatTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		AE536A0798117F80947DF08B /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				787714CBDE96FD4D6D815C2F /* Placeholder.swift in Sources */,
+				786823C5BC1A0191499CC677 /* Format.swift in Sources */,
+				EDAB1DA7AC9DBE5459671DC6 /* LocalAppModel.swift in Sources */,
+				5892A526DECDC29BC80DE9CE /* StatusPanelView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -426,6 +517,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A3611614E9CF7C16239FF59C /* AdaLocalApp.swift in Sources */,
+				48D0A8349BFCA3C4550FD2F7 /* AppDelegate.swift in Sources */,
 				D5C76A6EF16F6CEB187A4A81 /* main.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -480,10 +572,20 @@
 			isa = PBXTargetDependency;
 			productRef = 5AB7BFCAE880869098272296 /* AdaProtocol */;
 		};
+		BA75BE46020E24BF793342D0 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = D5DFBBC845FF0B10B2645193 /* AdaLocalCore */;
+			targetProxy = 53004C74E2D9DE10E1DFEA7D /* PBXContainerItemProxy */;
+		};
 		E008283D60368360B63100DB /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = D5DFBBC845FF0B10B2645193 /* AdaLocalCore */;
 			targetProxy = 384B99F4602C2B0801A452C0 /* PBXContainerItemProxy */;
+		};
+		E30052AADD17D57CA041080F /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 5CBDA52994CE25D3467EDDB2 /* AdaLocalUI */;
+			targetProxy = 87C5E107407754BC0D8A746D /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -706,6 +808,46 @@
 			};
 			name = Release;
 		};
+		A8ADFE5B9DF0FCBDB29D9A26 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-ObjC",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "com.ada-vinci.AdaLocalUITests";
+				SDKROOT = macosx;
+			};
+			name = Release;
+		};
+		A948D87EF89E96914E6A8541 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-ObjC",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "com.ada-vinci.AdaLocalUITests";
+				SDKROOT = macosx;
+			};
+			name = Debug;
+		};
 		B68B942536BD4F671FEDF313 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -782,6 +924,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
 		};
+		8924A7C2DB0FFCC6DCDD6C81 /* Build configuration list for PBXNativeTarget "AdaLocalUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A948D87EF89E96914E6A8541 /* Debug */,
+				A8ADFE5B9DF0FCBDB29D9A26 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 		CAEDE85654C4A51A25C076F4 /* Build configuration list for PBXNativeTarget "AdaLocalUI" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -835,6 +986,14 @@
 			isa = XCSwiftPackageProductDependency;
 			productName = AdaProtocol;
 		};
+		6CAA794CE37A3842D5731CC6 /* AdaTransport */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AdaTransport;
+		};
+		9F2AA90D8A11596676D31AC9 /* AdaClient */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AdaClient;
+		};
 		AFEF5041E0A5A0EC8B04C9B6 /* AdaProtocol */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = AdaProtocol;
@@ -854,6 +1013,10 @@
 		ECF1F889682050E3B16DF43C /* AdaTransport */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = AdaTransport;
+		};
+		EE2AAFB1C399FFCC75523090 /* AdaProtocol */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AdaProtocol;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
