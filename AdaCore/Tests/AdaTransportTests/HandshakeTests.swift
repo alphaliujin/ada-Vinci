@@ -121,6 +121,74 @@ final class HandshakeTests: XCTestCase {
             "wss://relay.test/base/agent")
     }
 
+    func testClientSessionCanOpenChannel() async throws {
+        let (clientTr, relayTr) = await PipeTransport.pair()
+        Task {
+            let regFrame = try! Frame.decode(try! await relayTr.receive())
+            XCTAssertEqual(regFrame.kind, .event)
+            let reg = try! JSONDecoder().decode(RegisterEvent.self, from: regFrame.payload)
+            XCTAssertEqual(reg.role, "client")
+            try! await relayTr.send(Frame(kind: .event, payload: Data(
+                #"{"type":"registered","protoVersion":1,"attached":false}"#.utf8)).encode())
+        }
+        let (session, _) = try await Handshake.connectAndRegister(
+            baseURL: URL(string: "https://relay.test")!, endpoint: "client",
+            token: "tok", role: "client", machineName: "", handler: nil,
+            dialer: { _, _ in clientTr },
+            statusProbe: { _, _ in nil },
+            timeout: .seconds(2))
+        // §6.1：client 连接上只有 client 发起 OPEN，因此 Session 必须是 initiator。
+        let openPayload = Data(#"{"type":"exec","target":"web"}"#.utf8)
+        _ = try await session.openChannel(openPayload)
+        let openFrame = try Frame.decode(try await relayTr.receive())
+        XCTAssertEqual(openFrame.kind, .open)
+        XCTAssertNotEqual(openFrame.channel, 0)
+        let open = try OpenPayload(json: openFrame.payload)
+        XCTAssertEqual(open.type, .exec)
+        XCTAssertEqual(open.target, "web")
+        await session.close(); await relayTr.close()
+    }
+
+    func testSendFailureProbesFor401() async {
+        do {
+            _ = try await Handshake.connectAndRegister(
+                baseURL: URL(string: "https://relay.test")!, endpoint: "agent",
+                token: "bad", role: "agent", machineName: "m", handler: nil,
+                dialer: { _, _ in FailingSendTransport() },
+                statusProbe: { _, _ in 401 },
+                timeout: .seconds(1))
+            XCTFail("应抛致命错误")
+        } catch HandshakeError.unauthorized(let status) {
+            XCTAssertEqual(status, 401)
+        } catch {
+            XCTFail("错误类型: \(error)")
+        }
+    }
+
+    func testMachineMismatchIsFatal() async {
+        let (clientTr, relayTr) = await PipeTransport.pair()
+        let relay = Session(transport: relayTr, role: .initiator, handler: nil)
+        Task {
+            _ = await relay.nextEvent(timeout: .seconds(2))
+            try? await relay.sendEvent(Data(
+                #"{"type":"error","code":"MACHINE_MISMATCH"}"#.utf8))
+        }
+        do {
+            _ = try await Handshake.connectAndRegister(
+                baseURL: URL(string: "https://relay.test")!, endpoint: "agent",
+                token: "tok", role: "agent", machineName: "m", handler: nil,
+                dialer: { _, _ in clientTr },
+                statusProbe: { _, _ in nil },
+                timeout: .seconds(2))
+            XCTFail("应抛致命错误")
+        } catch HandshakeError.machineMismatch {
+            // 预期：机器名不符为致命错误
+        } catch {
+            XCTFail("错误类型: \(error)")
+        }
+        await relay.close()
+    }
+
     func testAuthFailureIsFatal() async {
         do {
             _ = try await Handshake.connectAndRegister(
@@ -136,4 +204,11 @@ final class HandshakeTests: XCTestCase {
             XCTFail("错误类型: \(error)")
         }
     }
+}
+
+/// 写入立即失败的传输桩：模拟 WSS 升级被拒时 send 路径抛错（此时 dialer 已成功返回）。
+private final class FailingSendTransport: Transport, @unchecked Sendable {
+    func send(_ data: Data) async throws { throw TransportError.closed }
+    func receive() async throws -> Data { throw TransportError.closed }
+    func close() async {}
 }

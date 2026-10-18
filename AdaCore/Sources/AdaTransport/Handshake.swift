@@ -32,7 +32,9 @@ public enum Handshake {
             if status == 401 || status == 403 { throw HandshakeError.unauthorized(status!) }
             throw error
         }
-        let session = Session(transport: transport, role: .acceptor, handler: handler)
+        // §6.1：agent 连接上只有 relay 发起 OPEN（本端接受）；client 连接上只有 client 发起 OPEN。
+        let sessionRole: Session.Role = (role == "agent") ? .acceptor : .initiator
+        let session = Session(transport: transport, role: sessionRole, handler: handler)
         var reg = RegisterEvent(role: role, machineName: machineName)
         reg.hostname = ProcessInfo.processInfo.hostName
         if role == "agent" {
@@ -41,7 +43,15 @@ public enum Handshake {
             reg.agentVersion = AgentVersion.value
         }
         do {
-            try await session.sendEvent(try JSONEncoder().encode(reg))
+            do {
+                try await session.sendEvent(try JSONEncoder().encode(reg))
+            } catch {
+                // WSTransport.init 立即返回，升级被拒（401/403）会从 send 而非 dial 暴露；
+                // 探测一次状态码，避免把无效 token 当成可重试的普通网络错误。
+                let status = await (statusProbe ?? WSTransport.probeHTTPStatus)(url, headers)
+                if status == 401 || status == 403 { throw HandshakeError.unauthorized(status!) }
+                throw error
+            }
 
             let deadline = ContinuousClock.now + timeout
             while ContinuousClock.now < deadline {
