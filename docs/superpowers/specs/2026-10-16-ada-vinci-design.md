@@ -278,7 +278,7 @@ ada-vinci/
 | P2 | Windows / Linux agent（Go）：核心 + 原生窗口 / TUI |
 | P3 | ✓ `AdaCore`（Swift）+ 互操作测试（Go relay ↔ Swift 核心）（2026-10-18 完成） |
 | P4 | `AdaAgent.app`（macOS 远端 agent） ✓（2026-10-18 完成） |
-| P5 | `AdaLocal.app`（macOS 本地客户端 + MCP 桥 + 端口转发） |
+| P5 | `AdaLocal.app`（macOS 本地客户端 + MCP 桥 + 端口转发） ✓（2026-10-18 完成） |
 | P6 | 真机手动验收（VPS + 三 OS 远端） |
 
 ## 10. 命名

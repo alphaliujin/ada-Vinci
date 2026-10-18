@@ -5,7 +5,7 @@
 
 - 设计文档：`docs/superpowers/specs/2026-10-16-ada-vinci-design.md`
 - 线上协议：`protocol.md`（Go/Swift 双实现的契约）
-- 进度：P0 ✓（协议 + Go 帧库）、P1 ✓（中继 ada-relay，已部署 relay.zaowu.team）、P2 代码完成（真机验收暂缓）、P3 ✓（AdaCore Swift + Go↔Swift 互操作）、P4 代码完成（AdaAgent.app，手工验收待执行）
+- 进度：P0 ✓、P1 ✓（已部署 relay.zaowu.team）、P2 代码完成（真机验收暂缓）、P3 ✓、P4 代码完成（AdaAgent.app，手工验收待执行）、P5 代码完成（AdaLocal.app，手工验收待执行）
 
 ## Agent（Windows / Linux）
 
@@ -89,3 +89,40 @@ chmod 600 "$HOME/Library/Application Support/AdaAgent/config.json"
 
     ADA_CLIENT_TOKEN=<client token> go run ./scripts/manual-probe -machine win-pc \
       -tool exec -args '{"command":"uname","args":["-a"]}'
+
+### 本地客户端（AdaLocal.app）
+
+配置：`~/Library/Application Support/AdaLocal/config.json`（600）：
+
+```bash
+mkdir -p "$HOME/Library/Application Support/AdaLocal"
+# 创建 config.json 后收紧权限
+chmod 600 "$HOME/Library/Application Support/AdaLocal/config.json"
+```
+
+```json
+{"relayURL":"https://relay.zaowu.team","clientToken":"<client token>","machines":["win-pc","linux-server"],"forwards":[{"listenPort":3000,"machine":"win-pc","dialAddr":"127.0.0.1:3000"}]}
+```
+
+构建并启动：
+
+    ./scripts/build-macos-local.sh
+    open build/macos-local/Build/Products/Release/AdaLocal.app
+
+AI 工具接入（Claude Code 示例）：
+
+```json
+"mcpServers": {
+  "ada": {"command": "/Applications/AdaLocal.app/Contents/MacOS/AdaLocal", "args": ["mcp"]}
+}
+```
+
+CLI：
+
+    build/macos-local/Build/Products/Release/AdaLocal.app/Contents/MacOS/AdaLocal machines
+    .../AdaLocal forward add 3000 win-pc:3000
+    .../AdaLocal forward list
+    .../AdaLocal forward remove 3000
+    .../AdaLocal status
+
+说明：协议 v1 没有机器列表事件；machines 状态由配置名单 + 主动探测得出（探测会短暂打开 exec 通道）。
