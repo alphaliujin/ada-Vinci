@@ -1,0 +1,92 @@
+name: AdaLocal
+options:
+  bundleIdPrefix: com.ada-vinci
+  deploymentTarget:
+    macOS: "14.0"
+packages:
+  AdaCore:
+    path: ../AdaCore
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "-"
+    PROVISIONING_PROFILE_SPECIFIER: ""
+targets:
+  AdaLocalCore:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Sources/AdaLocalCore
+    dependencies:
+      - package: AdaCore
+        product: AdaClient
+      - package: AdaCore
+        product: AdaProtocol
+      - package: AdaCore
+        product: AdaTransport
+    settings:
+      base:
+        PRODUCT_MODULE_NAME: AdaLocalCore
+        PRODUCT_BUNDLE_IDENTIFIER: com.ada-vinci.AdaLocalCore
+  AdaLocalUI:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Sources/AdaLocalUI
+    dependencies:
+      - target: AdaLocalCore
+    settings:
+      base:
+        PRODUCT_MODULE_NAME: AdaLocalUI
+        PRODUCT_BUNDLE_IDENTIFIER: com.ada-vinci.AdaLocalUI
+  AdaLocalApp:
+    type: application
+    platform: macOS
+    productName: AdaLocal
+    sources:
+      - path: Sources/AdaLocalApp
+        excludes:
+          - Info.plist
+    dependencies:
+      - target: AdaLocalUI
+      - target: AdaLocalCore
+      - package: AdaCore
+        product: AdaClient
+      - package: AdaCore
+        product: AdaProtocol
+      - package: AdaCore
+        product: AdaTransport
+    settings:
+      base:
+        PRODUCT_NAME: AdaLocal
+        PRODUCT_MODULE_NAME: AdaLocalApp
+        PRODUCT_BUNDLE_IDENTIFIER: com.ada-vinci.AdaLocal
+        INFOPLIST_FILE: Sources/AdaLocalApp/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_HARDENED_RUNTIME: NO
+  AdaLocalCoreTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/AdaLocalCoreTests
+    dependencies:
+      - target: AdaLocalCore
+      - package: AdaCore
+        product: AdaProtocol
+      - package: AdaCore
+        product: AdaTransport
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  AdaLocalApp:
+    build:
+      targets:
+        AdaLocalApp: all
+        AdaLocalCoreTests: [test]
+    test:
+      targets:
+        - AdaLocalCoreTests
