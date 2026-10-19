@@ -2,7 +2,9 @@ package main
 
 import (
 	"fmt"
+	"net"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -79,6 +81,16 @@ type LogConfig struct {
 
 // LoadConfig 读取、补默认值并校验；未知字段直接报错（防拼写错误静默生效）。
 func LoadConfig(path string) (*Config, error) {
+	// 配置含全部设备/客户端/管理 token：group/other 可读即拒绝启动。
+	// Windows 的 os.Stat 不提供 POSIX 权限位，跳过该检查。
+	st, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if runtime.GOOS != "windows" && st.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("配置文件 %s 权限过宽（%04o）：包含全部 token，请执行 chmod 600 %s",
+			path, st.Mode().Perm(), path)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -132,6 +144,9 @@ func (c *Config) Validate() error {
 
 	if c.Listen == "" {
 		add("listen 不能为空")
+	}
+	if err := validateAdminListen(c.AdminListen); err != nil {
+		add("%v", err)
 	}
 	switch c.TLS.Mode {
 	case TLSModeAutocert:
@@ -191,4 +206,20 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("配置校验失败:\n  - %s", strings.Join(issues, "\n  - "))
 	}
 	return nil
+}
+
+// validateAdminListen 管理面只允许回环绑定：该监听器不走 TLS，公网绑定
+// 会让 admin token、会话 cookie（无 Secure）与机器清单明文过网。
+func validateAdminListen(addr string) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("admin_listen 无效（%q）: %v", addr, err)
+	}
+	if strings.EqualFold(host, "localhost") {
+		return nil
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return nil
+	}
+	return fmt.Errorf("admin_listen 必须绑定回环地址（127.0.0.1 / ::1 / localhost），得到 %q", addr)
 }

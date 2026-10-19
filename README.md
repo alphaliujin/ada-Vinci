@@ -51,6 +51,7 @@ exec（流式）/ file_read / file_write / file_edit / file_list / file_stat / f
 运行中继（配置见 `relay.example.yaml`）：
 
     cp relay.example.yaml relay.yaml   # 改 token 与域名
+    chmod 600 relay.yaml               # 配置含全部 token，权限过宽会拒绝启动
     go run ./relay -config relay.yaml
 
 模糊测试（示例）：

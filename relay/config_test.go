@@ -120,3 +120,28 @@ auth:
 		})
 	}
 }
+
+func TestLoadConfigRejectsGroupReadableTokens(t *testing.T) {
+	p := writeCfg(t, validAutocertYAML)
+	if err := os.Chmod(p, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadConfig(p)
+	if err == nil || !strings.Contains(err.Error(), "chmod 600") {
+		t.Fatalf("0644 配置应被拒绝并提示 chmod 600，实际: %v", err)
+	}
+}
+
+func TestAdminListenMustBeLoopback(t *testing.T) {
+	bad := strings.Replace(validAutocertYAML, `listen: ":443"`,
+		"listen: \":443\"\nadmin_listen: \"0.0.0.0:8080\"", 1)
+	if _, err := LoadConfig(writeCfg(t, bad)); err == nil || !strings.Contains(err.Error(), "回环") {
+		t.Fatalf("公网 admin_listen 应被拒绝，实际: %v", err)
+	}
+
+	good := strings.Replace(validAutocertYAML, `listen: ":443"`,
+		"listen: \":443\"\nadmin_listen: \"[::1]:8080\"", 1)
+	if _, err := LoadConfig(writeCfg(t, good)); err != nil {
+		t.Fatalf("回环 IPv6 admin_listen 应通过: %v", err)
+	}
+}
