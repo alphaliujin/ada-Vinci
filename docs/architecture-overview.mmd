@@ -2,7 +2,7 @@ flowchart LR
     subgraph LOCAL["本地 macOS"]
         direction TB
         AI["AI 工具<br/>Claude Code / Codex / Hermes"]
-        subgraph APP["AdaLocal.app（P5 · 规划中）"]
+        subgraph APP["AdaLocal.app（P5 ✓）"]
             direction TB
             SHIM["mcp 子命令<br/>stdio ↔ unix socket"]
             DAEMON["常驻 daemon<br/>机器列表 · 通道管理"]
@@ -11,7 +11,7 @@ flowchart LR
         end
     end
 
-    subgraph RELAY["ada-relay · 公网 VPS（P1 ✓）"]
+    subgraph RELAY["ada-relay · 公网 VPS（已部署）"]
         direction TB
         WSC["/client 端点<br/>client token 鉴权"]
         WSA["/agent 端点<br/>设备 token 鉴权"]
@@ -27,7 +27,7 @@ flowchart LR
             direction TB
             AGWIN["Windows ✓<br/>Go + Win32 窗口"]
             AGLIN["Linux ✓<br/>Go + TUI"]
-            AGMAC["macOS（P4 · 规划中）<br/>Swift + SwiftUI"]
+            AGMAC["macOS ✓<br/>Swift + SwiftUI"]
         end
         ENGINE["exec 引擎<br/>exec · 文件 · 进程 · 系统信息"]
         DIALER["TCP 拨号器"]
@@ -54,6 +54,4 @@ flowchart LR
     DIALER --> TARGET
 
     classDef done fill:#e8f5e9,stroke:#2e7d32
-    classDef planned fill:#fff8e1,stroke:#c9a227,stroke-dasharray: 5 3
-    class AGWIN,AGLIN done
-    class APP,AGMAC planned
+    class AGWIN,AGLIN,AGMAC,APP done
