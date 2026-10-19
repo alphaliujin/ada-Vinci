@@ -2,6 +2,51 @@ import XCTest
 @testable import AdaLocalCore
 
 final class DaemonCLITests: XCTestCase {
+    /// shim 会先写 hello，紧接着把 stdin 的数据写入 socket；两者常被内核
+    /// 合并为同一次读取。daemon 必须能处理这种流水线时序。
+    func testMCPHelloAndRequestInSameWrite() async throws {
+        let dir = URL(fileURLWithPath: "/tmp/ada-daemon-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let socketPath = dir.appendingPathComponent("ada-local.sock").path
+        let cfg = LocalFileConfig(relayURL: "https://x.test", clientToken: "tok-123456",
+                                  machines: ["win-pc"], forwards: [])
+        let daemon = LocalDaemon(config: cfg, socketPath: socketPath,
+                                 relay: FakeRelay(), router: FakeDaemonRouter(),
+                                 forwards: FakeForwarder())
+        try await daemon.start()
+        defer { Task { await daemon.stop() } }
+
+        let handle = try connectUnixSocket(path: socketPath)
+        defer { try? handle.close() }
+        var payload = Data(#"{"type":"mcp"}"#.utf8)
+        payload.append(0x0a)
+        payload.append(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
+        payload.append(0x0a)
+        try handle.write(contentsOf: payload)
+
+        // 用 POSIX recv：本机 Foundation 的 FileHandle.read(upToCount:)
+        // 在 socket 上即使已有数据也会阻塞。
+        var tv = timeval(tv_sec: 2, tv_usec: 0)
+        setsockopt(handle.fileDescriptor, SOL_SOCKET, SO_RCVTIMEO, &tv,
+                   socklen_t(MemoryLayout<timeval>.size))
+        var response = Data()
+        var buf = [UInt8](repeating: 0, count: 4096)
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline {
+            let n = recv(handle.fileDescriptor, &buf, buf.count, 0)
+            if n > 0 {
+                response.append(contentsOf: buf[0..<n])
+                if response.contains(0x0a) { break }
+            } else if n == 0 {
+                break
+            } else if errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR {
+                break
+            }
+        }
+        XCTAssertTrue(String(decoding: response, as: UTF8.self).contains("\"id\":1"),
+                      "未收到 initialize 响应: \(String(decoding: response, as: UTF8.self))")
+    }
+
     func testMachinesStatusAndForwardAddPersist() async throws {
         // /var/folders/... 下的临时目录加上 UUID 会超过 sockaddr_un.sun_path
         // 的 104 字节上限，这里用短路径的 /tmp。

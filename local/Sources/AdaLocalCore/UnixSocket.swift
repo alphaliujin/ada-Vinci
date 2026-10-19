@@ -24,6 +24,19 @@ func acceptErrorDisposition(_ code: Int32) -> AcceptDisposition {
     }
 }
 
+/// POSIX socket 读。不能使用 FileHandle.read(upToCount:)：本机 Foundation
+/// 对 socket 即使已有数据也会阻塞（recv 正常），shim 必须直接走 read(2)。
+public func readSocket(_ handle: FileHandle, upTo maxBytes: Int = 65_536) throws -> Data? {
+    var buffer = [UInt8](repeating: 0, count: maxBytes)
+    while true {
+        let n = Darwin.read(handle.fileDescriptor, &buffer, maxBytes)
+        if n > 0 { return Data(buffer[0..<n]) }
+        if n == 0 { return nil }
+        if errno == EINTR { continue }
+        throw UnixSocketError.systemCall("read", errno)
+    }
+}
+
 public enum UnixSocketError: Error, CustomStringConvertible {
     case systemCall(String, Int32)
     case pathTooLong
@@ -89,6 +102,19 @@ public final class UnixListener: @unchecked Sendable {
     private var bound = false
     private let queue = DispatchQueue(label: "ada.local.unix.accept")
 
+    // 进程内已成功 bind 的路径。退出时同步清理 socket 文件，覆盖
+    // ⌘Q/AppleScript 等不会等待 async daemon.stop() 的终止路径；
+    // 只有真正 bind 过的实例才拥有路径，启动失败者不会误删他人 socket。
+    private static let ownedLock = NSLock()
+    private static var ownedPaths: Set<String> = []
+
+    public static func cleanupOwnedPath(_ path: String) {
+        ownedLock.lock()
+        let owned = ownedPaths.remove(path) != nil
+        ownedLock.unlock()
+        if owned { unlink(path) }
+    }
+
     public init(path: String) { self.path = path }
 
     public func start(handler: @escaping @Sendable (FileHandle) -> Void) throws {
@@ -140,6 +166,9 @@ public final class UnixListener: @unchecked Sendable {
         self.lockFD = lfd
         self.bound = true
         lock.unlock()
+        UnixListener.ownedLock.lock()
+        UnixListener.ownedPaths.insert(path)
+        UnixListener.ownedLock.unlock()
         queue.async { [weak self] in
             guard let self else { return }
             while true {
@@ -180,7 +209,12 @@ public final class UnixListener: @unchecked Sendable {
             close(fd)
         }
         // 只清理自己 bind 的路径：启动失败（如已有实例）时不得误删对端的 socket。
-        if owned { unlink(path) }
+        if owned {
+            unlink(path)
+            UnixListener.ownedLock.lock()
+            UnixListener.ownedPaths.remove(path)
+            UnixListener.ownedLock.unlock()
+        }
         if lfd >= 0 {
             flock(lfd, LOCK_UN)
             close(lfd)

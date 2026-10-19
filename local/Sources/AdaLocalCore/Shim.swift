@@ -24,15 +24,20 @@ public enum Shim {
         DispatchQueue.global().async {
             let stdin = FileHandle.standardInput
             while true {
-                let data = (try? stdin.read(upToCount: 65_536)) ?? nil
-                guard let data, !data.isEmpty else { break }
-                try? handle.write(contentsOf: data)
+                let data: Data?
+                do { data = try readSocket(stdin) } catch { break }
+                guard let data else { break }
+                guard (try? handle.write(contentsOf: data)) != nil else { break }
             }
-            exit(0)
+            // 半关闭写方向：daemon 读到 EOF 后取消在途请求、写完响应并关闭连接。
+            // 不能直接 exit——那会把仍在途的响应截断。守护超时兜底防止对端不关。
+            _ = shutdown(handle.fileDescriptor, SHUT_WR)
+            DispatchQueue.global().asyncAfter(deadline: .now() + 5) { exit(0) }
         }
         while true {
-            let data = (try? handle.read(upToCount: 65_536)) ?? nil
-            guard let data, !data.isEmpty else { break }
+            let data: Data?
+            do { data = try readSocket(handle) } catch { break }
+            guard let data else { break }
             try? FileHandle.standardOutput.write(contentsOf: data)
         }
         return 0

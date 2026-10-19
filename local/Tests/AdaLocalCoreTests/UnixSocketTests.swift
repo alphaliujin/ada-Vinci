@@ -130,6 +130,18 @@ final class UnixSocketTests: XCTestCase {
         try? client.close()
     }
 
+    /// 终止路径（⌘Q/AppleScript）不等 async stop：同步清理必须只删本实例
+    /// 拥有的路径。
+    func testCleanupOwnedPathUnlinksSocket() throws {
+        let path = tempSocketPath()
+        let listener = UnixListener(path: path)
+        try listener.start { _ in }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: path))
+        UnixListener.cleanupOwnedPath(path)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path))
+        listener.stop()
+    }
+
     /// accept 的瞬态错误（EINTR/ECONNABORTED/fd 耗尽）必须继续循环，
     /// 只有 stop() 路径的错误（EBADF/EINVAL）和未知错误才退出。
     func testAcceptErrorDisposition() {
