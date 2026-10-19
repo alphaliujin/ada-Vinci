@@ -5,7 +5,7 @@
 
 - 设计文档：`docs/superpowers/specs/2026-10-16-ada-vinci-design.md`
 - 线上协议：`protocol.md`（Go/Swift 双实现的契约）
-- 进度：P0 ✓、P1 ✓（已部署 relay.zaowu.team）、P2 ✓（Windows ①-⑨ / Linux ①-⑥ 真机）、P3 ✓、P4/P5 ✓（验收）、P6 ✓（macOS + Windows + Linux 真机；Windows `go test` 待 Go 工具链）
+- 进度：P0 ✓、P1 ✓（已部署 relay.zaowu.team）、P2 Windows ✓（①-⑨ 真机）/ Linux 待独立远端复验、P3 ✓、P4/P5 ✓（验收）、P6 进行中（macOS + Windows 已过；Linux 待独立远端复验；Windows `go test` 待 Go 工具链）
 
 ## Agent（Windows / Linux）
 
