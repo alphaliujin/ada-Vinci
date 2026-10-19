@@ -74,6 +74,10 @@ public actor MCPServer {
             self.waiter = nil
             waiter.resume(returning: nil)
         }
+        // 读端结束意味着通道已关闭/对端已断开：未完成的 tools/call 已无法
+        // 送达响应，必须取消（ExecTool 的取消处理器会杀掉进程树），否则
+        // runExec 与 serve() 会一直存活并强引用已死的 Session。
+        for task in inFlight.values { task.cancel() }
         await worker.value
     }
 

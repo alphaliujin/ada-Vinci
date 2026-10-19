@@ -24,7 +24,12 @@ public actor Channel {
 
     // 多个调用者可能并发等待；每个等待者都必须在唤醒时被恢复，
     // 且写调用之间必须整体串行化（单写闸门 + 排队）。
-    private var readWaiters: [CheckedContinuation<Void, Error>] = []
+    // 读等待者带身份：任务取消时需要精确移除自己，避免误唤醒他人。
+    private struct ReadWaiter {
+        let id: UUID
+        let continuation: CheckedContinuation<Void, Error>
+    }
+    private var readWaiters: [ReadWaiter] = []
     private var creditWaiters: [CheckedContinuation<Void, Error>] = []
     private var writing = false
     private var writeWaiters: [CheckedContinuation<Void, Error>] = []
@@ -49,6 +54,7 @@ public actor Channel {
 
     public func read(max: Int = 65_536) async throws -> Data? {
         while true {
+            try Task.checkCancellation()
             if !buffer.isEmpty {
                 let n = min(max, buffer.count)
                 let chunk = buffer.prefix(n)
@@ -66,8 +72,32 @@ public actor Channel {
                 return nil
             }
             if dead { throw ChannelError.sessionClosed }
-            try await withCheckedThrowingContinuation { readWaiters.append($0) }
+            // CLOSE 只关闭发送方向，本地 readWaiters 不会被唤醒；任务取消
+            // （如 initialize 超时后 reader.cancel()）必须自己能摘除等待者，
+            // 否则该 continuation 会永久悬挂并强引用整个会话。
+            let waiterID = UUID()
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                    if dead {
+                        cont.resume(throwing: ChannelError.sessionClosed)
+                    } else if readEOF {
+                        cont.resume()
+                    } else if Task.isCancelled {
+                        cont.resume(throwing: CancellationError())
+                    } else {
+                        readWaiters.append(ReadWaiter(id: waiterID, continuation: cont))
+                    }
+                }
+            } onCancel: {
+                Task { await self.cancelReadWaiter(waiterID) }
+            }
         }
+    }
+
+    private func cancelReadWaiter(_ id: UUID) {
+        guard let index = readWaiters.firstIndex(where: { $0.id == id }) else { return }
+        let waiter = readWaiters.remove(at: index)
+        waiter.continuation.resume(throwing: CancellationError())
     }
 
     public func close(reason: CloseReason = .normal) async {
@@ -79,6 +109,24 @@ public actor Channel {
         wakeWrite(ChannelError.closedPipe)
         try? await session.sendFrame(Frame(kind: .close, channel: id, payload: closeReasonData(reason)))
         if readEOF { await session.removeChannelIfBothClosed(id) }
+    }
+
+    /// 关闭发送方向并排空对端在途 DATA（归还 WINDOW 信用），直至对端 CLOSE
+    /// 或宽限期结束。CLOSE 是半关闭：只发 CLOSE 而不读，会让对端（relay 泵）
+    /// 在窗口耗尽后永久阻塞。宽限期防止恶意对端无限发送。
+    public func closeAndDrain(reason: CloseReason = .normal, grace: Duration = .seconds(2)) async {
+        await close(reason: reason)
+        await drain(grace: grace)
+    }
+
+    /// 读空并归还信用；宽限期到后 kill 唤醒阻塞的读，保证一定返回。
+    public func drain(grace: Duration = .seconds(2)) async {
+        let killer = Task { [weak self] in
+            do { try await Task.sleep(for: grace) } catch { return }
+            await self?.kill()
+        }
+        while (try? await read()) != nil {}
+        killer.cancel()
     }
 
     private func reserveCredit(want: Int) async throws -> Int {
@@ -115,7 +163,7 @@ public actor Channel {
     private func wakeRead(_ error: Error? = nil) {
         while !readWaiters.isEmpty {
             let w = readWaiters.removeFirst()
-            if let error { w.resume(throwing: error) } else { w.resume() }
+            if let error { w.continuation.resume(throwing: error) } else { w.continuation.resume() }
         }
     }
 

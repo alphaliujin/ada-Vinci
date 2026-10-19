@@ -18,7 +18,7 @@ const outputDrainGrace = time.Second
 
 func init() {
 	registerTool("exec", "执行命令（shell 语义，流式输出）",
-		json.RawMessage(`{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string"},"env":{"type":"object"},"timeoutMs":{"type":"integer"}}}`),
+		json.RawMessage(`{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string"},"env":{"type":"object"},"timeoutMs":{"type":"integer"},"encoding":{"type":"string","enum":["gbk","utf8"],"default":"gbk","description":"Windows 输出编码；非 Windows 忽略"}}}`),
 		func(e *engine, ctx context.Context, args json.RawMessage) (any, *rpcError) {
 			return e.execTool(ctx, args)
 		})
@@ -30,6 +30,7 @@ type execParams struct {
 	Cwd       string            `json:"cwd"`
 	Env       map[string]string `json:"env"`
 	TimeoutMs int64             `json:"timeoutMs"`
+	Encoding  string            `json:"encoding"`
 }
 
 // outputBudget stdout+stderr 合并转发预算（spec §4.3）。
@@ -74,8 +75,8 @@ type execResult struct {
 // copyStream 读 r 直到 EOF：预算内发通知，超限只排空。budget 显式传入：
 // 极端情况下本 goroutine 可能比 execTool 存活更久（传输层阻塞被放弃等待），
 // 不能读引擎上的共享字段，否则会扣减下一次 exec 的预算。
-func (e *engine) copyStream(r io.Reader, method string, budget *outputBudget) {
-	dec := newOutputDecoder(r)
+func (e *engine) copyStream(r io.Reader, method string, budget *outputBudget, encoding string) {
+	dec := newOutputDecoder(r, encoding)
 	buf := make([]byte, e.opts.ReadChunk)
 	for {
 		n, err := dec.Read(buf)
@@ -122,6 +123,11 @@ func (e *engine) execTool(ctx context.Context, args json.RawMessage) (any, *rpcE
 	const maxTimeoutMs = 1 << 42
 	if p.TimeoutMs > maxTimeoutMs {
 		return nil, &rpcError{Code: -32602, Message: "timeoutMs 过大"}
+	}
+	switch p.Encoding {
+	case "", "gbk", "utf8":
+	default:
+		return nil, &rpcError{Code: -32602, Message: "encoding 必须是 gbk 或 utf8"}
 	}
 	cmd := newShellCommand(buildCmdline(p.Command, p.Args))
 	cmd.Dir = p.Cwd
@@ -207,8 +213,8 @@ func (e *engine) execTool(ctx context.Context, args json.RawMessage) (any, *rpcE
 	}()
 	done := make(chan struct{}, 2)
 	allDone := make(chan struct{})
-	go func() { e.copyStream(outR, "ada/stdout", budget); done <- struct{}{} }()
-	go func() { e.copyStream(errR, "ada/stderr", budget); done <- struct{}{} }()
+	go func() { e.copyStream(outR, "ada/stdout", budget, p.Encoding); done <- struct{}{} }()
+	go func() { e.copyStream(errR, "ada/stderr", budget, p.Encoding); done <- struct{}{} }()
 	go func() { <-done; <-done; close(allDone) }()
 	// Wait 与排空并发：管道 EOF 先到只说明输出结束，不说明进程退出（sh 的
 	// exec 优化会让目标进程直接持有管道），继续等 Wait，由仍未停机的计时器

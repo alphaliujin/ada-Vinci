@@ -28,14 +28,24 @@ public enum UnixSocketError: Error, CustomStringConvertible {
     case systemCall(String, Int32)
     case pathTooLong
     case lineTooLong
+    case alreadyRunning
 
     public var description: String {
         switch self {
         case .systemCall(let name, let code): return "unix socket \(name) 失败（errno \(code)）"
         case .pathTooLong: return "unix socket 路径过长"
         case .lineTooLong: return "unix socket 单行过长"
+        case .alreadyRunning: return "另一个 AdaLocal 实例正在运行"
         }
     }
+}
+
+/// 对端断开后再写会收到 SIGPIPE，默认处置会杀死整个进程。所有本端
+/// socket 都置 SO_NOSIGPIPE，让 write(2) 返回 EPIPE 交给 Swift 抛错。
+func setNoSigPipe(_ fd: Int32) {
+    var one: Int32 = 1
+    _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one,
+                   socklen_t(MemoryLayout<Int32>.size))
 }
 
 private func unixSockaddr(_ path: String) throws -> sockaddr_un {
@@ -56,6 +66,7 @@ private func unixSockaddr(_ path: String) throws -> sockaddr_un {
 public func connectUnixSocket(path: String) throws -> FileHandle {
     let fd = socket(AF_UNIX, SOCK_STREAM, 0)
     guard fd >= 0 else { throw UnixSocketError.systemCall("socket", errno) }
+    setNoSigPipe(fd)
     var addr = try unixSockaddr(path)
     let rc = withUnsafePointer(to: &addr) { ptr in
         ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
@@ -74,14 +85,30 @@ public final class UnixListener: @unchecked Sendable {
     private let path: String
     private let lock = NSLock()
     private var fd: Int32 = -1
+    private var lockFD: Int32 = -1
+    private var bound = false
     private let queue = DispatchQueue(label: "ada.local.unix.accept")
 
     public init(path: String) { self.path = path }
 
     public func start(handler: @escaping @Sendable (FileHandle) -> Void) throws {
+        // 单实例：持锁文件的生命周期锁。没有它，第二个实例会 unlink 并
+        // 重新 bind 正在运行实例的 socket，把新连接全部劫走。
+        let lockPath = path + ".lock"
+        let lfd = open(lockPath, O_CREAT | O_RDWR, 0o600)
+        guard lfd >= 0 else { throw UnixSocketError.systemCall("open", errno) }
+        guard flock(lfd, LOCK_EX | LOCK_NB) == 0 else {
+            let code = errno
+            close(lfd)
+            if code == EWOULDBLOCK { throw UnixSocketError.alreadyRunning }
+            throw UnixSocketError.systemCall("flock", code)
+        }
         unlink(path)
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw UnixSocketError.systemCall("socket", errno) }
+        guard fd >= 0 else {
+            flock(lfd, LOCK_UN); close(lfd)
+            throw UnixSocketError.systemCall("socket", errno)
+        }
         var addr = try unixSockaddr(path)
         let rc = withUnsafePointer(to: &addr) { ptr in
             ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
@@ -91,21 +118,27 @@ public final class UnixListener: @unchecked Sendable {
         guard rc == 0 else {
             let code = errno
             close(fd)
+            flock(lfd, LOCK_UN); close(lfd)
             throw UnixSocketError.systemCall("bind", code)
         }
         guard listen(fd, 16) == 0 else {
             let code = errno
             close(fd)
+            unlink(path)
+            flock(lfd, LOCK_UN); close(lfd)
             throw UnixSocketError.systemCall("listen", code)
         }
         guard chmod(path, 0o600) == 0 else {
             let code = errno
             close(fd)
             unlink(path)
+            flock(lfd, LOCK_UN); close(lfd)
             throw UnixSocketError.systemCall("chmod", code)
         }
         lock.lock()
         self.fd = fd
+        self.lockFD = lfd
+        self.bound = true
         lock.unlock()
         queue.async { [weak self] in
             guard let self else { return }
@@ -127,6 +160,7 @@ public final class UnixListener: @unchecked Sendable {
                         return
                     }
                 }
+                setNoSigPipe(client)
                 handler(FileHandle(fileDescriptor: client, closeOnDealloc: true))
             }
         }
@@ -135,13 +169,22 @@ public final class UnixListener: @unchecked Sendable {
     public func stop() {
         lock.lock()
         let fd = self.fd
+        let lfd = self.lockFD
+        let owned = self.bound
         self.fd = -1
+        self.lockFD = -1
+        self.bound = false
         lock.unlock()
         if fd >= 0 {
             shutdown(fd, SHUT_RDWR)
             close(fd)
         }
-        unlink(path)
+        // 只清理自己 bind 的路径：启动失败（如已有实例）时不得误删对端的 socket。
+        if owned { unlink(path) }
+        if lfd >= 0 {
+            flock(lfd, LOCK_UN)
+            close(lfd)
+        }
     }
 }
 

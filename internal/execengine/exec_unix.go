@@ -10,8 +10,8 @@ import (
 	"syscall"
 )
 
-// newOutputDecoder unix 输出原样透传（假定 UTF-8）。
-func newOutputDecoder(r io.Reader) io.Reader { return r }
+// newOutputDecoder unix 输出原样透传（UTF-8）；encoding 仅用于 Windows。
+func newOutputDecoder(r io.Reader, encoding string) io.Reader { return r }
 
 // buildCmdline 命令字符串 + 平台转义的 args 拼接。
 func buildCmdline(command string, args []string) string {

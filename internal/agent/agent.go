@@ -130,6 +130,9 @@ func (a *Agent) Run(ctx context.Context) error {
 				a.setState(StateStopped)
 				return nil
 			}
+			// 非致命错误也会无限重试：把原因写进日志，否则 UI 只有「重连中」，
+			// 配置错误与网络故障无法区分。
+			a.logs.Push("连接失败: " + errString(err))
 			if !a.backoffWait(ctx, bo) {
 				return nil
 			}

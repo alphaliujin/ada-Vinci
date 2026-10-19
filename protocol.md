@@ -147,7 +147,7 @@ relay → agent，channel 0 EVENT：
 
 **exec**
 ```json
-请求参数: {"command":"string","args":["string"],"cwd":"string?","env":{"k":"v"}?,"timeoutMs":int?}
+请求参数: {"command":"string","args":["string"],"cwd":"string?","env":{"k":"v"}?,"timeoutMs":int?,"encoding":"gbk"|"utf8"?}  // encoding 缺省 gbk，仅 Windows 生效
 流式通知: 方法 "ada/stdout"、"ada/stderr"，参数 {"data":"<base64>"}，顺序即真实输出顺序
 最终结果: {"exitCode":int,"truncated":bool}   // truncated=true 表示超 16 MiB 截断
 ```

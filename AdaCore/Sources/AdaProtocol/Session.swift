@@ -147,15 +147,21 @@ public actor Session {
                 Task {
                     do { try await handler(ch, frame.payload) }
                     catch {
-                        await ch.close(reason: .rejected)
+                        // 拒绝后必须排空对端在途 DATA 并归还信用，否则
+                        // relay 泵会在窗口耗尽后永久阻塞。
+                        await ch.closeAndDrain(reason: .rejected)
                         _ = await ch.closeRecv(reason: .rejected)
                         self.removeChannelIfBothClosed(frame.channel, ifIdenticalTo: ch)
                     }
                 }
             } else {
+                // 无 handler 同样走有界排空；在独立 Task 中做，避免阻塞读循环。
                 await ch.close(reason: .rejected)
-                _ = await ch.closeRecv(reason: .rejected)
-                removeChannelIfBothClosed(frame.channel)
+                Task {
+                    await ch.drain()
+                    _ = await ch.closeRecv(reason: .rejected)
+                    self.removeChannelIfBothClosed(frame.channel, ifIdenticalTo: ch)
+                }
             }
         case .data:
             guard frame.channel != 0 else {

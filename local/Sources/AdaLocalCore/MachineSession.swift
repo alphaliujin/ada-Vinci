@@ -48,6 +48,9 @@ public actor MachineSession {
     private var nextID: Int = 1
     private var initialized = false
     private var currentRequestID: Int?
+    private var currentToken: UUID?
+    /// 已取消但尚未成为当前调用的 token：acquire 后据此直接放弃执行。
+    private var cancelledTokens: Set<UUID> = []
     private var busy = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
@@ -93,14 +96,21 @@ public actor MachineSession {
         initialized = true
     }
 
-    public func call(tool: String, arguments: Data,
+    public func call(token: UUID, tool: String, arguments: Data,
                      onOutput: (@Sendable (String, Data) -> Void)?) async throws -> Data {
         await acquire()
         defer { release() }
+        if cancelledTokens.remove(token) != nil { throw CancellationError() }
         try await initialize()
+        if cancelledTokens.remove(token) != nil { throw CancellationError() }
         let id = allocateID()
         currentRequestID = id
-        defer { currentRequestID = nil }
+        currentToken = token
+        defer {
+            currentRequestID = nil
+            currentToken = nil
+            cancelledTokens.remove(token)
+        }
         let args = (try? JSONSerialization.jsonObject(with: arguments)) as? [String: Any] ?? [:]
         try await send(["jsonrpc": "2.0", "id": id, "method": "tools/call",
                         "params": ["name": tool, "arguments": args]])
@@ -114,8 +124,12 @@ public actor MachineSession {
         return try JSONSerialization.data(withJSONObject: result)
     }
 
-    public func cancelCurrent() async {
-        guard let id = currentRequestID else { return }
+    /// 只取消 token 对应的那次调用。排队中的调用记录后由 call 自行放弃；
+    /// 只有它恰好是当前在途调用时才向远端发送 cancelled，避免误杀其他
+    /// 客户端（其他 MCP 连接）正在执行的请求。
+    public func cancel(token: UUID) async {
+        cancelledTokens.insert(token)
+        guard currentToken == token, let id = currentRequestID else { return }
         try? await send(["jsonrpc": "2.0", "method": "notifications/cancelled",
                          "params": ["requestId": id]])
     }

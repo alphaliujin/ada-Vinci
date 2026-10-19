@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"net"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -208,4 +209,56 @@ func TestExecReturnsWhenDescendantHoldsPipe(t *testing.T) {
 func mustJSON(v any) json.RawMessage {
 	b, _ := json.Marshal(v)
 	return b
+}
+
+// disconnectMarker 客户端断开测试的长驻子进程唯一标记。
+var disconnectMarker = regexp.MustCompile(`\bsleep 30780\b`)
+
+// TestServeClientDisconnectCancelsExec：exec 通道 EOF 后 Serve 必须取消在途
+// 命令（含 TimeoutMs=0 的命令）并返回；否则 worker 永不退出、CLOSE 永不上送。
+func TestServeClientDisconnectCancelsExec(t *testing.T) {
+	t.Cleanup(func() { killMarkedSleeps(disconnectMarker) })
+	c, s := net.Pipe()
+	done := make(chan error, 1)
+	go func() { done <- Serve(context.Background(), s, DefaultOptions()) }()
+
+	req, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": "exec",
+			"arguments": map[string]any{"command": "sleep 30780"}},
+	})
+	if _, err := c.Write(append(req, '\n')); err != nil {
+		t.Fatalf("写请求失败: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		procs, err := markedSleeps(disconnectMarker)
+		if err == nil && len(procs) > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("exec 未启动，无法验证断开取消")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	c.Close()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("客户端断开后 Serve 未返回：在途 exec 未被取消")
+	}
+
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		procs, err := markedSleeps(disconnectMarker)
+		if err == nil && len(procs) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("断开后进程树仍存活: %v", procs)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }

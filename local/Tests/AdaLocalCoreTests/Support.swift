@@ -323,11 +323,11 @@ actor FakeRelay: RelayControlling {
 actor FakeDaemonRouter: MachineRouting {
     private(set) var refreshCount = 0
     func resetRefreshCount() { refreshCount = 0 }
-    func call(machine: String, tool: String, arguments: Data,
+    func call(machine: String, token: UUID, tool: String, arguments: Data,
               onOutput: (@Sendable (String, Data) -> Void)?) async throws -> Data {
         throw MachineSessionError.unknownMachine
     }
-    func cancel(machine: String) async {}
+    func cancel(machine: String, token: UUID) async {}
     func statuses(machines: [String]) async -> [MachineStatus] {
         machines.map { MachineStatus(name: $0, state: .online, channels: 0) }
     }

@@ -5,6 +5,7 @@ package execengine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -53,6 +54,35 @@ func TestFileToolsRejectFIFO(t *testing.T) {
 		if rerr == nil || rerr.Code != -32602 {
 			t.Fatalf("%s 对 FIFO 应 -32602: %v", name, rerr)
 		}
+	}
+}
+
+// TestOpenRegularRejectsFIFOAfterStat 覆盖 stat→open 竞态：即便路径在
+// stat 时还是普通文件、open 时被换成 FIFO，open 也必须立即返回并在
+// fstat 阶段拒绝，不能阻塞串行 worker。
+func TestOpenRegularRejectsFIFOAfterStat(t *testing.T) {
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, "swap")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Skipf("mkfifo 不可用: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		f, _, err := openRegularRead(fifo)
+		if f != nil {
+			f.Close()
+			done <- nil
+			return
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, errNotRegular) {
+			t.Fatalf("FIFO 应在 fstat 阶段被拒绝，实际: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("openRegularRead 在 FIFO 上阻塞")
 	}
 }
 

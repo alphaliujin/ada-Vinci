@@ -132,6 +132,23 @@ func TestRunConnectsAndReconnects(t *testing.T) {
 	}
 }
 
+func TestRunLogsNonFatalConnectErrors(t *testing.T) {
+	// 非致命拨号失败会无限重试：原因必须进入日志，UI 不能只显示「重连中」。
+	d := func(context.Context, string, http.Header) (proto.Transport, error) {
+		return nil, errors.New("dial boom")
+	}
+	a := New(&Config{RelayURL: "https://r.example.com", Token: "tok", Name: "n"}, fastOpts(d))
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if err := a.Run(ctx); err != nil {
+		t.Fatalf("ctx 超时应返回 nil: %v", err)
+	}
+	logs := strings.Join(a.Logs().DrainAll(), "\n")
+	if !strings.Contains(logs, "连接失败: dial boom") {
+		t.Fatalf("日志未包含连接失败原因: %q", logs)
+	}
+}
+
 func TestRunFatalStops(t *testing.T) {
 	d := func(ctx context.Context, url string, header http.Header) (proto.Transport, error) {
 		return nil, &transport.HandshakeError{Status: 401}

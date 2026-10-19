@@ -15,7 +15,7 @@ public func registerExecTools(_ registry: inout ToolRegistry, options: ExecOptio
     registry.register(Tool(
         name: "exec",
         description: "执行命令（/bin/sh -c，流式输出）",
-        schemaJSON: #"{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string"},"env":{"type":"object"},"timeoutMs":{"type":"integer"}}}"#
+        schemaJSON: #"{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string"},"env":{"type":"object"},"timeoutMs":{"type":"integer"},"encoding":{"type":"string","enum":["gbk","utf8"],"description":"仅 Windows agent 使用"}}}"#
     ) { args, context in
         try await runExec(args, context: context, options: options)
     })
@@ -54,17 +54,23 @@ private func runExec(_ raw: Data, context: ToolContext, options: ExecOptions) as
     let latch = CompletionLatch(2)
     let stdoutStream = PipeStream(handle: spawned.stdout, latch: latch)
     let stderrStream = PipeStream(handle: spawned.stderr, latch: latch)
+    // 转发任务的完成计数：下面必须有界等待它们，不能直接 task.value——
+    // 对端停读耗尽窗口时，notification 会永久挂在 reserveCredit 上，
+    // 整个串行 exec worker 将再也无法返回。
+    let forwarding = CompletionLatch(2)
     let stdoutTask = Task {
         for await chunk in stdoutStream.chunks {
             let n = await budget.take(chunk.count)
             if n > 0 { await context.notifications.notification(method: "ada/stdout", data: Data(chunk.prefix(n))) }
         }
+        await forwarding.done()
     }
     let stderrTask = Task {
         for await chunk in stderrStream.chunks {
             let n = await budget.take(chunk.count)
             if n > 0 { await context.notifications.notification(method: "ada/stderr", data: Data(chunk.prefix(n))) }
         }
+        await forwarding.done()
     }
 
     let reapState = ProcessReapState()
@@ -100,8 +106,23 @@ private func runExec(_ raw: Data, context: ToolContext, options: ExecOptions) as
         spawned.stderr.closeFile()
         _ = await latch.wait(timeout: options.readGrace)
     }
-    _ = await stdoutTask.value
-    _ = await stderrTask.value
+    // 进程回收后尚有输出未转发完：给一个宽限期。超时说明对端停读、
+    // 发送窗口耗尽（reserveCredit 挂起），按 Go 的 abort 语义半关闭
+    // 通道唤醒 credit 等待者，避免 exec worker 永久挂起。
+    if await forwarding.wait(timeout: options.readGrace) {
+        _ = await stdoutTask.value
+        _ = await stderrTask.value
+    } else {
+        await context.channel.close(reason: .protocolViolation)
+        if await forwarding.wait(timeout: options.readGrace) {
+            _ = await stdoutTask.value
+            _ = await stderrTask.value
+        } else {
+            // 通道已半关闭仍不收敛：放弃等待，任务随流结束自行退出。
+            stdoutTask.cancel()
+            stderrTask.cancel()
+        }
+    }
 
     // 只有真正杀死了进程树才报告超时/取消；自然退出（已回收）保持原始结果。
     switch reapState.reason {
@@ -206,18 +227,27 @@ public final class AtomicFlag: @unchecked Sendable {
 
 public actor CompletionLatch {
     private var remaining: Int
-    private var waiter: CheckedContinuation<Bool, Never>?
+    private var waiter: (id: UUID, cont: CheckedContinuation<Bool, Never>)?
     public init(_ count: Int) { remaining = count }
     public func done() {
         remaining -= 1
-        if remaining == 0 { waiter?.resume(returning: true); waiter = nil }
+        if remaining == 0, let current = waiter {
+            waiter = nil
+            current.cont.resume(returning: true)
+        }
     }
     public func wait(timeout: Duration) async -> Bool {
         if remaining == 0 { return true }
+        let id = UUID()
         return await withCheckedContinuation { cont in
-            waiter = cont
-            Task { try? await Task.sleep(for: timeout); await self.timeout() }
+            waiter = (id, cont)
+            // 每次等待独立计时；旧等待的定时器不得误唤醒后续等待者。
+            Task { try? await Task.sleep(for: timeout); await self.timeout(id: id) }
         }
     }
-    private func timeout() { waiter?.resume(returning: false); waiter = nil }
+    private func timeout(id: UUID) {
+        guard let current = waiter, current.id == id else { return }
+        waiter = nil
+        current.cont.resume(returning: false)
+    }
 }

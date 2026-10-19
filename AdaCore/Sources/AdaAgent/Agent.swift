@@ -181,12 +181,13 @@ public actor Agent {
         case .exec:
             Task {
                 await MCPServer(channel: ch, registry: .default(exec: options.exec)).serve()
-                await ch.close()
+                // serve 结束表示读端已收尾；仍需排空对端在途 DATA 并归还
+                // 信用，否则 relay 泵在窗口耗尽后永久阻塞。
+                await ch.closeAndDrain()
             }
         case .tcpForward:
             guard let addr = payload.dialAddr else {
-                await ch.close(reason: .rejected)
-                Task { while (try? await ch.read()) != nil {} }
+                Task { await ch.closeAndDrain(reason: .rejected) }
                 return
             }
             Task { [weak self] in

@@ -18,9 +18,9 @@ public struct MachineStatus: Sendable, Equatable {
 }
 
 public protocol MachineRouting: Sendable {
-    func call(machine: String, tool: String, arguments: Data,
+    func call(machine: String, token: UUID, tool: String, arguments: Data,
               onOutput: (@Sendable (String, Data) -> Void)?) async throws -> Data
-    func cancel(machine: String) async
+    func cancel(machine: String, token: UUID) async
     func statuses(machines: [String]) async -> [MachineStatus]
     func refresh(machines: [String]) async
     func reapIdle() async
@@ -52,7 +52,7 @@ public actor MachineRouter: MachineRouting {
         self.idleTimeout = idleTimeout
     }
 
-    public func call(machine: String, tool: String, arguments: Data,
+    public func call(machine: String, token: UUID, tool: String, arguments: Data,
                      onOutput: (@Sendable (String, Data) -> Void)?) async throws -> Data {
         activeCalls[machine, default: 0] += 1
         lastUsed[machine] = ContinuousClock.now
@@ -67,7 +67,7 @@ public actor MachineRouter: MachineRouting {
         }
         do {
             let session = try await session(for: machine)
-            let result = try await session.call(tool: tool, arguments: arguments, onOutput: onOutput)
+            let result = try await session.call(token: token, tool: tool, arguments: arguments, onOutput: onOutput)
             states[machine] = .online
             lastUsed[machine] = ContinuousClock.now
             return result
@@ -88,8 +88,8 @@ public actor MachineRouter: MachineRouting {
         }
     }
 
-    public func cancel(machine: String) async {
-        await sessions[machine]?.cancelCurrent()
+    public func cancel(machine: String, token: UUID) async {
+        await sessions[machine]?.cancel(token: token)
     }
 
     public func statuses(machines: [String]) async -> [MachineStatus] {

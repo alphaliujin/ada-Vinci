@@ -86,14 +86,23 @@ func Serve(ctx context.Context, rw io.ReadWriter, opts Options) error {
 	}
 	reqs := make(chan rpcRequest)
 	workerDone := make(chan struct{})
+	// serveCtx 随 Serve 返回而取消：客户端断开后必须终止在途命令，
+	// 否则 NoTimeouts 的 exec 会让 worker 永不返回、CLOSE 永不上送。
+	serveCtx, cancelServe := context.WithCancel(ctx)
 	go func() {
 		defer close(workerDone)
 		for r := range reqs {
-			e.dispatch(ctx, r)
+			if serveCtx.Err() != nil {
+				continue // 通道已结束：丢弃排队请求，不再启动新命令
+			}
+			e.dispatch(serveCtx, r)
 		}
 	}()
-	// 所有退出路径统一收尾：关 reqs 让 worker 排干剩余请求，再等 worker 结束。
+	// 所有退出路径统一收尾：先取消在途 exec（杀树），再关 reqs 排干队列。
+	// 不在这里主动发 CLOSE：调用方（agent/route）负责以 NORMAL 关闭通道，
+	// 无条件 abort 会把正常结束伪装成协议错误。
 	defer func() {
+		cancelServe()
 		close(reqs)
 		<-workerDone
 	}()

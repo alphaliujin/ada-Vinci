@@ -15,9 +15,15 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// newOutputDecoder Windows 控制台输出按本地代码页（GBK/CP936）流式转 UTF-8；
+// newOutputDecoder Windows 控制台输出默认按本地代码页（GBK/CP936）流式转
+// UTF-8；encoding="utf8" 时原样透传（chcp 65001 / PowerShell 7 等场景）。
 // stdout/stderr 两条流都经 copyStream 走这里（spec §4.3）。
-func newOutputDecoder(r io.Reader) io.Reader { return newGBKReader(r) }
+func newOutputDecoder(r io.Reader, encoding string) io.Reader {
+	if encoding == "utf8" {
+		return r
+	}
+	return newGBKReader(r)
+}
 
 // buildCmdline 命令字符串 + MSVCRT 转义的 args 拼接。
 func buildCmdline(command string, args []string) string {

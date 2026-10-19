@@ -9,8 +9,10 @@ public actor LocalMCPServer {
     private let write: @Sendable (Data) async throws -> Void
     private var inFlight: [String: Task<Void, Never>] = [:]
     private var requestMachines: [String: String] = [:]
+    /// 每次 tools/call 的调用身份：取消只作用于本客户端自己的这次调用。
+    private var requestTokens: [String: UUID] = [:]
     /// 取消通知可能先于对应 tools/call 被处理（读循环与 worker 并发）：
-    /// 先记下请求 id，等 worker 真正开始该请求时再补发 router.cancel。
+    /// 先记下请求 id，等 worker 真正开始该请求时直接放弃，不执行、不应答。
     private var earlyCancellations: Set<String> = []
     private var waiter: CheckedContinuation<RPCRequest?, Never>?
     /// 读循环已结束（EOF/读错误）：worker 处理完剩余请求后必须退出，
@@ -117,12 +119,15 @@ public actor LocalMCPServer {
         let key = req.idKey
         if earlyCancellations.remove(key) != nil {
             // 请求到达前客户端已取消：不执行、不回复（MCP：取消后不应答）。
-            await router.cancel(machine: machine)
+            // 此时本调用从未发往任何机器，绝不能调用 router.cancel——
+            // 机器会话是多个客户端共享的，那会误杀别人的在途请求。
             return
         }
         let argsData = (try? JSONSerialization.data(withJSONObject: arguments)) ?? Data()
         let progressToken = (params["_meta"] as? [String: Any])?["progressToken"]
+        let token = UUID()
         requestMachines[key] = machine
+        requestTokens[key] = token
         let task = Task {
             let box = OutputBox()
             // 无论成功、失败还是取消，都必须清掉登记表，避免后续同名请求
@@ -130,9 +135,10 @@ public actor LocalMCPServer {
             defer {
                 self.inFlight.removeValue(forKey: key)
                 self.requestMachines.removeValue(forKey: key)
+                self.requestTokens.removeValue(forKey: key)
             }
             do {
-                let result = try await router.call(machine: machine, tool: name, arguments: argsData) { stream, data in
+                let result = try await router.call(machine: machine, token: token, tool: name, arguments: argsData) { stream, data in
                     box.append(stream, data)
                     if let token = progressToken {
                         Task {
@@ -178,8 +184,8 @@ public actor LocalMCPServer {
         let key = "\(id)"
         if let task = inFlight[key] {
             task.cancel()
-            if let machine = requestMachines[key] {
-                await router.cancel(machine: machine)
+            if let machine = requestMachines[key], let token = requestTokens[key] {
+                await router.cancel(machine: machine, token: token)
             }
         } else {
             earlyCancellations.insert(key)

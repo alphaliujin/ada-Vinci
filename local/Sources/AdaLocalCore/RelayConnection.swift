@@ -38,6 +38,8 @@ public actor RelayConnection: RelayControlling {
     private let dialer: Handshake.Dialer?
     private let statusProbe: Handshake.StatusProbe?
     private let registerTimeout: Duration
+    private let keepaliveInterval: Duration
+    private let keepaliveTimeout: Duration
     private let backoffBase: Duration
     private let backoffMax: Duration
     private let backoffJitter: Double
@@ -48,11 +50,15 @@ public actor RelayConnection: RelayControlling {
     private var state: RelayState = .connecting
     private var lastError: String?
     private var stopped = false
+    /// 连接代际：旧连接的迟到心跳失败不得覆盖新连接的状态。
+    private var generation = 0
 
     public init(relayURL: URL, token: String,
                 dialer: Handshake.Dialer? = nil,
                 statusProbe: Handshake.StatusProbe? = nil,
                 registerTimeout: Duration = .seconds(10),
+                keepaliveInterval: Duration = .seconds(30),
+                keepaliveTimeout: Duration = .seconds(60),
                 backoffBase: Duration = .seconds(1),
                 backoffMax: Duration = .seconds(60),
                 backoffJitter: Double = 0.2) {
@@ -61,6 +67,8 @@ public actor RelayConnection: RelayControlling {
         self.dialer = dialer
         self.statusProbe = statusProbe
         self.registerTimeout = registerTimeout
+        self.keepaliveInterval = keepaliveInterval
+        self.keepaliveTimeout = keepaliveTimeout
         self.backoffBase = backoffBase
         self.backoffMax = backoffMax
         self.backoffJitter = backoffJitter
@@ -68,8 +76,14 @@ public actor RelayConnection: RelayControlling {
 
     public func status() -> RelayStatus { RelayStatus(state: state, lastError: lastError) }
 
+    private func reportKeepaliveFailure(_ error: Error, generation: Int) {
+        guard generation == self.generation, !stopped else { return }
+        lastError = "心跳失败: \(error)"
+    }
+
     public func stop() async {
         stopped = true
+        generation += 1
         await client?.close()
         client = nil
         state = .stopped
@@ -93,7 +107,26 @@ public actor RelayConnection: RelayControlling {
                 state = .connected
                 lastError = nil
                 backoff.reset()
+                generation += 1
+                let gen = generation
+                // 协议 §4 要求两端都发 PING：没有本端心跳与读超时，
+                // relay 卡死/链路黑洞时 waitClosed 永不返回，daemon 会一直
+                // 显示「已连接」而所有 tools/call 挂起。
+                let session = client.session
+                let keepalive = Task { [weak self] in
+                    guard let self else { return }
+                    if let error = await Keepalive.loop(
+                        session: session,
+                        interval: self.keepaliveInterval,
+                        timeout: self.keepaliveTimeout) {
+                        if error is CancellationError { return }
+                        await self.reportKeepaliveFailure(error, generation: gen)
+                        await session.close()
+                    }
+                }
                 await client.session.waitClosed()
+                generation += 1
+                keepalive.cancel()
                 self.client = nil
                 if stopped { break }
                 state = .reconnecting

@@ -62,6 +62,46 @@ func statRegular(path string) (os.FileInfo, *rpcError) {
 	return st, nil
 }
 
+var errNotRegular = errors.New("not a regular file")
+
+// openRegularRead 以 O_NONBLOCK 打开后再次 fstat：stat 与 open 之间路径
+// 可能被换成 FIFO，不能在 open(2) 上阻塞唯一的串行 worker。
+func openRegularRead(path string) (*os.File, os.FileInfo, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|nonblockFlag, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	st, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	if !st.Mode().IsRegular() {
+		f.Close()
+		return nil, nil, errNotRegular
+	}
+	return f, st, nil
+}
+
+// writeFileRegular 同样在 open 后校验类型；FIFO 的 O_WRONLY|O_NONBLOCK
+// 无读者时返回 ENXIO，有读者时被 fstat 拒绝，两条路都不会阻塞。
+func writeFileRegular(path string, data []byte, mode fs.FileMode) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|nonblockFlag, mode)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() {
+		return errNotRegular
+	}
+	_, err = f.Write(data)
+	return err
+}
+
 // clampFileReadLimit 钳制客户端给的 limit：非正取默认值，超上限取上限，
 // 防止 make([]byte, limit) 被任意大值 OOM 或产出超行上限的响应。
 func clampFileReadLimit(limit int64) int64 {
@@ -92,11 +132,15 @@ func toolFileRead(e *engine, ctx context.Context, args json.RawMessage) (any, *r
 	if rerr != nil {
 		return nil, rerr
 	}
-	f, err := os.Open(p.Path)
+	f, opened, err := openRegularRead(p.Path)
 	if err != nil {
+		if errors.Is(err, errNotRegular) {
+			return nil, &rpcError{Code: -32602, Message: "仅支持普通文件: " + p.Path}
+		}
 		return nil, notFound(p.Path)
 	}
 	defer f.Close()
+	st = opened
 	if _, err := f.Seek(p.Offset, 0); err != nil {
 		return nil, &rpcError{Code: -32003, Message: "seek 失败: " + err.Error()}
 	}
@@ -104,17 +148,19 @@ func toolFileRead(e *engine, ctx context.Context, args json.RawMessage) (any, *r
 	// ReadFull 循环读满缓冲区：FUSE/网络盘允许合法短读，单次 Read 会把
 	// 未读完的文件误标 eof:true。
 	n, err := io.ReadFull(f, buf)
-	eof := errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
-	if n == 0 && err != nil {
-		if errors.Is(err, io.EOF) {
-			// offset 位于或越过 EOF：0 字节属合法短读，返回空数据而非错误。
-			return map[string]any{
-				"data":      "",
-				"totalSize": st.Size(),
-				"eof":       true,
-			}, nil
-		}
+	// EOF/短读是正常结束；其余错误即使已读出部分数据也必须报错，
+	// 否则调用方会把截断内容当成完整文件。
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return nil, &rpcError{Code: -32003, Message: "读取失败: " + err.Error()}
+	}
+	eof := err != nil
+	if n == 0 {
+		// offset 位于或越过 EOF：0 字节属合法短读，返回空数据而非错误。
+		return map[string]any{
+			"data":      "",
+			"totalSize": st.Size(),
+			"eof":       true,
+		}, nil
 	}
 	return map[string]any{
 		"data":      base64.StdEncoding.EncodeToString(buf[:n]),
@@ -144,7 +190,10 @@ func toolFileWrite(e *engine, ctx context.Context, args json.RawMessage) (any, *
 	if rerr := checkWritableTarget(p.Path); rerr != nil {
 		return nil, rerr
 	}
-	if err := os.WriteFile(p.Path, raw, mode); err != nil {
+	if err := writeFileRegular(p.Path, raw, mode); err != nil {
+		if errors.Is(err, errNotRegular) {
+			return nil, &rpcError{Code: -32602, Message: "仅支持普通文件: " + p.Path}
+		}
 		return nil, &rpcError{Code: -32003, Message: "写入失败: " + err.Error()}
 	}
 	return map[string]any{"written": len(raw)}, nil
@@ -190,9 +239,17 @@ func toolFileEdit(e *engine, ctx context.Context, args json.RawMessage) (any, *r
 		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf(
 			"文件过大（%d 字节，上限 %d），file_edit 需整文件读入", st.Size(), maxFileEditBytes)}
 	}
-	b, err := os.ReadFile(p.Path)
+	f, _, err := openRegularRead(p.Path)
 	if err != nil {
+		if errors.Is(err, errNotRegular) {
+			return nil, &rpcError{Code: -32602, Message: "仅支持普通文件: " + p.Path}
+		}
 		return nil, notFound(p.Path)
+	}
+	b, err := io.ReadAll(f)
+	f.Close()
+	if err != nil {
+		return nil, &rpcError{Code: -32003, Message: "读取失败: " + err.Error()}
 	}
 	switch n := strings.Count(string(b), p.OldText); n {
 	case 0:
@@ -200,7 +257,10 @@ func toolFileEdit(e *engine, ctx context.Context, args json.RawMessage) (any, *r
 		return nil, &rpcError{Code: ErrCodeNotUnique, Message: "oldText 未在文件中出现（-32002：需唯一匹配）"}
 	case 1:
 		nb := strings.Replace(string(b), p.OldText, p.NewText, 1)
-		if err := os.WriteFile(p.Path, []byte(nb), 0o644); err != nil {
+		if err := writeFileRegular(p.Path, []byte(nb), 0o644); err != nil {
+			if errors.Is(err, errNotRegular) {
+				return nil, &rpcError{Code: -32602, Message: "仅支持普通文件: " + p.Path}
+			}
 			return nil, &rpcError{Code: -32003, Message: "写回失败: " + err.Error()}
 		}
 		return map[string]any{"replaced": 1}, nil

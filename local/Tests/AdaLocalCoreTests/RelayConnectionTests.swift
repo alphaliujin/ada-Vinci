@@ -4,6 +4,22 @@ import AdaProtocol
 import AdaTransport
 
 final class RelayConnectionTests: XCTestCase {
+    /// 丢弃指定 kind 的出站帧，模拟对端不回应 PING（链路黑洞）。
+    private final class DropKindTransport: Transport, @unchecked Sendable {
+        private let inner: Transport
+        private let drop: UInt8
+        init(_ inner: Transport, drop: FrameKind) {
+            self.inner = inner
+            self.drop = drop.rawValue
+        }
+        func send(_ data: Data) async throws {
+            if data.first == drop { return }
+            try await inner.send(data)
+        }
+        func receive() async throws -> Data { try await inner.receive() }
+        func close() async { await inner.close() }
+    }
+
     private func makeConnection(_ transport: PipeTransport) -> RelayConnection {
         RelayConnection(
             relayURL: URL(string: "https://relay.test")!, token: "tok",
@@ -59,6 +75,35 @@ final class RelayConnectionTests: XCTestCase {
         XCTAssertEqual(open?.dialAddr, "127.0.0.1:3000")
         let status = await conn.status()
         XCTAssertEqual(status.state, .connected)
+    }
+
+    /// 对端不回应 PONG（链路黑洞）时，本端心跳必须在有限时间内判定失败
+    /// 并触发重连，而不是永远显示「已连接」。
+    func testKeepaliveFailureIsDetectedWithoutPong() async throws {
+        let (clientTr, relayRaw) = await PipeTransport.pair()
+        let relay = ScriptedRelay(transport: DropKindTransport(relayRaw, drop: .pong))
+        let conn = RelayConnection(
+            relayURL: URL(string: "https://relay.test")!, token: "tok",
+            dialer: { _, _ in clientTr }, statusProbe: { _, _ in nil },
+            registerTimeout: .seconds(2),
+            keepaliveInterval: .milliseconds(20),
+            keepaliveTimeout: .milliseconds(50),
+            backoffBase: .seconds(1), backoffMax: .seconds(1), backoffJitter: 0)
+        let runTask = await start(conn, relay: relay)
+
+        var status = await conn.status()
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
+            status = await conn.status()
+            if status.lastError?.contains("心跳失败") == true { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(status.lastError?.contains("心跳失败") == true,
+                      "PONG 丢失后应报告心跳失败: \(status)")
+
+        await conn.stop()
+        runTask.cancel()
+        await relay.close()
     }
 
     func testOpenExecFailsFastAfterStop() async {

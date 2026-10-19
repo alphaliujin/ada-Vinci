@@ -17,7 +17,7 @@ public enum ToolCatalog {
 
     public static let tools: [ToolDef] = [
         .init(name: "exec", description: "执行命令（shell 语义，流式输出）",
-              schemaJSON: #"{"type":"object","required":["machine","command"],"properties":{"machine":{"type":"string"},"command":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string"},"env":{"type":"object"},"timeoutMs":{"type":"integer"}}}"#),
+              schemaJSON: #"{"type":"object","required":["machine","command"],"properties":{"machine":{"type":"string"},"command":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string"},"env":{"type":"object"},"timeoutMs":{"type":"integer"},"encoding":{"type":"string","enum":["gbk","utf8"],"description":"仅 Windows agent 使用"}}}"#),
         .init(name: "file_read", description: "读文件（分页，base64）",
               schemaJSON: #"{"type":"object","required":["machine","path"],"properties":{"machine":{"type":"string"},"path":{"type":"string"},"offset":{"type":"integer","default":0},"limit":{"type":"integer","default":262144}}}"#),
         .init(name: "file_write", description: "写文件（base64）",

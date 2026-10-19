@@ -116,6 +116,58 @@ final class MCPServerTests: XCTestCase {
         await server.close()
     }
 
+    /// 读端结束后必须取消在途工具：否则 serve() 会一直等一个无法再送达
+    /// 响应的执行（无 timeoutMs 时可能永久），并强引用已死的会话。
+    func testInputEndCancelsInFlightTool() async throws {
+        let started = expectation(description: "tool started")
+        let cancelled = expectation(description: "tool cancelled")
+        let served = expectation(description: "serve returned")
+        var registry = ToolRegistry()
+        registry.register(Tool(name: "block", description: "b", schemaJSON: #"{"type":"object"}"#) { _, _ in
+            started.fulfill()
+            do { try await Task.sleep(for: .seconds(30)) }
+            catch { cancelled.fulfill(); throw CancellationError() }
+            return [:]
+        })
+        let configured = registry
+        let (ta, tb) = await PipeTransport.pair()
+        let server = Session(transport: tb, role: .acceptor) { ch, _ in
+            Task {
+                await MCPServer(channel: ch, registry: configured).serve()
+                served.fulfill()
+            }
+        }
+        let client = Session(transport: ta, role: .initiator, handler: nil)
+        let ch = try await client.openChannel(Data(#"{"type":"exec"}"#.utf8))
+        try await send(ch, #"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"block","arguments":{}}}"#)
+        await fulfillment(of: [started], timeout: 2)
+
+        // 模拟 MCP 客户端断开：传输关闭 → 服务端通道被 kill → 读循环结束。
+        await client.close()
+        await fulfillment(of: [cancelled, served], timeout: 2)
+        await server.close()
+    }
+
+    /// 对端停读耗尽发送窗口时，exec 必须在有界时间内返回：旧实现会
+    /// 永久挂在 reserveCredit 上，钉死整个串行 exec worker。
+    func testExecReturnsWhenPeerStopsReading() async throws {
+        let execTool = execRegistry(ExecOptions(maxOutputBytes: 4 << 20,
+                                                readGrace: .milliseconds(100)))
+            .tool(named: "exec")!
+        var registry = ToolRegistry()
+        let returned = expectation(description: "exec returned")
+        registry.register(Tool(name: "run", description: "r", schemaJSON: #"{"type":"object"}"#) { args, context in
+            defer { returned.fulfill() }
+            return try await execTool.run(args, context)
+        })
+        let (client, ch) = try await start(registry)
+
+        // 700 KiB 远超 256 KiB 初始窗口；本端不读取、不归还 WINDOW。
+        try await send(ch, #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run","arguments":{"command":"yes x | head -c 700000"}}}"#)
+        await fulfillment(of: [returned], timeout: 5)
+        await client.close()
+    }
+
     func testCoalescedLinesInOneWriteAreBothProcessed() async throws {
         let registry = ToolRegistry()
         let (client, ch) = try await start(registry)

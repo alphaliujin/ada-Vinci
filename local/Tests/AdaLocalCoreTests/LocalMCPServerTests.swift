@@ -8,9 +8,11 @@ final class FakeRouter: MachineRouting, @unchecked Sendable {
     var cancelledMachines: [String] = []
     var error: Error?
     var blocks = false
+    var onCallStart: (@Sendable () -> Void)?
 
-    func call(machine: String, tool: String, arguments: Data,
+    func call(machine: String, token: UUID, tool: String, arguments: Data,
               onOutput: (@Sendable (String, Data) -> Void)?) async throws -> Data {
+        onCallStart?()
         lastMachine = machine; lastTool = tool; lastArguments = arguments
         onOutput?("ada/stdout", Data("hi".utf8))
         if blocks {
@@ -20,7 +22,7 @@ final class FakeRouter: MachineRouting, @unchecked Sendable {
         if let error { throw error }
         return try JSONSerialization.data(withJSONObject: ["exitCode": 0, "truncated": false])
     }
-    func cancel(machine: String) async { cancelledMachines.append(machine) }
+    func cancel(machine: String, token: UUID) async { cancelledMachines.append(machine) }
     func statuses(machines: [String]) async -> [MachineStatus] {
         machines.map { MachineStatus(name: $0, state: .online, channels: 1) }
     }
@@ -30,8 +32,13 @@ final class FakeRouter: MachineRouting, @unchecked Sendable {
 
 actor LineSource {
     private var lines: [String]
-    init(_ lines: [String]) { self.lines = lines }
-    func next() -> Data? {
+    private let beforeLast: (@Sendable () async -> Void)?
+    init(_ lines: [String], beforeLast: (@Sendable () async -> Void)? = nil) {
+        self.lines = lines
+        self.beforeLast = beforeLast
+    }
+    func next() async -> Data? {
+        if lines.count == 1, let beforeLast { await beforeLast() }
         guard !lines.isEmpty else { return nil }
         return Data((lines.removeFirst() + "\n").utf8)
     }
@@ -103,14 +110,38 @@ final class LocalMCPServerTests: XCTestCase {
     func testCancellationReachesRouter() async throws {
         let router = FakeRouter()
         router.blocks = true
+        // 取消必须在 tools/call 真正开始后才送达，否则会走早取消分支
+        //（见下一个测试：早取消不得触碰共享机器会话）。
+        let (started, startedContinuation) = AsyncStream<Void>.makeStream()
+        router.onCallStart = { startedContinuation.yield(()) }
         let source = LineSource([
             #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"exec","arguments":{"machine":"m","command":"x"}}}"#,
             #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#,
-        ])
+        ], beforeLast: {
+            var iterator = started.makeAsyncIterator()
+            _ = await iterator.next()
+        })
         let sink = LineSink()
         let server = LocalMCPServer(router: router) { data in await sink.add(data) }
         await server.run { await source.next() }
         XCTAssertEqual(router.cancelledMachines, ["m"])
+    }
+
+    /// 早于 tools/call 到达的取消不得转发到机器会话：会话由多个客户端
+    /// 共享，转发会误杀别的客户端正在执行的调用。
+    func testEarlyCancellationDoesNotCancelAnotherClientsCall() async throws {
+        let router = FakeRouter()
+        let source = LineSource([
+            #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":9}}"#,
+            #"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"exec","arguments":{"machine":"m","command":"x"}}}"#,
+        ])
+        let sink = LineSink()
+        let server = LocalMCPServer(router: router) { data in await sink.add(data) }
+        await server.run { await source.next() }
+        XCTAssertEqual(router.cancelledMachines, [])
+        XCTAssertEqual(router.lastMachine, "", "早取消的请求不应执行")
+        let objects = await sink.objects
+        XCTAssertTrue(objects.isEmpty, "取消后不得应答")
     }
 
     /// MCP 规定服务端不得应答已取消的请求：router.call 抛出
@@ -118,10 +149,15 @@ final class LocalMCPServerTests: XCTestCase {
     func testCancelledCallSendsNoResponse() async throws {
         let router = FakeRouter()
         router.blocks = true
+        let (started, startedContinuation) = AsyncStream<Void>.makeStream()
+        router.onCallStart = { startedContinuation.yield(()) }
         let source = LineSource([
             #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"exec","arguments":{"machine":"m","command":"x"}}}"#,
             #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#,
-        ])
+        ], beforeLast: {
+            var iterator = started.makeAsyncIterator()
+            _ = await iterator.next()
+        })
         let sink = LineSink()
         let server = LocalMCPServer(router: router) { data in await sink.add(data) }
         await server.run { await source.next() }

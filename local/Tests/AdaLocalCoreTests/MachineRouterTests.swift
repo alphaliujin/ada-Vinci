@@ -59,7 +59,7 @@ final class MachineRouterTests: XCTestCase {
         let out = OutputAccumulator()
 
         let result = try await router.call(
-            machine: "m", tool: "exec",
+            machine: "m", token: UUID(), tool: "exec",
             arguments: Data(#"{"command":"echo"}"#.utf8),
             onOutput: { stream, data in out.append(stream, data) })
 
@@ -85,10 +85,10 @@ final class MachineRouterTests: XCTestCase {
                                    idleTimeout: .seconds(60))
 
         async let first = router.call(
-            machine: "m", tool: "exec",
+            machine: "m", token: UUID(), tool: "exec",
             arguments: Data(#"{"command":"echo"}"#.utf8), onOutput: nil)
         async let second = router.call(
-            machine: "m", tool: "exec",
+            machine: "m", token: UUID(), tool: "exec",
             arguments: Data(#"{"command":"echo"}"#.utf8), onOutput: nil)
         let firstResult = try await first
         let secondResult = try await second
@@ -113,8 +113,9 @@ final class MachineRouterTests: XCTestCase {
         let router = MachineRouter(relay: FakeOpening(transport: clientTr),
                                    idleTimeout: .seconds(60))
 
+        let token = UUID()
         let callTask = Task {
-            try await router.call(machine: "m", tool: "exec",
+            try await router.call(machine: "m", token: token, tool: "exec",
                                   arguments: Data(#"{"command":"sleep 5"}"#.utf8),
                                   onOutput: nil)
         }
@@ -122,13 +123,53 @@ final class MachineRouterTests: XCTestCase {
         XCTAssertTrue(gotCall, "未收到 tools/call")
         let requestID = try XCTUnwrap(agent.toolCallIDs.first)
 
-        await router.cancel(machine: "m")
+        await router.cancel(machine: "m", token: token)
 
         let gotCancel = await waitUntil { agent.cancelledRequestIDs == [requestID] }
         XCTAssertTrue(gotCancel, "取消未转发，实际 \(agent.cancelledRequestIDs)")
 
         await router.shutdown()
         _ = try? await callTask.value
+        await agentSession.close()
+    }
+
+    /// 取消一个排队中的调用不得影响当前在途调用：MachineSession 由多个
+    /// MCP 客户端共享，旧实现会按“当前请求”转发取消，误杀别人的 exec。
+    func testCancelOfQueuedCallDoesNotAbortInFlightCall() async throws {
+        let agent = ScriptedMCPAgent(callDelay: .milliseconds(500))
+        let (clientTr, agentSession) = await startAgent(agent)
+        let router = MachineRouter(relay: FakeOpening(transport: clientTr),
+                                   idleTimeout: .seconds(60))
+
+        let firstToken = UUID()
+        let secondToken = UUID()
+        async let first = router.call(
+            machine: "m", token: firstToken, tool: "exec",
+            arguments: Data(#"{"command":"echo"}"#.utf8), onOutput: nil)
+        let reachedAgent = await waitUntil { agent.toolCallIDs.count == 1 }
+        XCTAssertTrue(reachedAgent, "首个调用未到达")
+        let second = Task {
+            try await router.call(machine: "m", token: secondToken, tool: "exec",
+                                  arguments: Data(#"{"command":"echo"}"#.utf8), onOutput: nil)
+        }
+        try await Task.sleep(for: .milliseconds(100))
+
+        await router.cancel(machine: "m", token: secondToken)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(agent.cancelledRequestIDs.isEmpty,
+                      "排队调用的取消被错误转发到了在途调用")
+
+        let firstResult = try await first
+        XCTAssertTrue(String(decoding: firstResult, as: UTF8.self).contains("exitCode"))
+
+        do {
+            _ = try await second.value
+            XCTFail("被取消的排队调用不应执行")
+        } catch is CancellationError {
+            // 预期：排队期间被取消，acquire 后直接放弃。
+        }
+
+        await router.shutdown()
         await agentSession.close()
     }
 
@@ -142,7 +183,7 @@ final class MachineRouterTests: XCTestCase {
                                    idleTimeout: .seconds(60))
 
         do {
-            _ = try await router.call(machine: "ghost", tool: "exec",
+            _ = try await router.call(machine: "ghost", token: UUID(), tool: "exec",
                                       arguments: Data("{}".utf8), onOutput: nil)
             XCTFail("未知机器调用应失败")
         } catch {
@@ -186,7 +227,7 @@ final class MachineRouterTests: XCTestCase {
                                    idleTimeout: .milliseconds(50))
 
         let callTask = Task {
-            try await router.call(machine: "m", tool: "exec",
+            try await router.call(machine: "m", token: UUID(), tool: "exec",
                                   arguments: Data(#"{"command":"sleep 1"}"#.utf8),
                                   onOutput: nil)
         }

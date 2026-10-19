@@ -126,9 +126,7 @@ public enum Forward {
     }
 
     private static func drain(_ channel: Channel) {
-        Task {
-            while let _ = try? await channel.read() {}
-        }
+        Task { await channel.drain() }
     }
 
     // MARK: - NWConnection 桥接原语

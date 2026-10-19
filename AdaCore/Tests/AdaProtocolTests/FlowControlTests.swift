@@ -23,6 +23,57 @@ final class FlowControlTests: XCTestCase {
         await writer.close(); await reader.close()
     }
 
+    func testCancelledReadReturnsWithoutPeerClose() async throws {
+        // CLOSE 只关闭发送方向，不会唤醒本地 readWaiters；任务取消必须
+        // 自己能摘除等待者，否则 initialize 超时后的 reader.cancel() 会
+        // 让 continuation 永久悬挂。
+        let (ta, tb) = await PipeTransport.pair()
+        let peer = Session(transport: tb, role: .acceptor) { _, _ in }
+        let reader = Session(transport: ta, role: .initiator, handler: nil)
+        let ch = try await reader.openChannel(Data())
+
+        let cancelled = expectation(description: "read cancelled")
+        let task = Task {
+            do {
+                _ = try await ch.read()
+                XCTFail("取消后的读不应成功返回")
+            } catch is CancellationError {
+                cancelled.fulfill()
+            } catch {
+                XCTFail("错误类型不符: \(error)")
+            }
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        task.cancel()
+        await fulfillment(of: [cancelled], timeout: 2)
+
+        await reader.close()
+        await peer.close()
+    }
+
+    /// CLOSE 是半关闭：关闭方必须继续读并归还 WINDOW，否则对端写着写着
+    /// 就会在窗口耗尽后永久阻塞（relay 泵正是这个位置）。
+    func testCloseAndDrainReturnsCreditToPeer() async throws {
+        let (ta, tb) = await PipeTransport.pair()
+        let writerDone = expectation(description: "peer write completed")
+        let peer = Session(transport: tb, role: .acceptor) { ch, _ in
+            Task {
+                try? await ch.write(Data(repeating: 0x5A, count: initialWindow + 64 * 1024))
+                await ch.close()
+                writerDone.fulfill()
+            }
+        }
+        let closer = Session(transport: ta, role: .initiator, handler: nil)
+        let ch = try await closer.openChannel(Data())
+        try await Task.sleep(for: .milliseconds(50))
+
+        await ch.closeAndDrain(grace: .seconds(2))
+        await fulfillment(of: [writerDone], timeout: 3)
+
+        await closer.close()
+        await peer.close()
+    }
+
     func testOverrunKillsSession() async throws {
         let (ta, tb) = await PipeTransport.pair()
         let receiver = Session(transport: tb, role: .acceptor) { _, _ in }
