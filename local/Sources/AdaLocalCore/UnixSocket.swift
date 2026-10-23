@@ -351,7 +351,7 @@ public actor UnixConnection {
             }
         }
         switch wake {
-        case .success(let data?):
+        case .success(.some(_)):
             guard !isClosed else { return nil }  // close 抢先于被唤醒的 recv
             return try recvChunk()
         case .success(nil):
