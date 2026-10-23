@@ -45,7 +45,12 @@ public actor MachineRouter: MachineRouting {
     private var lastUsed: [String: ContinuousClock.Instant] = [:]
     /// 每台机器的在途调用数：reapIdle 不得回收正在执行长命令的会话。
     private var activeCalls: [String: Int] = [:]
+    /// 在飞的临时探测：重叠 refresh 共享同一任务，避免重复 OPEN。
+    private var probeInFlight: [String: Task<OnlineState, Never>] = [:]
     private var stopped = false
+
+    /// 单次 refresh 内最多同时在飞的探测数（滑动窗口：完成一台补一台）。
+    private static let maxProbeConcurrency = 3
 
     public init(relay: RelayOpening, idleTimeout: Duration = .seconds(60)) {
         self.relay = relay
@@ -101,25 +106,79 @@ public actor MachineRouter: MachineRouting {
     }
 
     /// 对没有会话的机器做一次临时探测：打开 exec、initialize（5 秒超时）后关闭。
+    /// 探测以滑动窗口并发（最多 maxProbeConcurrency 个在飞）；已有会话直接记在线；
+    /// 正在建立的会话共享其打开任务；重叠 refresh 共享在飞的探测，不重复 OPEN。
     public func refresh(machines: [String]) async {
-        for name in machines {
-            if sessions[name] != nil {
-                states[name] = .online
-                continue
+        let router = self
+        await withTaskGroup(of: Void.self) { group in
+            var remaining = machines[...]
+            var inFlight = 0
+            while inFlight < MachineRouter.maxProbeConcurrency, !remaining.isEmpty {
+                let name = remaining.removeFirst()
+                inFlight += 1
+                group.addTask {
+                    await router.probe(machine: name)
+                }
             }
+            while await group.next() != nil {
+                inFlight -= 1
+                if !remaining.isEmpty {
+                    let name = remaining.removeFirst()
+                    inFlight += 1
+                    group.addTask {
+                        await router.probe(machine: name)
+                    }
+                }
+            }
+        }
+    }
+
+    /// 单台机器的探测（refresh 内部）。探测不触碰 sessions：
+    /// 失败只影响探测本身，绝不影响既有会话。
+    private func probe(machine name: String) async {
+        if sessions[name] != nil {
+            states[name] = .online
+            return
+        }
+        if let pending = opening[name] {
+            // 会话正在建立：共享该打开任务，不另开通道；
+            // 成败状态由 session(for:)/call 路径负责登记。
+            _ = try? await pending.value
+            return
+        }
+        if let existing = probeInFlight[name] {
+            // 重叠 refresh：共享在飞的探测，结果由创建者提交。
+            _ = await existing.value
+            return
+        }
+        let task = Task<OnlineState, Never> { [self] in
+            var outcome: OnlineState = .offline
             do {
                 let channel = try await relay.openExec(machine: name)
                 let session = MachineSession(channel: channel)
                 do {
                     try await session.initialize(timeout: .seconds(5))
-                    states[name] = .online
+                    outcome = .online
                 } catch {
-                    states[name] = .offline
+                    outcome = .offline
                 }
                 await session.close()
             } catch {
-                states[name] = .offline
+                outcome = .offline
             }
+            await commitProbe(name: name, outcome: outcome)
+            return outcome
+        }
+        probeInFlight[name] = task
+        _ = await task.value
+    }
+
+    /// 探测结果提交：仅当期间没有建立（或正在建立）会话时才写状态，
+    /// 迟到的探测失败不得把已建立会话的机器改判离线。
+    private func commitProbe(name: String, outcome: OnlineState) {
+        probeInFlight[name] = nil
+        if sessions[name] == nil && opening[name] == nil {
+            states[name] = outcome
         }
     }
 

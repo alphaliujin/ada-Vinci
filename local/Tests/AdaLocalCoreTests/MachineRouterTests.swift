@@ -27,6 +27,107 @@ final class OutputAccumulator: @unchecked Sendable {
     }
 }
 
+/// 与真实 relay 相同：所有 exec 通道复用同一个 initiator Session。
+/// PipeTransport 只支持单消费者，逐次 openExec 新建 Session（如 FakeOpening）
+/// 会产生多个并发 reader，故并发探测测试必须走多通道复用单 Session 的形态。
+final class SharedSessionOpening: RelayOpening, @unchecked Sendable {
+    private let session: Session
+
+    init(transport: Transport) {
+        self.session = Session(transport: transport, role: .initiator, handler: nil)
+    }
+
+    func openExec(machine: String) async throws -> Channel {
+        try await session.openChannel(try OpenPayload(type: .exec, target: machine).json())
+    }
+
+    func openForward(machine: String, dialAddr: String) async throws -> Channel {
+        try await session.openChannel(
+            try OpenPayload(type: .tcpForward, target: machine, dialAddr: dialAddr).json())
+    }
+}
+
+/// 第一个 exec 通道（探测）收到 initialize 后延迟关闭并报 unknownMachine，
+/// 之后的通道正常服务 initialize 与 tools/call：
+/// 模拟“探测在飞时经 call 建立会话、探测迟到失败”的场景。
+final class LateFailingProbeAgent: @unchecked Sendable {
+    private let lock = NSLock()
+    private var opens = 0
+    private var probeInitialized = false
+
+    var receivedProbeInitialize: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return probeInitialized
+    }
+
+    func serve(_ ch: Channel) async {
+        let isProbe: Bool = {
+            lock.lock(); defer { lock.unlock() }
+            opens += 1
+            return opens == 1
+        }()
+        if isProbe {
+            await serveProbe(ch)
+        } else {
+            await serveSession(ch)
+        }
+        await ch.close()
+    }
+
+    private func serveProbe(_ ch: Channel) async {
+        var buffer = Data()
+        while true {
+            let line: Data
+            do { line = try await readLine(ch, buffer: &buffer) }
+            catch { return }
+            guard let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
+                  object["method"] as? String == "initialize" else { continue }
+            lock.lock(); probeInitialized = true; lock.unlock()
+            try? await Task.sleep(for: .milliseconds(500))
+            await ch.close(reason: .unknownMachine)
+            return
+        }
+    }
+
+    private func serveSession(_ ch: Channel) async {
+        var buffer = Data()
+        while true {
+            let line: Data
+            do { line = try await readLine(ch, buffer: &buffer) }
+            catch { return }
+            guard let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
+                  let method = object["method"] as? String else { continue }
+            let id = object["id"] ?? NSNull()
+            if method == "initialize" {
+                try? await writeLine(ch, ["jsonrpc": "2.0", "id": id,
+                                          "result": ["protocolVersion": "2025-06-18"]])
+            } else if method == "tools/call" {
+                try? await writeLine(ch, ["jsonrpc": "2.0", "id": id,
+                                          "result": ["exitCode": 0, "truncated": false]])
+            }
+        }
+    }
+
+    private func readLine(_ ch: Channel, buffer: inout Data) async throws -> Data {
+        while true {
+            if let index = buffer.firstIndex(of: 0x0a) {
+                let line = Data(buffer[..<index])
+                buffer.removeSubrange(...index)
+                if line.isEmpty { continue }
+                return line
+            }
+            guard let chunk = try await ch.read() else { throw MachineSessionError.closed }
+            buffer.append(chunk)
+        }
+    }
+
+    private func writeLine(_ ch: Channel, _ object: [String: Any]) async throws {
+        var data = try JSONSerialization.data(withJSONObject: object)
+        data.append(0x0a)
+        try await ch.write(data)
+    }
+}
+
 final class MachineRouterTests: XCTestCase {
     /// 建立内存传输对，并让脚本化 agent 以 acceptor 角色服务 exec 通道。
     private func startAgent(_ agent: ScriptedMCPAgent) async -> (PipeTransport, Session) {
@@ -245,6 +346,82 @@ final class MachineRouterTests: XCTestCase {
         let after = await router.statuses(machines: ["m"])
         XCTAssertEqual(after.first?.state, .online)
         XCTAssertEqual(after.first?.channels, 1)
+
+        await router.shutdown()
+        await agentSession.close()
+    }
+
+    /// 三台机器各自延迟 ~300ms 完成 initialize：并发探测总耗时须远小于串行
+    /// （串行至少 900ms）。
+    func testRefreshConcurrentAcrossMachines() async throws {
+        let agent = ScriptedMCPAgent(initDelay: .milliseconds(300))
+        let (clientTr, agentSession) = await startAgent(agent)
+        let router = MachineRouter(relay: SharedSessionOpening(transport: clientTr),
+                                   idleTimeout: .seconds(60))
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        await router.refresh(machines: ["a", "b", "c"])
+        let elapsed = clock.now - start
+
+        XCTAssertLessThan(elapsed, .milliseconds(700),
+                          "三台机器的探测应并发完成（串行约需 900ms），实际 \(elapsed)")
+        XCTAssertEqual(agent.receivedMethods.filter { $0 == "initialize" }.count, 3)
+        let statuses = await router.statuses(machines: ["a", "b", "c"])
+        XCTAssertTrue(statuses.allSatisfy { $0.state == .online })
+
+        await router.shutdown()
+        await agentSession.close()
+    }
+
+    /// 重叠的两次 refresh 对同一机器只应打开一次探测通道。
+    func testRefreshCoalescesOverlappingCalls() async throws {
+        let agent = ScriptedMCPAgent(initDelay: .milliseconds(500))
+        let (clientTr, agentSession) = await startAgent(agent)
+        let router = MachineRouter(relay: SharedSessionOpening(transport: clientTr),
+                                   idleTimeout: .seconds(60))
+
+        async let first = router.refresh(machines: ["m"])
+        let arrived = await waitUntil { agent.receivedMethods.contains("initialize") }
+        XCTAssertTrue(arrived, "第一次 refresh 的探测未到达 agent")
+        async let second = router.refresh(machines: ["m"])
+        _ = await first
+        _ = await second
+
+        XCTAssertEqual(agent.receivedMethods.filter { $0 == "initialize" }.count, 1,
+                       "重叠 refresh 应共享同一探测，只 OPEN 一次")
+
+        await router.shutdown()
+        await agentSession.close()
+    }
+
+    /// 探测在飞时经 call 建立会话：迟到的探测失败不得把状态改成 offline。
+    func testRefreshDoesNotClobberEstablishedSession() async throws {
+        let agent = LateFailingProbeAgent()
+        let (clientTr, agentTr) = await PipeTransport.pair()
+        let agentSession = Session(transport: agentTr, role: .acceptor) { ch, _ in
+            _ = Task { await agent.serve(ch) }
+        }
+        let router = MachineRouter(relay: SharedSessionOpening(transport: clientTr),
+                                   idleTimeout: .seconds(60))
+
+        // 探测在飞：initialize 已被 agent 挂起，500ms 后以 unknownMachine 失败。
+        let refreshTask = Task { await router.refresh(machines: ["m"]) }
+        let probeArrived = await waitUntil { agent.receivedProbeInitialize }
+        XCTAssertTrue(probeArrived, "探测 initialize 未到达 agent")
+
+        // 探测仍在飞时经 call 建立真实会话。
+        let result = try await router.call(
+            machine: "m", token: UUID(), tool: "exec",
+            arguments: Data(#"{"command":"echo"}"#.utf8), onOutput: nil)
+        XCTAssertTrue(String(decoding: result, as: UTF8.self).contains("exitCode"))
+
+        await refreshTask.value
+
+        let statuses = await router.statuses(machines: ["m"])
+        XCTAssertEqual(statuses.first?.state, .online,
+                       "迟到探测失败不得覆盖已建立会话的在线状态")
+        XCTAssertEqual(statuses.first?.channels, 1)
 
         await router.shutdown()
         await agentSession.close()
