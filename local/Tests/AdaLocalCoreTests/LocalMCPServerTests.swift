@@ -13,6 +13,8 @@ final class FakeRouter: MachineRouting, @unchecked Sendable {
     private var _error: Error?
     private var _blocks = false
     private var _delayByMachine: [String: Duration] = [:]
+    private var _gateClosed = false
+    private var _gateWaiters: [CheckedContinuation<Void, Never>] = []
     var onCallStart: (@Sendable () -> Void)?
 
     var lastMachine: String { withLock { _lastMachine } }
@@ -33,6 +35,19 @@ final class FakeRouter: MachineRouting, @unchecked Sendable {
         set { withLock { _delayByMachine = newValue } }
     }
 
+    /// 闸住后续所有 call 直到 releaseCalls()：测试用，确定化"并发槽占满"
+    /// 时刻（排队与在途的精确配比不依赖调度时序）。
+    func holdCalls() { withLock { _gateClosed = true } }
+    func releaseCalls() {
+        let waiters = withLock {
+            _gateClosed = false
+            let waiters = _gateWaiters
+            _gateWaiters = []
+            return waiters
+        }
+        for waiter in waiters { waiter.resume() }
+    }
+
     func call(machine: String, token: UUID, tool: String, arguments: Data,
               onOutput: (@Sendable (String, Data) -> Void)?) async throws -> Data {
         onCallStart?()
@@ -43,6 +58,7 @@ final class FakeRouter: MachineRouting, @unchecked Sendable {
             _lastMachine = machine; _lastTool = tool; _lastArguments = arguments
             _machinesCalled[machine, default: 0] += 1
         }
+        await gateWait()
         onOutput?("ada/stdout", Data("hi".utf8))
         if delay > .zero {
             do { try await Task.sleep(for: delay) } catch { throw CancellationError() }
@@ -62,6 +78,15 @@ final class FakeRouter: MachineRouting, @unchecked Sendable {
     }
     func refresh(machines: [String]) async {}
     func reapIdle() async {}
+
+    private func gateWait() async {
+        await withCheckedContinuation { continuation in
+            withLock {
+                if _gateClosed { _gateWaiters.append(continuation) }
+                else { continuation.resume() }
+            }
+        }
+    }
 
     private func withLock<T>(_ body: () -> T) -> T {
         lock.lock()
@@ -303,11 +328,13 @@ final class LocalMCPServerTests: XCTestCase {
         XCTAssertEqual(((lines[1]["result"] as? [String: Any])?["isError"]) as? Bool, false)
     }
 
-    /// 待办上限 64：灌 70 条 tools/call，超出者立即收到 -32603，
-    /// 读循环不断连——后续 ping 正常响应（ping 不计入待办上限）。
+    /// 待办上限 64：闸住全部调用后灌 70 条 tools/call——恰好 64 条被接受
+    /// （最多 4 在途 + 其余排队），6 条立即收到 -32603；读循环不断连，
+    /// 闸门期间 ping 正常响应（直答请求内联处理、不计入待办上限）。
+    /// 释放闸门后 64 条结果全部送达：无丢失、无挂起。
     func testQueueLimitRejectsWithoutKillingReader() async throws {
         let router = FakeRouter()
-        router.delayByMachine = ["m": .milliseconds(30)]
+        router.holdCalls()
         var lines: [String] = (1...70).map { id in
             #"{"jsonrpc":"2.0","id":\#(id),"method":"tools/call","params":{"name":"exec","arguments":{"machine":"m","command":"x"}}}"#
         }
@@ -315,29 +342,36 @@ final class LocalMCPServerTests: XCTestCase {
         let source = LineSource(lines)
         let sink = LineSink()
         let server = LocalMCPServer(router: router) { data in await sink.add(data) }
-        await server.run { await source.next() }
+        async let finished = server.run { await source.next() }
 
-        let objects = await sink.objects
-        let errors = objects.filter { $0["error"] != nil }
-        XCTAssertEqual(errors.count, 6, "70 条请求超出 64 上限，应拒绝 6 条")
+        // 闸门期间不会产生任何调用结果：恰好 6 条拒绝 + 1 条 ping。
+        let gotRejectionsAndPing = await sink.waitUntil(count: 7)
+        XCTAssertTrue(gotRejectionsAndPing, "读循环应在闸门期间完成灌入与拒绝")
+        let duringGate = await sink.objects
+        let errors = duringGate.filter { $0["error"] != nil }
+        XCTAssertEqual(errors.count, 6, "64 条（排队+在途）满员后应恰好拒绝 6 条")
         for error in errors {
             XCTAssertEqual(((error["error"] as? [String: Any])?["code"]) as? Int, -32603)
             XCTAssertEqual(((error["error"] as? [String: Any])?["message"]) as? String, "请求过多，请稍后重试")
         }
-        let results = objects.filter { ($0["result"] as? [String: Any])?["isError"] != nil }
-        // 被接受的 64 条依序执行；EOF 时恰好在途的一条被取消（静默，无响应）。
-        XCTAssertGreaterThanOrEqual(results.count, 63)
-        let ping = objects.first { ($0["id"] as? NSNumber)?.intValue == 999 }
+        let ping = duringGate.first { ($0["id"] as? NSNumber)?.intValue == 999 }
         XCTAssertNotNil(ping?["result"], "超限拒绝后 reader 仍存活，ping 应正常响应")
         XCTAssertNil(ping?["error"])
-        // 拒绝响应由读循环内联写出（先于 worker 应答 ping 属正常）；
-        // ping 结果应先于任何被接受调用的完成结果。
+
+        router.releaseCalls()
+        let allDone = await sink.waitUntil(count: 71, timeout: .seconds(5))
+        await finished
+        XCTAssertTrue(allDone, "释放闸门后 64 条结果应全部送达")
+        let objects = await sink.objects
+        XCTAssertEqual(objects.count, 71, "64 结果 + 6 拒绝 + 1 ping，无丢失、无挂起")
+        let results = objects.filter { ($0["result"] as? [String: Any])?["isError"] != nil }
+        XCTAssertEqual(results.count, 64)
         let pingIndex = objects.firstIndex { ($0["id"] as? NSNumber)?.intValue == 999 }
         let firstResultIndex = objects.firstIndex { ($0["result"] as? [String: Any])?["isError"] != nil }
         XCTAssertNotNil(pingIndex)
         XCTAssertNotNil(firstResultIndex)
         if let pingIndex, let firstResultIndex {
-            XCTAssertLessThan(pingIndex, firstResultIndex, "ping 应在首批调用完成前应答")
+            XCTAssertLessThan(pingIndex, firstResultIndex, "ping 应在任何调用完成前应答")
         }
     }
 

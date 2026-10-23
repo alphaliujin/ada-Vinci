@@ -2,10 +2,12 @@ import Foundation
 
 /// 面向 AI 工具的本地 MCP server（NDJSON over 注入的读写闭包）。
 /// 对 AI 工具是 MCP server；每个 tools/call 剥离 `machine` 后经 MachineRouting
-/// 路由到对应机器的 exec 通道。initialize/tools/list 为静态应答；
-/// tools/call 跨机器并行（每连接最多 `maxConcurrentToolCalls` 个在途，
-/// 同机请求由调度器排队、MachineSession gate 兜底串行）。读循环永不阻塞：
-/// 取消通知即时处理，ping 等直答请求不受慢调用与待办上限影响。
+/// 路由到对应机器的 exec 通道。initialize/tools/list 为静态应答，与 ping、
+/// 未知方法一样由读循环内联处理，从不进入待办队列；只有通过参数校验的
+/// tools/call 进入队列并计入 64 上限。tools/call 跨机器并行（每连接最多
+/// `maxConcurrentToolCalls` 个在途，同机请求由调度器排队、MachineSession
+/// gate 兜底串行）。取消通知始终即时处理，ping 不受慢调用与待办上限影响；
+/// 响应写回被背压时读循环自然停止（无增长队列，内核缓冲背压兜底）。
 public actor LocalMCPServer {
     /// 每连接允许同时在途的 tools/call 数（跨机器并行度上限）。
     private let maxConcurrentToolCalls = 4
@@ -20,7 +22,7 @@ public actor LocalMCPServer {
     /// 每次 tools/call 的调用身份：取消只作用于本客户端自己的这次调用。
     private var requestTokens: [String: UUID] = [:]
     /// 取消通知可能先于对应 tools/call 被处理（读循环与 worker 并发）：
-    /// 先记下请求 id，等 worker 真正开始该请求时直接放弃，不执行、不应答。
+    /// 先记下请求 id，等该请求真正开始执行时直接放弃，不执行、不应答。
     /// FIFO 有界：早取消只是优化，丢失后该请求会执行完再回包，语义可接受。
     private var earlyCancellations: [String] = []
     private var waiter: CheckedContinuation<Void, Never>?
@@ -28,7 +30,8 @@ public actor LocalMCPServer {
     /// 不能再等待永远不会被 resume 的 continuation。
     private var readerFinished = false
     /// 读循环生产、worker 消费的待办队列（actor 隔离，无需额外锁）。
-    private var requests: [RPCRequest] = []
+    /// 只含通过参数校验的 tools/call；直答类请求内联处理，从不入队。
+    private var requests: [ToolCallRequest] = []
     /// 已派发（占用并发槽）的 tools/call 数；完成回调递减并唤醒 worker。
     private var inFlightCalls = 0
     /// 每台机器已派发的调用数：同机请求在队列中等待，不占并发槽空等
@@ -55,8 +58,8 @@ public actor LocalMCPServer {
         // 单 worker 保持：负责取件与派发（不再 await task.value），
         // 使长 tools/call 期间读循环与队列消费都保持推进。
         let worker = Task {
-            while let req = await self.nextDispatchable() {
-                await self.handle(req)
+            while let call = await self.nextDispatchable() {
+                await self.execute(call)
             }
         }
         while true {
@@ -75,15 +78,23 @@ public actor LocalMCPServer {
                 await handleNotification(req)
                 continue
             }
-            // 有界待办：tools/call 的排队+在途总量达上限时立即拒绝（不断连、
-            // 不阻塞读循环），取消通知与 ping 仍可即时处理。
-            // 直答类请求不占并发槽，也不计入该上限。
-            if req.method == "tools/call" && requests.count + inFlightCalls >= maxPendingRequests {
-                await sendError(id: req.id ?? NSNull(), code: -32603, message: "请求过多，请稍后重试")
+            if req.method == "tools/call" {
+                // 准入：校验参数并剥离 machine；非法者内联回 -32602、
+                // 早取消者静默放弃，只有合法调用进入队列与 64 上限。
+                // 有界待办：排队+在途达上限即拒绝（不断连、不阻塞读循环），
+                // 取消通知与 ping 仍可即时处理。
+                guard let call = await admitToolCall(req) else { continue }
+                if requests.count + inFlightCalls >= maxPendingRequests {
+                    await sendError(id: req.id ?? NSNull(), code: -32603, message: "请求过多，请稍后重试")
+                    continue
+                }
+                requests.append(call)
+                wakeWorker()
                 continue
             }
-            requests.append(req)
-            wakeWorker()
+            // 直答类请求内联处理：不占并发槽、不计入待办上限；
+            // 写回被背压时读循环自然停止，队列不会增长。
+            await handleDirect(req)
         }
         readerFinished = true
         // 读端结束＝客户端已断开：在途调用的响应无处投递。对齐 AdaAgent
@@ -118,9 +129,45 @@ public actor LocalMCPServer {
         var idKey: String { "\(id ?? "null")" }
     }
 
-    /// 取下一条可派发请求；无可派发且未到终点则挂起，由读循环（新请求）
+    /// 已通过参数校验、machine 已剥离的 tools/call：只有它进入待办队列。
+    private struct ToolCallRequest {
+        let id: Any?
+        let idKey: String
+        let name: String
+        let machine: String
+        let arguments: [String: Any]
+        let progressToken: Any?
+    }
+
+    /// tools/call 准入：校验 name/machine 并剥离 machine。非法者内联回
+    /// -32602 返回 nil；早取消者不执行、不应答（MCP：取消后不应答），
+    /// 也不进入队列——此时本调用从未发往任何机器，绝不能调用
+    /// router.cancel（机器会话多客户端共享，会误杀别人的在途请求）。
+    private func admitToolCall(_ req: RPCRequest) async -> ToolCallRequest? {
+        guard let params = req.params,
+              let name = params["name"] as? String,
+              !name.isEmpty else {
+            await sendError(id: req.id ?? NSNull(), code: -32602, message: "tools/call 参数非法")
+            return nil
+        }
+        var arguments = params["arguments"] as? [String: Any] ?? [:]
+        guard let machine = arguments.removeValue(forKey: "machine") as? String, !machine.isEmpty else {
+            await sendError(id: req.id ?? NSNull(), code: -32602, message: "machine 必填")
+            return nil
+        }
+        let key = req.idKey
+        if let index = earlyCancellations.firstIndex(of: key) {
+            earlyCancellations.remove(at: index)
+            return nil
+        }
+        return ToolCallRequest(id: req.id, idKey: key, name: name, machine: machine,
+                               arguments: arguments,
+                               progressToken: (params["_meta"] as? [String: Any])?["progressToken"])
+    }
+
+    /// 取下一条可派发调用；无可派发且未到终点则挂起，由读循环（新请求）
     /// 或完成回调（腾出槽位）唤醒。
-    private func nextDispatchable() async -> RPCRequest? {
+    private func nextDispatchable() async -> ToolCallRequest? {
         while true {
             if let index = firstDispatchableIndex() { return requests.remove(at: index) }
             if readerFinished && requests.isEmpty && inFlightCalls == 0 { return nil }
@@ -128,27 +175,15 @@ public actor LocalMCPServer {
         }
     }
 
-    /// 直答类请求（initialize/ping/tools/list/未知方法/参数非法的 tools/call）
-    /// 总是可派发；有效的 tools/call 需有空闲并发槽，且目标机器当前没有
-    /// 本连接的在途调用（同机依序，避免占着槽等 MachineSession gate）。
+    /// 队列只含合法 tools/call：需有空闲并发槽，且目标机器当前没有本连接的
+    /// 在途调用（同机依序，避免占着槽等 MachineSession gate）。
     private func firstDispatchableIndex() -> Int? {
-        for (index, req) in requests.enumerated() {
-            if req.method != "tools/call" { return index }
-            guard let machine = toolCallTarget(of: req) else { return index }
-            guard inFlightCalls < maxConcurrentToolCalls else { continue }
-            if (activePerMachine[machine] ?? 0) == 0 { return index }
+        guard inFlightCalls < maxConcurrentToolCalls else { return nil }
+        for (index, call) in requests.enumerated()
+        where (activePerMachine[call.machine] ?? 0) == 0 {
+            return index
         }
         return nil
-    }
-
-    /// 解析 tools/call 的目标机器；name/machine 缺失或为空返回 nil
-    /// （这类请求由 worker 直接回 -32602，不占并发槽、不同机排队）。
-    private func toolCallTarget(of req: RPCRequest) -> String? {
-        guard let params = req.params,
-              let name = params["name"] as? String, !name.isEmpty,
-              let arguments = params["arguments"] as? [String: Any],
-              let machine = arguments["machine"] as? String, !machine.isEmpty else { return nil }
-        return machine
     }
 
     private func wakeWorker() {
@@ -157,7 +192,9 @@ public actor LocalMCPServer {
         waiter.resume()
     }
 
-    private func handle(_ req: RPCRequest) async {
+    /// 直答类请求（initialize/ping/tools/list/未知方法）：
+    /// 由读循环内联处理，永不占并发槽、永不进入待办队列。
+    private func handleDirect(_ req: RPCRequest) async {
         switch req.method {
         case "initialize":
             await sendResult(id: req.id ?? NSNull(), result: [
@@ -173,42 +210,28 @@ public actor LocalMCPServer {
                 return ["name": tool.name, "description": tool.description, "inputSchema": schema]
             }
             await sendResult(id: req.id ?? NSNull(), result: ["tools": tools])
-        case "tools/call":
-            // 派发后立即返回，不 await task.value：worker 继续消费队列。
-            await toolCall(req)
         default:
             await sendError(id: req.id ?? NSNull(), code: -32601, message: "未知方法")
         }
     }
 
-    private func toolCall(_ req: RPCRequest) async {
-        guard let params = req.params,
-              let name = params["name"] as? String,
-              !name.isEmpty else {
-            await sendError(id: req.id ?? NSNull(), code: -32602, message: "tools/call 参数非法")
-            return
-        }
-        var arguments = params["arguments"] as? [String: Any] ?? [:]
-        guard let machine = arguments.removeValue(forKey: "machine") as? String, !machine.isEmpty else {
-            await sendError(id: req.id ?? NSNull(), code: -32602, message: "machine 必填")
-            return
-        }
-        let key = req.idKey
+    private func execute(_ call: ToolCallRequest) async {
+        let key = call.idKey
+        // 取消可能在排队期间送达（读循环与 worker 并发）：真正开始执行时
+        // 再查一次早取消表，命中则放弃，不执行、不应答。
         if let index = earlyCancellations.firstIndex(of: key) {
-            // 请求到达前客户端已取消：不执行、不回复（MCP：取消后不应答）。
-            // 此时本调用从未发往任何机器，绝不能调用 router.cancel——
-            // 机器会话是多个客户端共享的，那会误杀别人的在途请求。
             earlyCancellations.remove(at: index)
             return
         }
-        let argsData = (try? JSONSerialization.data(withJSONObject: arguments)) ?? Data()
-        let progressToken = (params["_meta"] as? [String: Any])?["progressToken"]
+        let argsData = (try? JSONSerialization.data(withJSONObject: call.arguments)) ?? Data()
         let token = UUID()
-        requestMachines[key] = machine
+        requestMachines[key] = call.machine
         requestTokens[key] = token
         inFlightCalls += 1
-        activePerMachine[machine, default: 0] += 1
+        activePerMachine[call.machine, default: 0] += 1
         let progress = progressContinuation
+        // 派发后立即返回：worker 继续消费队列（跨机器并行、最多
+        // maxConcurrentToolCalls 个在途）；完成回调递减计数并唤醒 worker。
         let task = Task {
             let box = OutputBox()
             // 无论成功、失败还是取消，都必须清掉登记表并归还并发槽，
@@ -219,17 +242,17 @@ public actor LocalMCPServer {
                 self.requestMachines.removeValue(forKey: key)
                 self.requestTokens.removeValue(forKey: key)
                 self.inFlightCalls -= 1
-                if let remaining = self.activePerMachine[machine], remaining > 1 {
-                    self.activePerMachine[machine] = remaining - 1
+                if let remaining = self.activePerMachine[call.machine], remaining > 1 {
+                    self.activePerMachine[call.machine] = remaining - 1
                 } else {
-                    self.activePerMachine.removeValue(forKey: machine)
+                    self.activePerMachine.removeValue(forKey: call.machine)
                 }
                 self.wakeWorker()
             }
             do {
-                let result = try await router.call(machine: machine, token: token, tool: name, arguments: argsData) { stream, data in
+                let result = try await router.call(machine: call.machine, token: token, tool: call.name, arguments: argsData) { stream, data in
                     box.append(stream, data)
-                    guard let progress = progress, let progressToken = progressToken else { return }
+                    guard let progress = progress, let progressToken = call.progressToken else { return }
                     // 同步回调不在 actor 上：进度经有界流投递给唯一发送任务，
                     // 写出串行化且消费者过慢时丢旧保新（进度仅 advisory）。
                     progress.yield([
@@ -243,24 +266,24 @@ public actor LocalMCPServer {
                     ])
                 }
                 let resultObject = (try? JSONSerialization.jsonObject(with: result)) as? [String: Any] ?? [:]
-                let text = renderText(tool: name, result: resultObject,
+                let text = renderText(tool: call.name, result: resultObject,
                                       stdout: box.stdout, stderr: box.stderr)
                 var content: [String: Any] = [
                     "content": [["type": "text", "text": text]],
                     "isError": false,
                 ]
                 if !resultObject.isEmpty { content["structuredContent"] = resultObject }
-                await self.sendResult(id: req.id ?? NSNull(), result: content)
+                await self.sendResult(id: call.id ?? NSNull(), result: content)
             } catch let error as MachineSessionError {
                 // MCP：请求已取消时不得再发送响应（早取消路径同样静默）。
                 guard !Task.isCancelled else { return }
-                await self.sendResult(id: req.id ?? NSNull(), result: [
+                await self.sendResult(id: call.id ?? NSNull(), result: [
                     "content": [["type": "text", "text": self.describe(error)]],
                     "isError": true,
                 ])
             } catch {
                 guard !Task.isCancelled else { return }
-                await self.sendResult(id: req.id ?? NSNull(), result: [
+                await self.sendResult(id: call.id ?? NSNull(), result: [
                     "content": [["type": "text", "text": "工具调用失败: \(error)"]],
                     "isError": true,
                 ])
