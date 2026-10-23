@@ -1,33 +1,73 @@
 import XCTest
 @testable import AdaLocalCore
 
+/// 并发安全的假路由：tools/call 可按机器注入延迟（可被取消打断），
+/// 所有状态经锁保护（跨机器并行派发后 call 会并发进入）。
 final class FakeRouter: MachineRouting, @unchecked Sendable {
-    var lastMachine = ""
-    var lastTool = ""
-    var lastArguments = Data()
-    var cancelledMachines: [String] = []
-    var error: Error?
-    var blocks = false
+    private let lock = NSLock()
+    private var _lastMachine = ""
+    private var _lastTool = ""
+    private var _lastArguments = Data()
+    private var _cancelledMachines: [String] = []
+    private var _machinesCalled: [String: Int] = [:]
+    private var _error: Error?
+    private var _blocks = false
+    private var _delayByMachine: [String: Duration] = [:]
     var onCallStart: (@Sendable () -> Void)?
+
+    var lastMachine: String { withLock { _lastMachine } }
+    var lastTool: String { withLock { _lastTool } }
+    var lastArguments: Data { withLock { _lastArguments } }
+    var cancelledMachines: [String] { withLock { _cancelledMachines } }
+    var machinesCalled: [String: Int] { withLock { _machinesCalled } }
+    var error: Error? {
+        get { withLock { _error } }
+        set { withLock { _error = newValue } }
+    }
+    var blocks: Bool {
+        get { withLock { _blocks } }
+        set { withLock { _blocks = newValue } }
+    }
+    var delayByMachine: [String: Duration] {
+        get { withLock { _delayByMachine } }
+        set { withLock { _delayByMachine = newValue } }
+    }
 
     func call(machine: String, token: UUID, tool: String, arguments: Data,
               onOutput: (@Sendable (String, Data) -> Void)?) async throws -> Data {
         onCallStart?()
-        lastMachine = machine; lastTool = tool; lastArguments = arguments
+        let (delay, shouldBlock, thrownError) = withLock {
+            (_delayByMachine[machine] ?? .zero, _blocks, _error)
+        }
+        withLock {
+            _lastMachine = machine; _lastTool = tool; _lastArguments = arguments
+            _machinesCalled[machine, default: 0] += 1
+        }
         onOutput?("ada/stdout", Data("hi".utf8))
-        if blocks {
+        if delay > .zero {
+            do { try await Task.sleep(for: delay) } catch { throw CancellationError() }
+        }
+        if shouldBlock {
             do { try await Task.sleep(for: .seconds(5)) }
             catch { throw CancellationError() }
         }
-        if let error { throw error }
+        if let thrownError { throw thrownError }
         return try JSONSerialization.data(withJSONObject: ["exitCode": 0, "truncated": false])
     }
-    func cancel(machine: String, token: UUID) async { cancelledMachines.append(machine) }
+    func cancel(machine: String, token: UUID) async {
+        withLock { _cancelledMachines.append(machine) }
+    }
     func statuses(machines: [String]) async -> [MachineStatus] {
         machines.map { MachineStatus(name: $0, state: .online, channels: 1) }
     }
     func refresh(machines: [String]) async {}
     func reapIdle() async {}
+
+    private func withLock<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+    }
 }
 
 actor LineSource {
@@ -44,12 +84,47 @@ actor LineSource {
     }
 }
 
+/// 行发完后挂住 EOF 的行源：用于需要观察"连接仍开着"期间的行为的测试，
+/// 观察完毕调用 finish() 才放行 EOF。
+actor GatedLineSource {
+    private let lines: [Data]
+    private var index = 0
+    private var eofContinuation: CheckedContinuation<Void, Never>?
+    private var finished = false
+    init(_ lines: [String]) {
+        self.lines = lines.map { Data(($0 + "\n").utf8) }
+    }
+    func next() async -> Data? {
+        guard index < lines.count else {
+            if finished { return nil }
+            await withCheckedContinuation { eofContinuation = $0 }
+            return nil
+        }
+        defer { index += 1 }
+        return lines[index]
+    }
+    func finish() {
+        finished = true
+        eofContinuation?.resume()
+        eofContinuation = nil
+    }
+}
+
 actor LineSink {
     private(set) var objects: [[String: Any]] = []
     func add(_ data: Data) {
         if let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
             objects.append(object)
         }
+    }
+    /// 轮询等待至少收到 count 条消息；超时返回 false（测试不无限挂起）。
+    func waitUntil(count: Int, timeout: Duration = .seconds(5)) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while objects.count < count {
+            if ContinuousClock.now >= deadline { return false }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return true
     }
 }
 
@@ -165,6 +240,133 @@ final class LocalMCPServerTests: XCTestCase {
         let objects = await sink.objects
         XCTAssertTrue(objects.isEmpty, "取消后不应发送任何响应，实际收到: \(objects)")
         XCTAssertTrue(router.cancelledMachines.contains("m"))
+    }
+
+    /// 不同机器的 tools/call 并行执行：两机各延迟 500ms，
+    /// 总耗时应远小于串行的 1s。
+    func testParallelCallsToDifferentMachines() async throws {
+        let router = FakeRouter()
+        router.delayByMachine = ["m1": .milliseconds(500), "m2": .milliseconds(500)]
+        let source = GatedLineSource([
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"exec","arguments":{"machine":"m1","command":"x"}}}"#,
+            #"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"exec","arguments":{"machine":"m2","command":"x"}}}"#,
+        ])
+        let sink = LineSink()
+        let server = LocalMCPServer(router: router) { data in await sink.add(data) }
+        let clock = ContinuousClock()
+        let start = clock.now
+        async let finished = server.run { await source.next() }
+        let gotBoth = await sink.waitUntil(count: 2)
+        let elapsed = clock.now - start
+        await source.finish()
+        await finished
+
+        XCTAssertTrue(gotBoth, "两个调用都应在超时内完成")
+        XCTAssertLessThan(elapsed, .milliseconds(800),
+                          "两机各 500ms 应并行完成，串行至少需要 1s")
+        XCTAssertEqual(router.machinesCalled, ["m1": 1, "m2": 1])
+        let lines = await sink.objects
+        XCTAssertEqual(lines.count, 2)
+        for line in lines {
+            let result = line["result"] as? [String: Any]
+            XCTAssertEqual(result?["isError"] as? Bool, false)
+        }
+    }
+
+    /// ping 不占并发槽：慢调用（2s）进行中 ping 应立即应答，
+    /// 且响应先于慢调用的结果。
+    func testPingNotBlockedBySlowCall() async throws {
+        let router = FakeRouter()
+        router.delayByMachine = ["m": .seconds(2)]
+        let source = GatedLineSource([
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"exec","arguments":{"machine":"m","command":"x"}}}"#,
+            #"{"jsonrpc":"2.0","id":2,"method":"ping"}"#,
+        ])
+        let sink = LineSink()
+        let server = LocalMCPServer(router: router) { data in await sink.add(data) }
+        let clock = ContinuousClock()
+        let start = clock.now
+        async let finished = server.run { await source.next() }
+        let gotPing = await sink.waitUntil(count: 1)
+        let pingElapsed = clock.now - start
+        XCTAssertTrue(gotPing)
+        XCTAssertLessThan(pingElapsed, .milliseconds(1000),
+                          "ping 不应被 2s 的慢调用阻塞")
+        let gotCall = await sink.waitUntil(count: 2, timeout: .seconds(6))
+        await source.finish()
+        await finished
+
+        XCTAssertTrue(gotCall)
+        let lines = await sink.objects
+        XCTAssertEqual((lines[0]["id"] as? NSNumber)?.intValue, 2, "ping 响应应先于慢调用结果")
+        XCTAssertEqual((lines[1]["id"] as? NSNumber)?.intValue, 1)
+        XCTAssertEqual(((lines[1]["result"] as? [String: Any])?["isError"]) as? Bool, false)
+    }
+
+    /// 待办上限 64：灌 70 条 tools/call，超出者立即收到 -32603，
+    /// 读循环不断连——后续 ping 正常响应（ping 不计入待办上限）。
+    func testQueueLimitRejectsWithoutKillingReader() async throws {
+        let router = FakeRouter()
+        router.delayByMachine = ["m": .milliseconds(30)]
+        var lines: [String] = (1...70).map { id in
+            #"{"jsonrpc":"2.0","id":\#(id),"method":"tools/call","params":{"name":"exec","arguments":{"machine":"m","command":"x"}}}"#
+        }
+        lines.append(#"{"jsonrpc":"2.0","id":999,"method":"ping"}"#)
+        let source = LineSource(lines)
+        let sink = LineSink()
+        let server = LocalMCPServer(router: router) { data in await sink.add(data) }
+        await server.run { await source.next() }
+
+        let objects = await sink.objects
+        let errors = objects.filter { $0["error"] != nil }
+        XCTAssertEqual(errors.count, 6, "70 条请求超出 64 上限，应拒绝 6 条")
+        for error in errors {
+            XCTAssertEqual(((error["error"] as? [String: Any])?["code"]) as? Int, -32603)
+            XCTAssertEqual(((error["error"] as? [String: Any])?["message"]) as? String, "请求过多，请稍后重试")
+        }
+        let results = objects.filter { ($0["result"] as? [String: Any])?["isError"] != nil }
+        // 被接受的 64 条依序执行；EOF 时恰好在途的一条被取消（静默，无响应）。
+        XCTAssertGreaterThanOrEqual(results.count, 63)
+        let ping = objects.first { ($0["id"] as? NSNumber)?.intValue == 999 }
+        XCTAssertNotNil(ping?["result"], "超限拒绝后 reader 仍存活，ping 应正常响应")
+        XCTAssertNil(ping?["error"])
+        // 拒绝响应由读循环内联写出（先于 worker 应答 ping 属正常）；
+        // ping 结果应先于任何被接受调用的完成结果。
+        let pingIndex = objects.firstIndex { ($0["id"] as? NSNumber)?.intValue == 999 }
+        let firstResultIndex = objects.firstIndex { ($0["result"] as? [String: Any])?["isError"] != nil }
+        XCTAssertNotNil(pingIndex)
+        XCTAssertNotNil(firstResultIndex)
+        if let pingIndex, let firstResultIndex {
+            XCTAssertLessThan(pingIndex, firstResultIndex, "ping 应在首批调用完成前应答")
+        }
+    }
+
+    /// 早取消表上限 64（丢最旧）：65 条早取消后，最旧的 id=1 已被挤出，
+    /// 其请求照常执行；仍在表中的 id=2 静默放弃且不触碰共享会话。
+    func testPendingCapDropsOldestEarlyCancel() async throws {
+        let router = FakeRouter()
+        var lines: [String] = (1...65).map { id in
+            #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":\#(id)}}"#
+        }
+        lines.append(#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"exec","arguments":{"machine":"m1","command":"x"}}}"#)
+        lines.append(#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"exec","arguments":{"machine":"m2","command":"x"}}}"#)
+        // 等到 id=1 的结果落地再放行 EOF：避免 EOF 取消恰好在途的调用，
+        // 使 cancelledMachines 断言聚焦"早取消不得触碰共享会话"本身。
+        let source = GatedLineSource(lines)
+        let sink = LineSink()
+        let server = LocalMCPServer(router: router) { data in await sink.add(data) }
+        async let finished = server.run { await source.next() }
+        let gotResult = await sink.waitUntil(count: 1)
+        await source.finish()
+        await finished
+        XCTAssertTrue(gotResult)
+
+        let objects = await sink.objects
+        XCTAssertEqual(objects.count, 1, "id=1 执行并应答；id=2 早取消静默放弃")
+        XCTAssertEqual((objects[0]["id"] as? NSNumber)?.intValue, 1)
+        XCTAssertNotNil(objects[0]["result"])
+        XCTAssertEqual(router.machinesCalled, ["m1": 1])
+        XCTAssertEqual(router.cancelledMachines, [])
     }
 
     func testToolCatalogHasTenToolsWithRequiredMachineFirst() throws {
