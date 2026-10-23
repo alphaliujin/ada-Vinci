@@ -42,6 +42,31 @@ func TestLogQueueDropsOldest(t *testing.T) {
 	}
 }
 
+// UI 每 250ms 空轮询 DrainAll：空队列必须零分配。
+func TestLogQueueEmptyDrainNoAlloc(t *testing.T) {
+	q := NewLogQueue(1000)
+	if allocs := testing.AllocsPerRun(200, func() { q.DrainAll() }); allocs != 0 {
+		t.Fatalf("空 DrainAll 分配了 %v 次，应为 0", allocs)
+	}
+}
+
+// DrainAll 返回的切片归调用方所有：后续 Push/Drain 不得改动它。
+func TestLogQueueDrainOwnership(t *testing.T) {
+	q := NewLogQueue(4)
+	q.Push("a")
+	q.Push("b")
+	first := q.DrainAll()
+	q.Push("c")
+	q.Push("d")
+	second := q.DrainAll()
+	if len(first) != 2 || first[0] != "a" || first[1] != "b" {
+		t.Fatalf("第一次 drain 结果被改动: %v", first)
+	}
+	if len(second) != 2 || second[0] != "c" || second[1] != "d" {
+		t.Fatalf("第二次 drain 应得 [c d]，got %v", second)
+	}
+}
+
 func TestStatusRetryIn(t *testing.T) {
 	s := Status{State: StateReconnecting, RetryIn: 3 * time.Second, AttachedCount: 2}
 	if s.AttachedCount != 2 || s.RetryIn != 3*time.Second {

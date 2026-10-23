@@ -61,6 +61,10 @@ func (q *LogQueue) Push(line string) {
 func (q *LogQueue) DrainAll() []string {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if len(q.buf) == 0 {
+		// UI 每 250ms 空轮询一次：不分配，避免无意义的 GC 压力。
+		return nil
+	}
 	out := q.buf
 	q.buf = make([]string, 0, q.capFn)
 	return out
