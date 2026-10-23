@@ -229,7 +229,9 @@ public final class UnixListener: @unchecked Sendable {
 /// 真实背压；下一个等待者注册时再恢复。
 private final class UnixReadGate: @unchecked Sendable {
     private let lock = NSLock()
-    private var waiters: [UUID: CheckedContinuation<Data?, Never>] = [:]
+    /// 等待者恢复类型：.success(Data()) 可读、.success(nil) EOF/关闭、
+    /// .failure(CancellationError()) 任务取消——三类唤醒互斥，各只发生一次。
+    private var waiters: [UUID: CheckedContinuation<Result<Data?, Error>, Never>] = [:]
     private var source: DispatchSourceRead?
     private var suspended = true  // source 创建即挂起，首个等待者注册时恢复
     private var closed = false
@@ -239,7 +241,8 @@ private final class UnixReadGate: @unchecked Sendable {
     }
 
     /// 注册等待者。返回 false 表示连接已关闭，调用方应立即以 nil（EOF）恢复。
-    func register(_ id: UUID, _ continuation: CheckedContinuation<Data?, Never>) -> Bool {
+    func register(_ id: UUID,
+                  _ continuation: CheckedContinuation<Result<Data?, Error>, Never>) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         if closed { return false }
@@ -254,7 +257,7 @@ private final class UnixReadGate: @unchecked Sendable {
     /// DispatchSourceRead 事件回调（actor 外）：唤醒一个等待者；
     /// 等待者清空时挂起 source，停止接收事件。
     func signalReadable() {
-        var toResume: CheckedContinuation<Data?, Never>?
+        var toResume: CheckedContinuation<Result<Data?, Error>, Never>?
         lock.lock()
         if let first = waiters.first {
             waiters.removeValue(forKey: first.key)
@@ -265,7 +268,16 @@ private final class UnixReadGate: @unchecked Sendable {
             source?.suspend()
         }
         lock.unlock()
-        toResume?.resume(returning: Data())  // 空 Data = “可读，回去 recv”
+        toResume?.resume(returning: .success(Data()))  // 空 Data = “可读，回去 recv”
+    }
+
+    /// 任务取消：以 CancellationError 唤醒指定等待者。等待者已被事件或
+    /// close() 摘除时为空操作（幂等）——“先摘除后恢复”保证恰好恢复一次。
+    func cancelWaiter(id: UUID) {
+        lock.lock()
+        let waiter = waiters.removeValue(forKey: id)
+        lock.unlock()
+        waiter?.resume(returning: .failure(CancellationError()))
     }
 
     /// close()：取消 source，以 nil（EOF）唤醒全部等待者。
@@ -285,7 +297,7 @@ private final class UnixReadGate: @unchecked Sendable {
             source.cancel()
         }
         for continuation in waiters.values {
-            continuation.resume(returning: nil)
+            continuation.resume(returning: .success(nil))
         }
     }
 
@@ -330,17 +342,29 @@ public actor UnixConnection {
     }
 
     /// 等待可读事件；被唤醒后在 actor 上执行 recv（每次最多 64 KiB）。
-    /// 返回 nil 表示 EOF/已关闭，空 Data 表示虚假唤醒（调用方重新等待）。
-    private func waitAndRead() async throws -> Data? {
-        let id = UUID()
-        let wake: Data? = await withCheckedContinuation { continuation in
+    /// 返回 nil 表示 EOF/已关闭，空 Data 表示虚假唤醒（调用方重新等待）；
+    /// 等待期间任务被取消则抛 CancellationError。
+    private func waitAndRead(id: UUID) async throws -> Data? {
+        let wake: Result<Data?, Error> = await withCheckedContinuation { continuation in
             if !gate.register(id, continuation) {
-                continuation.resume(returning: nil)
+                continuation.resume(returning: .success(nil))
             }
         }
-        guard wake != nil else { return nil }
-        guard !isClosed else { return nil }  // close 抢先于被唤醒的 recv
-        return try recvChunk()
+        switch wake {
+        case .success(let data?):
+            guard !isClosed else { return nil }  // close 抢先于被唤醒的 recv
+            return try recvChunk()
+        case .success(nil):
+            return nil
+        case .failure:
+            throw CancellationError()
+        }
+    }
+
+    /// 摘除挂起中的等待者。onCancel 是同步非隔离回调，经非结构化 Task
+    /// 回到 actor 上执行（gate 自带 NSLock，统一走 actor 保持隔离域简单）。
+    private func cancelWaiter(id: UUID) {
+        gate.cancelWaiter(id: id)
     }
 
     private func recvChunk() throws -> Data? {
@@ -370,7 +394,16 @@ public actor UnixConnection {
                 buffer.removeAll()
                 return line
             }
-            let chunk = try await waitAndRead()
+            let id = UUID()
+            let chunk = try await withTaskCancellationHandler {
+                try await waitAndRead(id: id)
+            } onCancel: {
+                // 任务取消时摘除自家等待者：若已注册即被以 CancellationError
+                // 唤醒；尚未注册/已被事件摘除则为空操作，等待者恰好恢复一次。
+                Task { [weak self] in
+                    await self?.cancelWaiter(id: id)
+                }
+            }
             guard let chunk else {
                 pendingEOF = true
                 continue

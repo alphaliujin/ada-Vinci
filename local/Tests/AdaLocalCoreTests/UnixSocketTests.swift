@@ -207,6 +207,53 @@ final class UnixSocketTests: XCTestCase {
         }
     }
 
+    /// readLine 挂起在等待者上时任务取消必须即时抛出 CancellationError：
+    /// 等待者被摘除（close 的全量唤醒不会重复恢复同一 continuation，无
+    /// crash/挂起），且未关闭的连接上重新 readLine 仍应正常工作。
+    func testReadLineCancellationUnregistersWaiter() async throws {
+        let path = tempSocketPath()
+        let listener = UnixListener(path: path)
+        defer { listener.stop() }
+        let serverBox = ServerConnBox()
+        try listener.start { handle in
+            // 持有连接但不写任何数据，客户端 readLine 必然挂起在等待者上。
+            serverBox.set(UnixConnection(handle: handle))
+        }
+        let client = UnixConnection(handle: try connectUnixSocket(path: path))
+
+        // 1. 挂起中的 readLine 被取消：抛 CancellationError 而非永久挂起。
+        let first = Task { try await client.readLine() }
+        try await Task.sleep(for: .milliseconds(200))
+        first.cancel()
+        do {
+            _ = try await first.value
+            XCTFail("任务取消后挂起的 readLine 应抛 CancellationError")
+        } catch is CancellationError {
+            // 预期：取消即时唤醒等待者。
+        }
+
+        // 2. 连接未关闭：重新 readLine 仍可正常读到数据。
+        let server = try XCTUnwrap(serverBox.get(), "accept 未交付服务端连接")
+        try await server.write(Data("still-alive\n".utf8))
+        let second = try await client.readLine()
+        XCTAssertEqual(second, Data("still-alive".utf8))
+
+        // 3. 再次取消挂起的 readLine 后 close()：等待者已摘除，close 的
+        //    全量唤醒不会双重恢复同一 continuation。
+        let third = Task { try await client.readLine() }
+        try await Task.sleep(for: .milliseconds(200))
+        third.cancel()
+        try await Task.sleep(for: .milliseconds(100))  // 让取消恢复先落地
+        await client.close()
+        do {
+            _ = try await third.value
+            XCTFail("任务取消后挂起的 readLine 应抛 CancellationError")
+        } catch is CancellationError {
+            // 预期：close() 未导致双重恢复或挂起。
+        }
+        await server.close()
+    }
+
     /// 消费端不调用 readLine 时不得持续读入：DispatchSourceRead 挂起、
     /// 内核缓冲积满后客户端 write 必须停滞（真背压）。有界观察断言：
     /// 观测窗口内客户端写不满 2 MiB，写入字节数被内核缓冲容量卡住。

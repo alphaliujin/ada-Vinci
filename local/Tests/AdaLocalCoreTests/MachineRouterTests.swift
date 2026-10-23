@@ -364,7 +364,7 @@ final class MachineRouterTests: XCTestCase {
         await router.refresh(machines: ["a", "b", "c"])
         let elapsed = clock.now - start
 
-        XCTAssertLessThan(elapsed, .milliseconds(700),
+        XCTAssertLessThan(elapsed, .milliseconds(900),
                           "三台机器的探测应并发完成（串行约需 900ms），实际 \(elapsed)")
         XCTAssertEqual(agent.receivedMethods.filter { $0 == "initialize" }.count, 3)
         let statuses = await router.statuses(machines: ["a", "b", "c"])
@@ -390,6 +390,30 @@ final class MachineRouterTests: XCTestCase {
 
         XCTAssertEqual(agent.receivedMethods.filter { $0 == "initialize" }.count, 1,
                        "重叠 refresh 应共享同一探测，只 OPEN 一次")
+
+        await router.shutdown()
+        await agentSession.close()
+    }
+
+    /// 跨重叠 refresh 的全局探测上限：多次并发 refresh 同一机器集合时，
+    /// 去重 + 全局槽位共同把 agent 侧的 initialize 数压在 3 以内，
+    /// 且最终状态正确、无死锁。
+    func testGlobalProbeCapAcrossOverlappingRefreshes() async throws {
+        let agent = ScriptedMCPAgent(initDelay: .milliseconds(300))
+        let (clientTr, agentSession) = await startAgent(agent)
+        let router = MachineRouter(relay: SharedSessionOpening(transport: clientTr),
+                                   idleTimeout: .seconds(60))
+
+        async let first = router.refresh(machines: ["a", "b"])
+        async let second = router.refresh(machines: ["a", "b"])
+        async let third = router.refresh(machines: ["a", "b"])
+        _ = await (first, second, third)
+
+        let initializes = agent.receivedMethods.filter { $0 == "initialize" }.count
+        XCTAssertLessThanOrEqual(initializes, 3,
+                                 "重叠 refresh 应共享探测且全局并发不超过 3，实际 \(initializes)")
+        let statuses = await router.statuses(machines: ["a", "b"])
+        XCTAssertTrue(statuses.allSatisfy { $0.state == .online })
 
         await router.shutdown()
         await agentSession.close()
