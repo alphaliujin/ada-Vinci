@@ -1,4 +1,5 @@
 import XCTest
+import Combine
 @testable import AdaLocalUI
 import AdaLocalCore
 
@@ -45,6 +46,70 @@ final class LocalAppModelTests: XCTestCase {
         XCTAssertTrue(tracker.stoppedIDs.contains(1))
         XCTAssertNil(model.runtimeError)
         XCTAssertNil(model.configError)
+    }
+
+    // MARK: - 刷新去重
+
+    func testRefreshSkipsPublishingWhenDaemonStateUnchanged() async throws {
+        let (model, daemon, directory) = try await makeModelWithFakeDaemon()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // 等到首次 refresh 已把 connected 状态发布出去，进入稳定态。
+        try await waitUntil(timeout: .seconds(10)) { model.relayStatus.state == .connected }
+
+        var emissions = 0
+        let cancellable = model.objectWillChange.sink { _ in emissions += 1 }
+        defer { cancellable.cancel() }
+
+        let baseline = daemon.observedStatusCalls
+        // 自动刷新循环每 500ms 一个 tick：再跑约 10 个 tick，期间 daemon 状态不变。
+        try await waitUntil(timeout: .seconds(20)) {
+            daemon.observedStatusCalls >= baseline + 10
+        }
+        try await Task.sleep(for: .milliseconds(100))
+
+        XCTAssertLessThanOrEqual(emissions, 2,
+                                 "daemon 状态未变化时，刷新不应每个 tick 都发布 objectWillChange")
+    }
+
+    func testRefreshPublishesAndUpdatesWhenDaemonStateChanges() async throws {
+        let (model, daemon, directory) = try await makeModelWithFakeDaemon()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try await waitUntil(timeout: .seconds(10)) { model.relayStatus.state == .connected }
+
+        var emissions = 0
+        let cancellable = model.objectWillChange.sink { _ in emissions += 1 }
+        defer { cancellable.cancel() }
+
+        let baseline = daemon.observedStatusCalls
+        daemon.setState(RelayStatus(state: .reconnecting, lastError: "probe failed"),
+                        logs: ["relay: reconnecting"])
+
+        try await waitUntil(timeout: .seconds(10)) {
+            model.relayStatus.state == .reconnecting
+                && model.logs == ["relay: reconnecting"]
+                && daemon.observedStatusCalls > baseline
+        }
+        XCTAssertGreaterThanOrEqual(emissions, 1)
+        XCTAssertEqual(model.relayStatus.lastError, "probe failed")
+    }
+
+    private func makeModelWithFakeDaemon() async throws
+        -> (model: LocalAppModel, daemon: FakeDaemon, directory: URL) {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AdaLocalUI-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let configURL = directory.appendingPathComponent("config.json")
+        try LocalConfigStore.save(
+            LocalFileConfig(relayURL: "ws://127.0.0.1:9", clientToken: "test-token",
+                            machines: [], forwards: []),
+            to: configURL)
+
+        let tracker = DaemonTracker()
+        let daemon = FakeDaemon(id: tracker.allocate(), tracker: tracker, gate: nil)
+        let factory: @Sendable (LocalFileConfig, URL) -> any LocalDaemonRunning = { _, _ in daemon }
+        let model = LocalAppModel(configURL: configURL, daemonFactory: factory)
+        try await waitUntil(timeout: .seconds(10)) { tracker.liveIDs.contains(daemon.id) }
+        return (model, daemon, directory)
     }
 
     private func waitUntil(timeout: Duration = .seconds(5),
@@ -116,6 +181,11 @@ private final class FakeDaemon: LocalDaemonRunning, @unchecked Sendable {
     let id: Int
     private let tracker: DaemonTracker
     private let gate: StartGate?
+    /// 刷新去重测试需要可变的 daemon 状态与轮询计数。
+    private let stateLock = NSLock()
+    private var currentStatus = RelayStatus(state: .connected)
+    private var currentLogs: [String] = []
+    private var statusCalls = 0
 
     init(id: Int, tracker: DaemonTracker, gate: StartGate?) {
         self.id = id
@@ -131,11 +201,33 @@ private final class FakeDaemon: LocalDaemonRunning, @unchecked Sendable {
 
     func stop() async { tracker.markStopped(id) }
 
-    func status() async -> RelayStatus { RelayStatus(state: .connected) }
+    func status() async -> RelayStatus {
+        stateLock.lock(); defer { stateLock.unlock() }
+        statusCalls += 1
+        return currentStatus
+    }
+
+    /// 每次 refresh 会恰好调用一次 status()，可作为 tick 计数。
+    var observedStatusCalls: Int {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return statusCalls
+    }
+
+    func setState(_ status: RelayStatus, logs: [String]) {
+        stateLock.lock()
+        currentStatus = status
+        currentLogs = logs
+        stateLock.unlock()
+    }
+
     func machineStatuses() async -> [MachineStatus] { [] }
     func refreshMachines() async {}
     func forwardsSnapshot() async -> [ForwardStatus] { [] }
-    func logs() -> [String] { [] }
+
+    func logs() -> [String] {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return currentLogs
+    }
 
     func addForward(_ cfg: ForwardConfig) async throws -> ForwardStatus {
         ForwardStatus(listenPort: cfg.listenPort, machine: cfg.machine,

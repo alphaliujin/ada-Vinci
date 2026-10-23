@@ -85,8 +85,11 @@ public final class AgentViewModel: ObservableObject {
 
     private func refresh() async {
         guard let agent else { return }
-        status = await agent.status()
-        logs = agent.logs.snapshot()
+        // 值未变化时不写 @Published，避免 500ms 轮询空转触发菜单栏重绘。
+        let status = await agent.status()
+        if status != self.status { self.status = status }
+        let logs = agent.logs.snapshot()
+        if logs != self.logs { self.logs = logs }
     }
 
     private static func runtimeMessage(for error: Error) -> String {

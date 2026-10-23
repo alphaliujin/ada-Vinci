@@ -179,15 +179,17 @@ public final class LocalAppModel: ObservableObject {
         guard let daemon else { return }
         let status = await daemon.status()
         guard self.daemon === daemon else { return }
-        relayStatus = status
+        // 500ms 轮询下状态通常不变：仅在值变化时写 @Published，
+        // 避免每 tick 都触发 SwiftUI 菜单栏重绘。
+        if status != relayStatus { relayStatus = status }
         let machines = await daemon.machineStatuses()
         guard self.daemon === daemon else { return }
-        self.machines = machines
+        if machines != self.machines { self.machines = machines }
         let forwards = await daemon.forwardsSnapshot()
         guard self.daemon === daemon else { return }
-        self.forwards = forwards
+        if forwards != self.forwards { self.forwards = forwards }
         let logs = daemon.logs()
         guard self.daemon === daemon else { return }
-        self.logs = logs
+        if logs != self.logs { self.logs = logs }
     }
 }
