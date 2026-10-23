@@ -50,7 +50,10 @@ func (c *Channel) Write(p []byte) (int, error) {
 		if err != nil {
 			return total, err
 		}
-		if err := c.sess.sendFrame(Frame{Kind: KindData, Channel: c.id, Payload: cloneBytes(p[:n])}); err != nil {
+		// 无需预拷贝：sendFrame 同步执行 Encode（独立分配）并经 sendMu
+		// 串行发送；两个 Transport 实现均不保留入参（WS 契约见 ws.go，
+		// pipeTransport.Send 自行拷贝）。
+		if err := c.sess.sendFrame(Frame{Kind: KindData, Channel: c.id, Payload: p[:n]}); err != nil {
 			return total, err
 		}
 		p = p[n:]
@@ -58,8 +61,6 @@ func (c *Channel) Write(p []byte) (int, error) {
 	}
 	return total, nil
 }
-
-func cloneBytes(b []byte) []byte { return append([]byte(nil), b...) }
 
 // waitCredit 预支最多 min(want, 剩余, MaxPayload) 字节预算。
 func (c *Channel) waitCredit(want int) (int, error) {
