@@ -222,35 +222,137 @@ public final class UnixListener: @unchecked Sendable {
     }
 }
 
-public actor UnixConnection {
-    private let handle: FileHandle
-    private var buffer = Data()
-    private var iterator: AsyncStream<Data>.Iterator
-    private let continuation: AsyncStream<Data>.Continuation
+/// 单消费者按需读的唤醒闸门：UnixConnection（actor）与 DispatchSourceRead
+/// 事件回调共享的线程安全等待者队列。事件回调只负责取出并唤醒一个等待者
+/// （不读数据），真正的 recv 由被唤醒的等待者回到 actor 上执行，避免跨隔离
+/// 域数据竞争。无等待者时挂起 source：内核缓冲积满后对端 write 阻塞，形成
+/// 真实背压；下一个等待者注册时再恢复。
+private final class UnixReadGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiters: [UUID: CheckedContinuation<Data?, Never>] = [:]
+    private var source: DispatchSourceRead?
+    private var suspended = true  // source 创建即挂起，首个等待者注册时恢复
+    private var closed = false
 
-    public init(handle: FileHandle) {
-        self.handle = handle
-        let (stream, cont) = AsyncStream<Data>.makeStream()
-        self.iterator = stream.makeAsyncIterator()
-        self.continuation = cont
-        handle.readabilityHandler = { h in
-            let data = h.availableData
-            if data.isEmpty {
-                h.readabilityHandler = nil
-                cont.finish()
-            } else {
-                cont.yield(data)
-            }
+    func setSource(_ source: DispatchSourceRead) {
+        lock.lock(); self.source = source; lock.unlock()
+    }
+
+    /// 注册等待者。返回 false 表示连接已关闭，调用方应立即以 nil（EOF）恢复。
+    func register(_ id: UUID, _ continuation: CheckedContinuation<Data?, Never>) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if closed { return false }
+        waiters[id] = continuation
+        if suspended {
+            suspended = false
+            source?.resume()
+        }
+        return true
+    }
+
+    /// DispatchSourceRead 事件回调（actor 外）：唤醒一个等待者；
+    /// 等待者清空时挂起 source，停止接收事件。
+    func signalReadable() {
+        var toResume: CheckedContinuation<Data?, Never>?
+        lock.lock()
+        if let first = waiters.first {
+            waiters.removeValue(forKey: first.key)
+            toResume = first.value
+        }
+        if waiters.isEmpty && !suspended {
+            suspended = true
+            source?.suspend()
+        }
+        lock.unlock()
+        toResume?.resume(returning: Data())  // 空 Data = “可读，回去 recv”
+    }
+
+    /// close()：取消 source，以 nil（EOF）唤醒全部等待者。
+    /// 释放 source 前必须先平衡挂起计数（dispatch 禁止释放仍挂起的对象）。
+    func close() {
+        lock.lock()
+        closed = true
+        let source = self.source
+        self.source = nil
+        let wasSuspended = suspended
+        suspended = false
+        let waiters = self.waiters
+        self.waiters.removeAll()
+        lock.unlock()
+        if let source {
+            if wasSuspended { source.resume() }
+            source.cancel()
+        }
+        for continuation in waiters.values {
+            continuation.resume(returning: nil)
         }
     }
 
-    // `AsyncStream.Iterator.next()` is mutating+async, which Swift 6 forbids on an
-    // actor-isolated stored property. Copy it into a local, await there, write back.
-    private func nextChunk() async -> Data? {
-        var current = iterator
-        let chunk = await current.next()
-        iterator = current
-        return chunk
+    /// deinit 兜底：仅取消 source。不唤醒等待者——有等待者时调用方任务必然
+    /// 持有 actor，deinit 不可能发生。
+    func cancelSource() {
+        lock.lock()
+        let source = self.source
+        self.source = nil
+        let wasSuspended = suspended
+        suspended = false
+        lock.unlock()
+        if let source {
+            if wasSuspended { source.resume() }
+            source.cancel()
+        }
+    }
+}
+
+public actor UnixConnection {
+    private let handle: FileHandle
+    private let gate = UnixReadGate()
+    private var buffer = Data()
+    private var pendingEOF = false
+    private var isClosed = false
+
+    public init(handle: FileHandle) {
+        self.handle = handle
+        let source = DispatchSource.makeReadSource(
+            fileDescriptor: handle.fileDescriptor,
+            queue: DispatchQueue(label: "ada.local.unix.read.\(handle.fileDescriptor)"))
+        gate.setSource(source)
+        source.setEventHandler { [gate] in
+            gate.signalReadable()
+        }
+        // 不 resume：无读取需求时保持挂起，内核缓冲积满即对端背压。
+    }
+
+    deinit {
+        // 未经 close() 直接丢弃连接时，取消 source 释放事件注册与队列。
+        gate.cancelSource()
+    }
+
+    /// 等待可读事件；被唤醒后在 actor 上执行 recv（每次最多 64 KiB）。
+    /// 返回 nil 表示 EOF/已关闭，空 Data 表示虚假唤醒（调用方重新等待）。
+    private func waitAndRead() async throws -> Data? {
+        let id = UUID()
+        let wake: Data? = await withCheckedContinuation { continuation in
+            if !gate.register(id, continuation) {
+                continuation.resume(returning: nil)
+            }
+        }
+        guard wake != nil else { return nil }
+        guard !isClosed else { return nil }  // close 抢先于被唤醒的 recv
+        return try recvChunk()
+    }
+
+    private func recvChunk() throws -> Data? {
+        var chunk = [UInt8](repeating: 0, count: 64 * 1024)
+        while true {
+            let n = Darwin.recv(handle.fileDescriptor, &chunk, chunk.count, MSG_DONTWAIT)
+            if n > 0 { return Data(chunk[0..<n]) }
+            if n == 0 { return nil }
+            if errno == EINTR { continue }
+            if errno == EAGAIN || errno == EWOULDBLOCK { return Data() }
+            throw UnixSocketError.systemCall("recv", errno)
+        }
     }
 
     public func readLine(maxLine: Int = 1 << 20) async throws -> Data? {
@@ -262,12 +364,18 @@ public actor UnixConnection {
                 return line
             }
             if buffer.count > maxLine { throw UnixSocketError.lineTooLong }
-            guard let chunk = await nextChunk() else {
+            if pendingEOF || isClosed {
                 guard !buffer.isEmpty else { return nil }
                 let line = buffer
                 buffer.removeAll()
                 return line
             }
+            let chunk = try await waitAndRead()
+            guard let chunk else {
+                pendingEOF = true
+                continue
+            }
+            if chunk.isEmpty { continue }  // 虚假唤醒
             buffer.append(chunk)
         }
     }
@@ -283,8 +391,9 @@ public actor UnixConnection {
     }
 
     public func close() {
-        handle.readabilityHandler = nil
-        continuation.finish()
+        guard !isClosed else { return }
+        isClosed = true
+        gate.close()
         try? handle.close()
     }
 }
