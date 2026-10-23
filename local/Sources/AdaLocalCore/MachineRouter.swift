@@ -174,9 +174,11 @@ public actor MachineRouter: MachineRouting {
     }
 
     /// 探测结果提交：仅当期间没有建立（或正在建立）会话时才写状态，
-    /// 迟到的探测失败不得把已建立会话的机器改判离线。
+    /// 迟到的探测失败不得把已建立会话的机器改判离线；
+    /// shutdown 后完成的探测不得复活已被清空的状态。
     private func commitProbe(name: String, outcome: OnlineState) {
         probeInFlight[name] = nil
+        guard !stopped else { return }
         if sessions[name] == nil && opening[name] == nil {
             states[name] = outcome
         }
@@ -197,6 +199,7 @@ public actor MachineRouter: MachineRouting {
         for (_, session) in sessions { await session.close() }
         sessions.removeAll()
         opening.removeAll()
+        probeInFlight.removeAll()
         lastUsed.removeAll()
         states.removeAll()
     }

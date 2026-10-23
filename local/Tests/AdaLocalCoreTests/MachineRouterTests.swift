@@ -426,4 +426,27 @@ final class MachineRouterTests: XCTestCase {
         await router.shutdown()
         await agentSession.close()
     }
+
+    /// shutdown 时探测仍在飞：探测随后成功完成也不得复活已被清空的状态。
+    func testShutdownDuringProbeDoesNotResurrectState() async throws {
+        let agent = ScriptedMCPAgent(initDelay: .milliseconds(300))
+        let (clientTr, agentSession) = await startAgent(agent)
+        let router = MachineRouter(relay: SharedSessionOpening(transport: clientTr),
+                                   idleTimeout: .seconds(60))
+
+        let refreshTask = Task { await router.refresh(machines: ["m"]) }
+        let arrived = await waitUntil { agent.receivedMethods.contains("initialize") }
+        XCTAssertTrue(arrived, "探测 initialize 未到达 agent")
+
+        // 探测仍在飞（agent 侧延迟 300ms 才回 initialize）时 shutdown。
+        await router.shutdown()
+        await refreshTask.value
+
+        let statuses = await router.statuses(machines: ["m"])
+        XCTAssertEqual(statuses.first?.state, .unknown,
+                       "shutdown 后完成的探测不得复活状态")
+        XCTAssertEqual(statuses.first?.channels, 0)
+
+        await agentSession.close()
+    }
 }
