@@ -30,14 +30,16 @@ public actor Session {
 
     // 每个等待调用持有独立 token：超时或 PONG 只能恢复属于本次调用的等待者，
     // 不会跨调用恢复或丢失 continuation。预期用法仍是单个事件消费循环，
-    // 但并发重叠调用也是安全的。
-    private var eventWaiters: [(id: UUID, continuation: CheckedContinuation<SessionEventResult, Never>)] = []
+    // 但并发重叠调用也是安全的。timer 在事件/PONG 送达或会话关闭时取消，
+    // 否则会睡满超时并强持有 Session（长超时下延迟释放）。
+    private var eventWaiters: [(id: UUID, continuation: CheckedContinuation<SessionEventResult, Never>, timer: Task<Void, Never>?)] = []
     private var pingWaiters: [PingWaiter] = []
     private var closeWaiters: [CheckedContinuation<Void, Never>] = []
 
     private struct PingWaiter {
         let id: UUID
         let continuation: CheckedContinuation<Void, Error>
+        var timer: Task<Void, Never>?
     }
 
     public init(transport: Transport, role: Role, handler: Handler?) {
@@ -76,8 +78,8 @@ public actor Session {
         if closed { return .closed }
         let token = UUID()
         return await withCheckedContinuation { (cont: CheckedContinuation<SessionEventResult, Never>) in
-            eventWaiters.append((id: token, continuation: cont))
-            Task { try? await Task.sleep(for: timeout); self.eventTimeout(token) }
+            let timer = Task { try? await Task.sleep(for: timeout); self.eventTimeout(token) }
+            eventWaiters.append((id: token, continuation: cont, timer: timer))
         }
     }
 
@@ -85,14 +87,14 @@ public actor Session {
         if closed { throw failure ?? SessionError.closed }
         let token = UUID()
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            pingWaiters.append(PingWaiter(id: token, continuation: cont))
+            let timer = Task { try? await Task.sleep(for: timeout); self.pingTimeout(token) }
+            pingWaiters.append(PingWaiter(id: token, continuation: cont, timer: timer))
             Task {
                 do {
                     let payload = Data((0..<8).map { _ in UInt8.random(in: 0...255) })
                     try await self.sender.send(Frame(kind: .ping, payload: payload).encode())
                 } catch { self.failPing(token, error) }
             }
-            Task { try? await Task.sleep(for: timeout); self.pingTimeout(token) }
         }
     }
 
@@ -195,7 +197,10 @@ public actor Session {
             // §4：任意 channel-0 PONG 都是存活信号（Go proto.Session 同样只看通道），
             // 不校验 payload 是否回显本端 PING nonce；恢复全部在途等待者。
             guard frame.channel == 0 else { return }
-            for waiter in pingWaiters { waiter.continuation.resume() }
+            for waiter in pingWaiters {
+                waiter.timer?.cancel()
+                waiter.continuation.resume()
+            }
             pingWaiters.removeAll()
         case .event:
             guard frame.channel == 0 else {
@@ -203,6 +208,7 @@ public actor Session {
             }
             if !eventWaiters.isEmpty {
                 let waiter = eventWaiters.removeFirst()
+                waiter.timer?.cancel()
                 waiter.continuation.resume(returning: .event(frame.payload))
             } else {
                 pendingEvents.append(frame.payload)
@@ -227,6 +233,9 @@ public actor Session {
     private func resumePing(_ token: UUID, with error: Error) {
         guard let index = pingWaiters.firstIndex(where: { $0.id == token }) else { return }
         let waiter = pingWaiters.remove(at: index)
+        // 计时任务自身触发（pingTimeout）时 cancel 是空操作；PONG / 发送失败 /
+        // 会话关闭路径取消可避免任务睡满超时并强持有 Session。
+        waiter.timer?.cancel()
         waiter.continuation.resume(throwing: error)
     }
 
@@ -241,11 +250,13 @@ public actor Session {
         let eventWaiters = self.eventWaiters
         self.eventWaiters.removeAll()
         for waiter in eventWaiters {
+            waiter.timer?.cancel()
             waiter.continuation.resume(returning: .closed)
         }
         let pingWaiters = self.pingWaiters
         self.pingWaiters.removeAll()
         for waiter in pingWaiters {
+            waiter.timer?.cancel()
             waiter.continuation.resume(throwing: error ?? SessionError.closed)
         }
         let closeWaiters = self.closeWaiters

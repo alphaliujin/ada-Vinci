@@ -248,6 +248,9 @@ private func listDir(_ raw: Data) throws -> [String: Any] {
     } catch {
         throw notFound(path)
     }
+    // 批量条目共享单个 formatter：ISO8601DateFormatter 构造开销大，逐条目
+    // 构造在长目录下被放大；复用限制在本调用内（formatter 非线程安全）。
+    let formatter = rfc3339Formatter()
     var entries: [[String: Any]] = []
     for name in names.sorted(by: byteWiseLess) {
         let full = (path as NSString).appendingPathComponent(name)
@@ -258,7 +261,7 @@ private func listDir(_ raw: Data) throws -> [String: Any] {
             "name": name,
             "size": Int(st.st_size),
             "isDir": (st.st_mode & S_IFMT) == S_IFDIR,
-            "modTime": rfc3339(Double(st.st_mtimespec.tv_sec)),
+            "modTime": formatter.string(from: Date(timeIntervalSince1970: Double(st.st_mtimespec.tv_sec))),
         ])
     }
     return ["entries": entries]
@@ -304,11 +307,17 @@ private func deletePath(_ raw: Data) throws -> [String: Any] {
     return ["deleted": true]
 }
 
-private func rfc3339(_ interval: TimeInterval) -> String {
+/// ISO8601DateFormatter 非线程安全，因此不设全局共享实例：单条目场景
+/// （file_stat / rfc3339）每次构造，批量场景（listDir）在单次调用内复用。
+private func rfc3339Formatter() -> ISO8601DateFormatter {
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime]
     formatter.timeZone = TimeZone(identifier: "UTC")
-    return formatter.string(from: Date(timeIntervalSince1970: interval))
+    return formatter
+}
+
+private func rfc3339(_ interval: TimeInterval) -> String {
+    rfc3339Formatter().string(from: Date(timeIntervalSince1970: interval))
 }
 
 /// 与 Go `fs.FileMode.String()` 对齐：按 d a l T L D p S u g c t ? 的顺序

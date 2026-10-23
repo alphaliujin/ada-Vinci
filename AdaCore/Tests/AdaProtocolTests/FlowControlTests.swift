@@ -209,6 +209,40 @@ final class FlowControlTests: XCTestCase {
 
     // MARK: - Review fix round 1：关闭后的生命周期安全
 
+    /// 事件送达后计时任务必须被取消：否则任务睡满超时并强持有 Session，
+    /// 长超时（agent 用 86400s）下会话延迟释放。这里用 5s 超时 + 事件即达，
+    /// 断言弱引用在远短于超时的时间内（2s 界）变为 nil。
+    func testEventDeliveryCancelsTimerAndReleasesSession() async throws {
+        let (ta, tb) = await PipeTransport.pair()
+        var session: Session? = Session(transport: ta, role: .initiator, handler: nil)
+        let weakSession = WeakRef(session)
+        let gotEvent = expectation(description: "event delivered")
+
+        Task {
+            switch await session!.nextEvent(timeout: .seconds(5)) {
+            case .event(let data):
+                XCTAssertEqual(data, Data("ev".utf8))
+            default:
+                XCTFail("应收到事件而非超时/关闭")
+            }
+            gotEvent.fulfill()
+        }
+        // 让等待者先注册，再投递事件。
+        try? await Task.sleep(for: .milliseconds(50))
+        try await tb.send(Frame(kind: .event, channel: 0, payload: Data("ev".utf8)).encode())
+        await fulfillment(of: [gotEvent], timeout: 2)
+
+        await session!.close()
+        session = nil
+
+        let start = ContinuousClock.now
+        while weakSession.value != nil, ContinuousClock.now - start < .seconds(2) {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNil(weakSession.value, "计时任务未被取消，Session 未在超时前释放")
+        _ = tb
+    }
+
     func testOpenChannelAfterCloseThrowsSessionClosed() async throws {
         let (ta, tb) = await PipeTransport.pair()
         let session = Session(transport: ta, role: .initiator, handler: nil)

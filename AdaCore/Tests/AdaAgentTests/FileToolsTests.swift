@@ -201,6 +201,42 @@ final class FileToolsTests: XCTestCase {
         try? FileManager.default.removeItem(atPath: dir)
     }
 
+    /// 批量条目复用单个 ISO8601DateFormatter：3 个条目的 modTime 都必须是
+    /// RFC3339（UTC，秒级，以 Z 结尾）且与实际 mtime 一致。
+    func testFileListBatchModTime() async throws {
+        let dir = try tempDir()
+        addTeardownBlock { try? FileManager.default.removeItem(atPath: dir) }
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            try Data(name.utf8).write(to: URL(fileURLWithPath: dir + "/" + name))
+        }
+        let list = try await call("file_list", ["path": dir])
+        let entries = list["entries"] as! [[String: Any]]
+        XCTAssertEqual(entries.count, 3)
+        XCTAssertEqual(Set(entries.map { $0["name"] as! String }), ["a.txt", "b.txt", "c.txt"])
+
+        let parser = ISO8601DateFormatter()
+        parser.formatOptions = [.withInternetDateTime]
+        parser.timeZone = TimeZone(identifier: "UTC")
+        let pattern = #"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$"#
+        for entry in entries {
+            guard let name = entry["name"] as? String,
+                  let modTime = entry["modTime"] as? String else {
+                XCTFail("条目缺 name/modTime")
+                continue
+            }
+            XCTAssertNotNil(modTime.range(of: pattern, options: .regularExpression),
+                            "modTime 非 RFC3339（UTC）格式: \(modTime)")
+            guard let date = parser.date(from: modTime) else {
+                XCTFail("modTime 无法按 ISO8601 解析: \(modTime)")
+                continue
+            }
+            // 与文件实际 mtime 的整秒部分一致（格式化丢失亚秒精度）。
+            let attrs = try FileManager.default.attributesOfItem(atPath: dir + "/" + name)
+            let expected = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            XCTAssertEqual(date.timeIntervalSince1970, expected.rounded(.down), accuracy: 1.0)
+        }
+    }
+
     func testDeleteEmptyDirectorySucceeds() async throws {
         let dir = try tempDir()
         let empty = dir + "/empty"
