@@ -73,7 +73,7 @@ func TestInitialize(t *testing.T) {
 		t.Fatalf("protocolVersion: %v", res["protocolVersion"])
 	}
 	si := res["serverInfo"].(map[string]any)
-	if si["name"] != "ada-agent" {
+	if si["name"] != "agent" {
 		t.Fatalf("serverInfo: %v", si)
 	}
 }

@@ -333,7 +333,7 @@ func TestAcceptRoutesExec(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取 initialize 响应: %v", err)
 	}
-	if !strings.Contains(line, `"result"`) || !strings.Contains(line, `"ada-agent"`) {
+	if !strings.Contains(line, `"result"`) || !strings.Contains(line, `"agent"`) {
 		t.Fatalf("initialize 响应: %s", line)
 	}
 }

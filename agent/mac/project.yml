@@ -1,0 +1,75 @@
+name: AgentMac
+options:
+  bundleIdPrefix: com.ada-vinci
+  deploymentTarget:
+    macOS: "14.0"
+packages:
+  AdaCore:
+    path: ../../AdaCore
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "-"
+    PROVISIONING_PROFILE_SPECIFIER: ""
+targets:
+  AgentMacUI:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Sources/AgentMacUI
+    dependencies:
+      - package: AdaCore
+        product: AgentMac
+      - package: AdaCore
+        product: AdaTransport
+    settings:
+      base:
+        PRODUCT_MODULE_NAME: AgentMacUI
+        PRODUCT_BUNDLE_IDENTIFIER: com.ada-vinci.agent-mac-ui
+  AgentMacApp:
+    type: application
+    platform: macOS
+    productName: agent-mac
+    sources:
+      - path: Sources/AgentMacApp
+        excludes:
+          - Info.plist
+    dependencies:
+      - target: AgentMacUI
+      - package: AdaCore
+        product: AgentMac
+      - package: AdaCore
+        product: AdaTransport
+    settings:
+      base:
+        PRODUCT_NAME: agent-mac
+        PRODUCT_MODULE_NAME: AgentMacApp
+        PRODUCT_BUNDLE_IDENTIFIER: com.ada-vinci.agent-mac
+        INFOPLIST_FILE: Sources/AgentMacApp/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_HARDENED_RUNTIME: NO
+  AgentMacUITests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/AgentMacUITests
+    dependencies:
+      - target: AgentMacUI
+      - package: AdaCore
+        product: AgentMac
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.ada-vinci.agent-mac-ui-tests
+schemes:
+  AgentMacApp:
+    build:
+      targets:
+        AgentMacApp: all
+        AgentMacUITests: [test]
+    test:
+      targets:
+        - AgentMacUITests

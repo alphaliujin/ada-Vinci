@@ -11,7 +11,7 @@
 
 ### 配置
 
-exe 同目录 `ada-agent.json`：
+exe 同目录 `agent-win.json` / `agent-linux.json`（旧名 `ada-agent.json` 自动兼容）：
 
 ```json
 {"relayURL": "https://your-relay.example.com", "token": "机器token", "name": "web-server"}
@@ -24,19 +24,25 @@ exe 同目录 `ada-agent.json`：
 Windows（无控制台窗口）：
 
 ```bash
-GOOS=windows GOARCH=amd64 go build -ldflags "-H=windowsgui -X github.com/alpha/ada-vinci/internal/agent.Version=$(git describe --tags --always)" -o ada-agent.exe ./agent/windows
+GOOS=windows GOARCH=amd64 go build -ldflags "-H=windowsgui -X github.com/alpha/ada-vinci/internal/agent.Version=$(git describe --tags --always)" -o agent-win.exe ./agent/win
 ```
 
 Linux：
 
 ```bash
-GOOS=linux GOARCH=amd64 go build -ldflags "-X github.com/alpha/ada-vinci/internal/agent.Version=$(git describe --tags --always)" -o ada-agent ./agent/linux
+GOOS=linux GOARCH=amd64 go build -ldflags "-X github.com/alpha/ada-vinci/internal/agent.Version=$(git describe --tags --always)" -o agent-linux ./agent/linux
 ```
 
 ### 运行
 
-- Windows：双击或命令行启动；日志见窗口与同目录 `ada-agent.log`
-- Linux：`./ada-agent`；SSH 会话掉线即退出，持久运行建议 `tmux` 或 `systemd --user`
+- Windows：双击或命令行启动；日志见窗口与同目录 `agent-win.log`
+- Linux：`./agent-linux`；SSH 会话掉线即退出，持久运行建议 `tmux` 或 `systemd --user`
+
+### 升级与迁移
+
+- Windows/Linux：直接替换二进制即可；新版本优先读 `agent-win.json` / `agent-linux.json`，找不到会回退旧的 `ada-agent.json`。
+- macOS：先退出并移除旧 `AdaAgent.app`（同名机器会互相顶替），再放入 `agent-mac.app`；首次启动自动把旧配置复制到 `Application Support/agent-mac/` 并保持 0600。
+- 仓库外的 systemd unit、Windows 快捷方式、tmux 启动命令里的 `ada-agent` / `ada-agent.log` 需人工改为新名。
 
 ### MCP 工具
 
@@ -61,20 +67,20 @@ exec（流式）/ file_read / file_write / file_edit / file_list / file_stat / f
 ### Swift 核心（AdaCore）
 
     cd AdaCore && swift test
-    swift build --product adacore-agent
+    swift build --product agent-mac-cli
 
 互操作测试（macOS，需 Swift 6 工具链）：
 
     go test -tags interop ./relay -run TestSwiftInterop -v
 
-### macOS Agent（AdaAgent.app）
+### macOS Agent（agent-mac.app）
 
-配置：`~/Library/Application Support/AdaAgent/config.json`（600）：
+配置：`~/Library/Application Support/agent-mac/config.json`（600）：
 
 ```bash
-mkdir -p "$HOME/Library/Application Support/AdaAgent"
+mkdir -p "$HOME/Library/Application Support/agent-mac"
 # 创建 config.json 后收紧权限
-chmod 600 "$HOME/Library/Application Support/AdaAgent/config.json"
+chmod 600 "$HOME/Library/Application Support/agent-mac/config.json"
 ```
 
 ```json
@@ -83,8 +89,10 @@ chmod 600 "$HOME/Library/Application Support/AdaAgent/config.json"
 
 构建（需要 Xcode 27 + xcodegen）：
 
-    ./scripts/build-macos-agent.sh
-    open build/macos-agent/Build/Products/Release/AdaAgent.app
+    ./scripts/build-agent-mac.sh
+    open build/agent-mac/Build/Products/Release/agent-mac.app
+
+从旧版 `AdaAgent.app` 升级时，先退出并移除旧应用（同名机器会互相顶替）；首次启动会把 `Application Support/AdaAgent/config.json` 复制到 `agent-mac/` 并保持 0600。
 
 手工验收（另开终端，需 client token）：
 

@@ -97,7 +97,7 @@ public actor LocalMCPServer {
             await handleDirect(req)
         }
         readerFinished = true
-        // 读端结束＝客户端已断开：在途调用的响应无处投递。对齐 AdaAgent
+        // 读端结束＝客户端已断开：在途调用的响应无处投递。对齐 AgentMac
         // MCPServer 的 EOF 语义——取消所有在途 task，不让它们在连接死亡后
         // 继续占用会话。远端执行必须经 router.cancel(token) 才会真正终止
         // （task.cancel 不会传播到机器会话的读循环）；cancel 只作用于该

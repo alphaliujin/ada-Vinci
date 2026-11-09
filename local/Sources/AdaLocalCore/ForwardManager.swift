@@ -180,7 +180,7 @@ private final class ResumeGate: @unchecked Sendable {
     }
 }
 
-/// 把已接受的本地 TCP 连接桥接到协议通道（语义对齐 AdaAgent/Forward.swift）：
+/// 把已接受的本地 TCP 连接桥接到协议通道（语义对齐 AgentMac/Forward.swift）：
 /// - 通道 → TCP：读到 EOF 后发送 FIN（半关闭，仍可接收回声）；读到 `CloseError`
 ///   记为对端关闭并取消连接。
 /// - TCP → 通道：读到 EOF 后以 NORMAL 关闭通道；读错误若因对端 CLOSE 触发

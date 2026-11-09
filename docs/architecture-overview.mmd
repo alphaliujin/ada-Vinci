@@ -23,7 +23,7 @@ flowchart LR
 
     subgraph REMOTE["远端计算机（零入站端口）"]
         direction TB
-        subgraph AGENTS["ada-agent（按平台）"]
+        subgraph AGENTS["agent-win / agent-linux / agent-mac"]
             direction TB
             AGWIN["Windows ✓<br/>Go + Win32 窗口"]
             AGLIN["Linux ✓<br/>Go + TUI"]

@@ -2,7 +2,7 @@
 
 package main
 
-// Go relay ↔ Swift agent：构建 Swift 包、拉起 adacore-agent 子进程，
+// Go relay ↔ Swift agent：构建 Swift 包、拉起 agent-mac-cli 子进程，
 // 用现有 Go MCP 客户端黑盒断言 exec/文件/转发/超时。
 // 运行：go test -tags interop ./relay -run TestSwiftInterop -v
 
@@ -26,7 +26,7 @@ var swiftAgentPath string
 var swiftBuildErr error
 var swiftMissing bool
 
-// buildSwiftAgent 构建一次 adacore-agent 可执行文件。
+// buildSwiftAgent 构建一次 agent-mac-cli 可执行文件。
 // swift 工具链缺失时跳过（macOS CI 之外的环境）；构建失败是真实缺陷，直接失败。
 func buildSwiftAgent(t *testing.T) string {
 	t.Helper()
@@ -39,7 +39,7 @@ func buildSwiftAgent(t *testing.T) string {
 		}
 		root := repoRoot(t)
 		build := exec.Command(swift, "build", "--package-path", filepath.Join(root, "AdaCore"),
-			"-c", "debug", "--product", "adacore-agent")
+			"-c", "debug", "--product", "agent-mac-cli")
 		build.Dir = root
 		if out, err := build.CombinedOutput(); err != nil {
 			swiftBuildErr = fmt.Errorf("swift build 失败: %v\n%s", err, out)
@@ -52,7 +52,7 @@ func buildSwiftAgent(t *testing.T) string {
 			swiftBuildErr = fmt.Errorf("swift build --show-bin-path 失败: %w", err)
 			return
 		}
-		swiftAgentPath = filepath.Join(strings.TrimSpace(string(out)), "adacore-agent")
+		swiftAgentPath = filepath.Join(strings.TrimSpace(string(out)), "agent-mac-cli")
 	})
 	if swiftMissing {
 		t.Skipf("跳过互操作测试: %v", swiftBuildErr)
@@ -81,7 +81,7 @@ func repoRoot(t *testing.T) string {
 	}
 }
 
-// startSwiftAgent 拉起真 adacore-agent 子进程并等到 relay 注册表出现该机器。
+// startSwiftAgent 拉起真 agent-mac-cli 子进程并等到 relay 注册表出现该机器。
 func startSwiftAgent(t *testing.T, r *testRelay) {
 	t.Helper()
 	path := buildSwiftAgent(t)
@@ -147,7 +147,7 @@ func TestSwiftInterop(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := dialMCP(t, ch)
-	m.initialize(1)
+	m.initialize(1, "agent-mac")
 
 	// exec：中文 + 退出码 + 流式输出
 	m.send(2, "tools/call", map[string]any{

@@ -166,7 +166,7 @@ func (c *mcpConn) collectNotification(m map[string]any, out map[string]string) {
 }
 
 // initialize 完成 MCP 握手并校验响应结构。
-func (c *mcpConn) initialize(id int) map[string]any {
+func (c *mcpConn) initialize(id int, serverName string) map[string]any {
 	c.t.Helper()
 	c.send(id, "initialize", map[string]any{"protocolVersion": "2025-06-18"})
 	resp := c.awaitResponse(id, map[string]string{})
@@ -178,8 +178,8 @@ func (c *mcpConn) initialize(id int) map[string]any {
 		c.t.Fatalf("initialize.protocolVersion = %v, want 2025-06-18", result["protocolVersion"])
 	}
 	info, _ := result["serverInfo"].(map[string]any)
-	if info == nil || info["name"] != "ada-agent" {
-		c.t.Fatalf("initialize 响应缺少 serverInfo.name=ada-agent: %v", resp)
+	if info == nil || info["name"] != serverName {
+		c.t.Fatalf("initialize 响应缺少 serverInfo.name=%s: %v", serverName, resp)
 	}
 	return result
 }
@@ -228,7 +228,7 @@ func TestIntegrationExecRoundtrip(t *testing.T) {
 	waitAgentCount(t, a, 1)
 
 	c := dialMCP(t, ch)
-	c.initialize(1)
+	c.initialize(1, "agent")
 
 	c.send(2, "tools/call", map[string]any{
 		"name": "exec",
@@ -286,7 +286,7 @@ func TestIntegrationFileRoundtripAndDetach(t *testing.T) {
 	want := base64.StdEncoding.EncodeToString(content)
 
 	c := dialMCP(t, ch)
-	c.initialize(1)
+	c.initialize(1, "agent")
 
 	c.send(2, "tools/call", map[string]any{
 		"name": "file_write",

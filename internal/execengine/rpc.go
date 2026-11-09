@@ -29,6 +29,9 @@ const mcpProtocolVersion = "2025-06-18"
 // （依赖方向 agent→execengine，execengine 不反向依赖 agent）。
 var AgentVersion = "0.1.0"
 
+// AgentName serverInfo 用；main 按平台覆盖（agent-win / agent-linux），测试默认 agent。
+var AgentName = "agent"
+
 // rpcError JSON-RPC 错误对象。
 type rpcError struct {
 	Code    int    `json:"code"`

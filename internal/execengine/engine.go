@@ -155,7 +155,7 @@ func (e *engine) dispatch(ctx context.Context, r rpcRequest) {
 		e.reply(r.ID, map[string]any{
 			"protocolVersion": mcpProtocolVersion,
 			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
-			"serverInfo":      map[string]any{"name": "ada-agent", "version": AgentVersion},
+			"serverInfo":      map[string]any{"name": AgentName, "version": AgentVersion},
 		}, nil)
 	case "ping":
 		e.reply(r.ID, map[string]any{}, nil)

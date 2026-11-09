@@ -14,6 +14,8 @@ type Config struct {
 	RelayURL string // base URL，如 https://relay.example.com
 	Token    string // 设备 token
 	Name     string // 机器名（注册用），缺省主机名
+
+	SourcePath string `json:"-"` // 实际读取的配置文件路径（启动日志用）
 }
 
 // Overrides 命令行覆盖项；非空字段覆盖配置文件同名字段。
@@ -24,12 +26,31 @@ type Overrides struct {
 	Name       string // -name
 }
 
-const configFileName = "ada-agent.json"
+// legacyConfigName 旧版统一配置名；新版本按可执行文件名命名，旧名仅作回退。
+const legacyConfigName = "ada-agent.json"
 
-func LoadConfig(exeDir string, o Overrides) (*Config, error) {
-	path := filepath.Join(exeDir, configFileName)
+// configName 默认配置名：与可执行文件同名、扩展名 .json（去掉 Windows 的 .exe）。
+func configName(exeName string) string {
+	base := strings.TrimSuffix(exeName, ".exe")
+	if base == "" {
+		base = "agent"
+	}
+	return base + ".json"
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+func LoadConfig(exeDir, exeName string, o Overrides) (*Config, error) {
+	path := filepath.Join(exeDir, configName(exeName))
 	if o.ConfigPath != "" {
 		path = o.ConfigPath
+	} else if !fileExists(path) {
+		if legacy := filepath.Join(exeDir, legacyConfigName); fileExists(legacy) {
+			path = legacy
+		}
 	}
 	var cfg Config
 	if b, err := os.ReadFile(path); err == nil {
@@ -49,7 +70,8 @@ func LoadConfig(exeDir string, o Overrides) (*Config, error) {
 		cfg.Name = o.Name
 	}
 	if cfg.RelayURL == "" || cfg.Token == "" {
-		return nil, fmt.Errorf("未找到配置文件 %s，且 -relay/-token 未同时提供；请在 exe 同目录创建 %s（relayURL/token/name）或用命令行参数覆盖", path, configFileName)
+		return nil, fmt.Errorf("未找到配置文件 %s，且 -relay/-token 未同时提供；请在 exe 同目录创建 %s（或旧名 %s）（relayURL/token/name）或用命令行参数覆盖",
+			path, configName(exeName), legacyConfigName)
 	}
 	if cfg.Name == "" {
 		h, err := os.Hostname()
@@ -58,6 +80,7 @@ func LoadConfig(exeDir string, o Overrides) (*Config, error) {
 		}
 		cfg.Name = h
 	}
+	cfg.SourcePath = path
 	return &cfg, nil
 }
 

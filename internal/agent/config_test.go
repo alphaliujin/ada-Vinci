@@ -7,17 +7,59 @@ import (
 	"testing"
 )
 
+func writeCfgNamed(t *testing.T, dir, name, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func writeCfg(t *testing.T, dir, content string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(dir, "ada-agent.json"), []byte(content), 0o644); err != nil {
+	writeCfgNamed(t, dir, "agent-win.json", content)
+}
+
+func TestLoadConfigUsesExeName(t *testing.T) {
+	dir := t.TempDir()
+	writeCfgNamed(t, dir, "agent-win.json", `{"relayURL":"https://r","token":"t"}`)
+	cfg, err := LoadConfig(dir, "agent-win.exe", Overrides{})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if !strings.HasSuffix(cfg.SourcePath, "agent-win.json") {
+		t.Fatalf("SourcePath=%q", cfg.SourcePath)
+	}
+}
+
+func TestLoadConfigFallsBackToLegacyName(t *testing.T) {
+	dir := t.TempDir()
+	writeCfgNamed(t, dir, "ada-agent.json", `{"relayURL":"https://r","token":"t"}`)
+	cfg, err := LoadConfig(dir, "agent-win.exe", Overrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(cfg.SourcePath, "ada-agent.json") {
+		t.Fatalf("SourcePath=%q", cfg.SourcePath)
+	}
+}
+
+func TestLoadConfigPrefersExeNameOverLegacy(t *testing.T) {
+	dir := t.TempDir()
+	writeCfgNamed(t, dir, "agent-win.json", `{"relayURL":"https://new","token":"new"}`)
+	writeCfgNamed(t, dir, "ada-agent.json", `{"relayURL":"https://old","token":"old"}`)
+	cfg, err := LoadConfig(dir, "agent-win.exe", Overrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.RelayURL != "https://new" {
+		t.Fatalf("应优先新配置，得到 %q", cfg.RelayURL)
 	}
 }
 
 func TestLoadConfigFromFile(t *testing.T) {
 	dir := t.TempDir()
 	writeCfg(t, dir, `{"relayURL":"https://relay.example.com","token":"tok","name":"win-box"}`)
-	cfg, err := LoadConfig(dir, Overrides{})
+	cfg, err := LoadConfig(dir, "agent-win", Overrides{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +71,7 @@ func TestLoadConfigFromFile(t *testing.T) {
 func TestLoadConfigOverrides(t *testing.T) {
 	dir := t.TempDir()
 	writeCfg(t, dir, `{"relayURL":"https://a.example.com","token":"file-tok"}`)
-	cfg, err := LoadConfig(dir, Overrides{Relay: "https://b.example.com", Token: "flag-tok"})
+	cfg, err := LoadConfig(dir, "agent-win", Overrides{Relay: "https://b.example.com", Token: "flag-tok"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +82,7 @@ func TestLoadConfigOverrides(t *testing.T) {
 
 func TestLoadConfigMissingFileWithOverrides(t *testing.T) {
 	dir := t.TempDir() // 无文件
-	cfg, err := LoadConfig(dir, Overrides{Relay: "https://r.example.com", Token: "t"})
+	cfg, err := LoadConfig(dir, "agent-win", Overrides{Relay: "https://r.example.com", Token: "t"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +93,7 @@ func TestLoadConfigMissingFileWithOverrides(t *testing.T) {
 
 func TestLoadConfigMissingAll(t *testing.T) {
 	dir := t.TempDir()
-	_, err := LoadConfig(dir, Overrides{})
+	_, err := LoadConfig(dir, "agent-win", Overrides{})
 	if err == nil {
 		t.Fatal("期望错误")
 	}
@@ -59,12 +101,15 @@ func TestLoadConfigMissingAll(t *testing.T) {
 	if !strings.Contains(err.Error(), want) {
 		t.Fatalf("错误应含 %q，得到 %v", want, err)
 	}
+	if !strings.Contains(err.Error(), "agent-win.json") {
+		t.Fatalf("错误应提示新配置名，得到 %v", err)
+	}
 }
 
 func TestLoadConfigNameDefaultsHostname(t *testing.T) {
 	dir := t.TempDir()
 	writeCfg(t, dir, `{"relayURL":"https://r.example.com","token":"t"}`)
-	cfg, err := LoadConfig(dir, Overrides{})
+	cfg, err := LoadConfig(dir, "agent-win", Overrides{})
 	if err != nil {
 		t.Fatal(err)
 	}

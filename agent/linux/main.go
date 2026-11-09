@@ -83,7 +83,7 @@ func (m model) View() string {
 
 func main() {
 	var o agent.Overrides
-	flag.StringVar(&o.ConfigPath, "config", "", "配置文件路径（默认 exe 同目录 ada-agent.json）")
+	flag.StringVar(&o.ConfigPath, "config", "", "配置文件路径（默认 exe 同名 .json；旧名 ada-agent.json 兼容）")
 	flag.StringVar(&o.Relay, "relay", "", "relay base URL 覆盖")
 	flag.StringVar(&o.Token, "token", "", "token 覆盖")
 	flag.StringVar(&o.Name, "name", "", "机器名覆盖")
@@ -91,9 +91,10 @@ func main() {
 
 	exe, _ := os.Executable()
 	dir := filepath.Dir(exe)
-	cfg, cfgErr := agent.LoadConfig(dir, o)
+	cfg, cfgErr := agent.LoadConfig(dir, filepath.Base(exe), o)
 
 	execengine.AgentVersion = agent.Version
+	execengine.AgentName = "agent-linux"
 
 	m := model{maxLog: 1000}
 	runDone := make(chan struct{})
@@ -102,6 +103,7 @@ func main() {
 	} else {
 		ctx, cancel := context.WithCancel(context.Background())
 		m.agent = agent.New(cfg, agent.DefaultOptions())
+		m.agent.Logs().Push("配置: " + cfg.SourcePath)
 		m.cancel = cancel
 		go func() {
 			_ = m.agent.Run(ctx)

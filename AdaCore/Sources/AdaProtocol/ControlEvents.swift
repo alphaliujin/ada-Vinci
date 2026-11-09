@@ -2,6 +2,7 @@ import Foundation
 
 public let protoVersion = 1
 public enum AgentVersion { public static var value = "0.1.0" }
+public enum AgentName { public static let value = "agent-mac" }
 
 public struct RegisterEvent: Codable, Sendable {
     public var type = "register"
