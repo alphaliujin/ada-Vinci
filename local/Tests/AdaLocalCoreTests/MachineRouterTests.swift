@@ -47,6 +47,33 @@ final class SharedSessionOpening: RelayOpening, @unchecked Sendable {
     }
 }
 
+/// 第一次 openExec 返回通道（供建立会话）；之后的 openExec 一律以
+/// unknownMachine 拒绝，模拟「会话失效后探测发现机器已离线」。
+final class FailingAfterFirstOpen: RelayOpening, @unchecked Sendable {
+    private let session: Session
+    private let lock = NSLock()
+    private var opens = 0
+
+    init(transport: Transport) {
+        self.session = Session(transport: transport, role: .initiator, handler: nil)
+    }
+
+    func openExec(machine: String) async throws -> Channel {
+        let n: Int = {
+            lock.lock()
+            defer { lock.unlock() }
+            opens += 1
+            return opens
+        }()
+        if n > 1 { throw MachineSessionError.unknownMachine }
+        return try await session.openChannel(try OpenPayload(type: .exec, target: machine).json())
+    }
+
+    func openForward(machine: String, dialAddr: String) async throws -> Channel {
+        throw MachineSessionError.unknownMachine
+    }
+}
+
 /// 第一个 exec 通道（探测）收到 initialize 后延迟关闭并报 unknownMachine，
 /// 之后的通道正常服务 initialize 与 tools/call：
 /// 模拟“探测在飞时经 call 建立会话、探测迟到失败”的场景。
@@ -471,6 +498,70 @@ final class MachineRouterTests: XCTestCase {
                        "shutdown 后完成的探测不得复活状态")
         XCTAssertEqual(statuses.first?.channels, 0)
 
+        await agentSession.close()
+    }
+
+    /// 空闲机器已有会话时，refresh 必须发 MCP ping 验活并复用会话，
+    /// 不能把「有会话」直接当成在线，也不该重新 OPEN。
+    func testRefreshKeepsIdleSessionOnlineViaPing() async throws {
+        let agent = ScriptedMCPAgent()
+        let (clientTr, agentSession) = await startAgent(agent)
+        let router = MachineRouter(relay: SharedSessionOpening(transport: clientTr),
+                                   idleTimeout: .seconds(60))
+
+        _ = try await router.call(machine: "m", token: UUID(), tool: "exec",
+                                  arguments: Data(#"{"command":"echo"}"#.utf8),
+                                  onOutput: nil)
+        await router.refresh(machines: ["m"])
+
+        let after = await router.statuses(machines: ["m"])
+        XCTAssertEqual(after.first?.state, .online)
+        XCTAssertEqual(after.first?.channels, 1, "刷新应复用已有会话")
+        XCTAssertTrue(agent.receivedMethods.contains("ping"), "空闲会话应通过 MCP ping 验活")
+
+        await router.shutdown()
+        await agentSession.close()
+    }
+
+    /// ping 失败后必须丢弃失效会话，并探测一次以区分离线。
+    func testRefreshDropsSessionWhenPingFailsAndProbesOffline() async throws {
+        let agent = ScriptedMCPAgent(closeOnPing: true)
+        let (clientTr, agentSession) = await startAgent(agent)
+        let router = MachineRouter(relay: FailingAfterFirstOpen(transport: clientTr),
+                                   idleTimeout: .seconds(60))
+
+        _ = try await router.call(machine: "m", token: UUID(), tool: "exec",
+                                  arguments: Data(#"{"command":"echo"}"#.utf8),
+                                  onOutput: nil)
+        await router.refresh(machines: ["m"])
+
+        let after = await router.statuses(machines: ["m"])
+        XCTAssertEqual(after.first?.state, .offline, "ping 失败且探测被拒应判离线")
+        XCTAssertEqual(after.first?.channels, 0, "失效会话必须被移除")
+        XCTAssertTrue(agent.receivedMethods.contains("ping"), "刷新空闲会话应先发 ping")
+
+        await router.shutdown()
+        await agentSession.close()
+    }
+
+    /// 回收空闲会话只释放资源，不得把「在线」降级成「未知」。
+    func testReapIdleKeepsOnlineState() async throws {
+        let agent = ScriptedMCPAgent()
+        let (clientTr, agentSession) = await startAgent(agent)
+        let router = MachineRouter(relay: FakeOpening(transport: clientTr),
+                                   idleTimeout: .milliseconds(50))
+
+        _ = try await router.call(machine: "m", token: UUID(), tool: "exec",
+                                  arguments: Data(#"{"command":"echo"}"#.utf8),
+                                  onOutput: nil)
+        try await Task.sleep(for: .milliseconds(100))
+        await router.reapIdle()
+
+        let after = await router.statuses(machines: ["m"])
+        XCTAssertEqual(after.first?.state, .online, "回收空闲会话不得把在线降为未知")
+        XCTAssertEqual(after.first?.channels, 0)
+
+        await router.shutdown()
         await agentSession.close()
     }
 }

@@ -147,9 +147,17 @@ public actor MachineRouter: MachineRouting {
     /// 检查——等待期间可能已建立会话或他人已开始探测本机。
     private func probe(machine name: String) async {
         while true {
-            if sessions[name] != nil {
-                states[name] = .online
-                return
+            if let existing = sessions[name] {
+                // 有会话不等于在线：先做一次轻量 ping 验活；失败则丢弃会话，
+                // 继续走下面的探测以区分「离线」与「未知」。
+                do {
+                    try await existing.ping()
+                    states[name] = .online
+                    return
+                } catch {
+                    sessions.removeValue(forKey: name)
+                    await existing.close()
+                }
             }
             if let pending = opening[name] {
                 // 会话正在建立：共享该打开任务，不另开通道；
@@ -169,7 +177,7 @@ public actor MachineRouter: MachineRouting {
             }
             activeProbes += 1
             let task = Task<OnlineState, Never> { [self] in
-                var outcome: OnlineState = .offline
+                var outcome: OnlineState = .unknown
                 do {
                     let channel = try await relay.openExec(machine: name)
                     let session = MachineSession(channel: channel)
@@ -177,11 +185,11 @@ public actor MachineRouter: MachineRouting {
                         try await session.initialize(timeout: .seconds(5))
                         outcome = .online
                     } catch {
-                        outcome = .offline
+                        outcome = isUnknownMachine(error) ? .offline : .unknown
                     }
                     await session.close()
                 } catch {
-                    outcome = .offline
+                    outcome = isUnknownMachine(error) ? .offline : .unknown
                 }
                 // Task<OnlineState, Never>：错误在体内全部消化，commitProbe
                 // 必达——activeProbes 的递减恰好对应此处的一次递增。
@@ -211,13 +219,20 @@ public actor MachineRouter: MachineRouting {
         }
     }
 
+    /// relay 以 CLOSE(0x0001) 明确拒绝 = 机器离线；其余失败（超时/断链/
+    /// 协议错误）无法判定，保留「未知」。
+    private func isUnknownMachine(_ error: Error) -> Bool {
+        (error as? MachineSessionError) == .unknownMachine
+    }
+
+    /// 回收长期空闲会话只释放资源；在线状态保留，由下一次 refresh 的
+    /// ping/探测刷新，避免把健康的在线机器误显示为「未知」。
     public func reapIdle() async {
         let now = ContinuousClock.now
         for (name, used) in lastUsed
         where (activeCalls[name] ?? 0) == 0 && now - used > idleTimeout {
             if let session = sessions.removeValue(forKey: name) { await session.close() }
             lastUsed.removeValue(forKey: name)
-            if states[name] == .online { states[name] = .unknown }
         }
     }
 

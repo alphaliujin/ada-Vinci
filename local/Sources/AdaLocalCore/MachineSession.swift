@@ -124,6 +124,47 @@ public actor MachineSession {
         return try JSONSerialization.data(withJSONObject: result)
     }
 
+    /// 轻量活性检查：空闲会话上发 MCP ping。正在执行调用时直接视为存活
+    /// （调用本身就在证明会话可用），避免刷新被长命令阻塞。
+    public func ping(timeout: Duration = .seconds(5)) async throws {
+        if busy { return }
+        busy = true
+        defer { release() }
+        try await initialize()
+        let id = allocateID()
+        try await send(["jsonrpc": "2.0", "id": id, "method": "ping"])
+
+        // 与 initialize 相同的读者/计时器竞速：对端不回 ping 时必须有界返回，
+        // 并关闭通道让会话失效。
+        let box = OneShotBox<[String: Any]>()
+        let reader = Task { [weak self] in
+            guard let self else {
+                box.resolve(.failure(MachineSessionError.closed))
+                return
+            }
+            do {
+                box.resolve(.success(try await self.readResponse(id: id)))
+            } catch {
+                box.resolve(.failure(error))
+            }
+        }
+        let channel = self.channel
+        let timer = Task {
+            try? await Task.sleep(for: timeout)
+            guard !Task.isCancelled else { return }
+            box.resolve(.failure(MachineSessionError.protocolError("ping 超时")))
+            await channel.close()
+        }
+        let outcome = await withCheckedContinuation { box.install($0) }
+        reader.cancel()
+        timer.cancel()
+
+        let response = try outcome.get()
+        if response["error"] != nil {
+            throw MachineSessionError.protocolError("ping 失败")
+        }
+    }
+
     /// 只取消 token 对应的那次调用。排队中的调用记录后由 call 自行放弃；
     /// 只有它恰好是当前在途调用时才向远端发送 cancelled，避免误杀其他
     /// 客户端（其他 MCP 连接）正在执行的请求。

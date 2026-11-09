@@ -161,6 +161,35 @@ final class DaemonCLITests: XCTestCase {
         XCTAssertThrowsError(try connectUnixSocket(path: socketPath),
                              "启动失败后不应留下可连接的 socket")
     }
+
+    /// 协议 v1 没有机器上下线推送：daemon 必须周期性刷新状态，
+    /// 否则空闲回收后（或机器中途离线）面板会永远停在旧状态。
+    func testDaemonPeriodicallyRefreshesMachines() async throws {
+        let dir = URL(fileURLWithPath: "/tmp/ada-daemon-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let configURL = dir.appendingPathComponent("config.json")
+        let socketPath = dir.appendingPathComponent("ada-local.sock").path
+        let cfg = LocalFileConfig(relayURL: "https://x.test", clientToken: "tok-123456",
+                                  machines: ["win-pc"], forwards: [])
+        try LocalConfigStore.save(cfg, to: configURL)
+
+        let router = FakeDaemonRouter()
+        let daemon = LocalDaemon(config: cfg, configURL: configURL, socketPath: socketPath,
+                                 relay: FakeRelay(state: .connected), router: router,
+                                 forwards: FakeForwarder(),
+                                 housekeepingInterval: .milliseconds(20))
+        try await daemon.start()
+        defer { Task { await daemon.stop() } }
+
+        try await waitForStartupRefresh(router)
+        await router.resetRefreshCount()
+
+        for _ in 0..<300 {
+            if await router.refreshCount > 0 { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("daemon 应周期性刷新机器状态")
+    }
 }
 
 /// start 在“已启动一条转发”后失败，用于验证 daemon 启动回滚。

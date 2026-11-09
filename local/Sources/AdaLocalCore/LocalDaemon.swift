@@ -17,6 +17,7 @@ public actor LocalDaemon {
     private let forwards: ForwardManaging
     private let listener: UnixListener
     private let log = DaemonLog()
+    private let housekeepingInterval: Duration
     private var reaper: Task<Void, Never>?
     private var relayTask: Task<Void, Never>?
     private var mcpConnections = 0
@@ -25,13 +26,17 @@ public actor LocalDaemon {
     public init(config: LocalFileConfig, configURL: URL = LocalPaths.configURL,
                 socketPath: String = LocalPaths.socketPath,
                 relay: RelayControlling? = nil, router: MachineRouting? = nil,
-                forwards: ForwardManaging? = nil) {
+                forwards: ForwardManaging? = nil,
+                housekeepingInterval: Duration = .seconds(30)) {
         self.config = config
         self.configURL = configURL
+        self.housekeepingInterval = housekeepingInterval
         let relay = relay ?? RelayConnection(
             relayURL: URL(string: config.relayURL)!, token: config.clientToken)
         self.relay = relay
-        self.router = router ?? MachineRouter(relay: relay)
+        // 会话由 MCP ping 保活；reap 仅作长期空闲兜底，避免空闲一分钟就
+        // 反复关闭/重建会话造成 attach/detach 抖动。
+        self.router = router ?? MachineRouter(relay: relay, idleTimeout: .seconds(600))
         self.forwards = forwards ?? ForwardManager(opener: relay)
         self.listener = UnixListener(path: socketPath)
     }
@@ -55,11 +60,12 @@ public actor LocalDaemon {
         // relay 的初始状态是 .connecting：这里先 run 再 refresh，刷新期间
         // openExec 会等待连接就绪而不是把机器误判为 offline。
         relayTask = Task { await relay.run() }
+        let interval = housekeepingInterval
         reaper = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(30))
+                try? await Task.sleep(for: interval)
                 guard let self else { return }
-                await self.router.reapIdle()
+                await self.housekeeping()
             }
         }
         let machines = config.machines
@@ -82,6 +88,15 @@ public actor LocalDaemon {
     }
 
     public func status() async -> RelayStatus { await relay.status() }
+
+    /// 周期维护：协议 v1 没有机器上下线推送，必须主动刷新——已有会话
+    /// 走 MCP ping 验活，无会话的机器做一次探测；随后回收长期空闲会话。
+    private func housekeeping() async {
+        if await relay.status().state == .connected {
+            await router.refresh(machines: config.machines)
+        }
+        await router.reapIdle()
+    }
 
     public nonisolated func logs() -> [String] { log.snapshot() }
 

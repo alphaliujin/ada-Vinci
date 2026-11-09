@@ -127,6 +127,8 @@ public final class ScriptedMCPAgent: @unchecked Sendable {
     public let notifications: [(String, Data)]
     public let initDelay: Duration
     public let callDelay: Duration
+    /// 收到 ping 时以 unknownMachine 关闭通道（模拟机器已离线）。
+    public let closeOnPing: Bool
 
     private let lock = NSLock()
     private var methods: [String] = []
@@ -138,11 +140,13 @@ public final class ScriptedMCPAgent: @unchecked Sendable {
     public init(result: [String: Any] = ["exitCode": 0, "truncated": false],
                 notifications: [(String, Data)] = [],
                 initDelay: Duration = .zero,
-                callDelay: Duration = .zero) {
+                callDelay: Duration = .zero,
+                closeOnPing: Bool = false) {
         self.result = result
         self.notifications = notifications
         self.initDelay = initDelay
         self.callDelay = callDelay
+        self.closeOnPing = closeOnPing
     }
 
     /// 已收到的请求方法（不含取消通知）。
@@ -206,6 +210,12 @@ public final class ScriptedMCPAgent: @unchecked Sendable {
                     agent.withLock { agent.responsesSent += 1 }
                     try? await writeLine(ch, ["jsonrpc": "2.0", "id": responseID, "result": responseResult])
                 }
+            } else if method == "ping" {
+                if closeOnPing {
+                    await ch.close(reason: .unknownMachine)
+                    return
+                }
+                try? await writeLine(ch, ["jsonrpc": "2.0", "id": id ?? NSNull(), "result": [:]])
             }
         }
     }
