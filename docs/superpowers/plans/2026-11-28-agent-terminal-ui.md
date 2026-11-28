@@ -538,7 +538,7 @@ Expected: FAIL，`LogEntry`/`map(\.text)` 不匹配
 
 - [ ] **Step 4: 更新 Agent 日志级别并写 lastError 测试**
 
-`Agent.swift`：连接成功、状态、客户端接入/断开 → `.info`；会话断开 → `.warn`；`setError` → `.error`；进入 `.connected` 前清空 `lastError`（保证观察到 connected 时 lastError 已为 nil）。在 `AgentTests.swift` 增加：
+`Agent.swift`：连接成功、状态、客户端接入/断开 → `.info`；会话断开 → `.warn`；非致命连接/握手/心跳失败 → `.warn`（文本为 `连接失败: …` / `心跳失败: …`）；tcp-forward 失败与致命握手错误（unauthorized/versionMismatch/machineMismatch）→ `.error`（文本为 `tcp-forward: …` / `致命错误: …`，不要再带 `错误: ` 前缀，避免 Task 8 叠加级别标签后重复）；进入 `.connected` 前清空 `lastError`（保证观察到 connected 时 lastError 已为 nil）。在 `AgentTests.swift` 增加：
 
 ```swift
 func testLastErrorClearedAfterSuccessfulConnect() async throws {
@@ -560,6 +560,10 @@ func testLastErrorClearedAfterSuccessfulConnect() async throws {
     defer { task.cancel() }
     let relay = await dialer.relay(0)
     _ = await relay.nextEvent(timeout: .seconds(2))
+    // 第一次拨号失败后、注册成功前：lastError 必须是失败的原始信息，且日志含 Warn 级“连接失败”。
+    let before = await agent.status()
+    XCTAssertNotNil(before.lastError)
+    XCTAssertTrue(agent.logs.snapshot().contains { $0.level == .warn && $0.text.contains("连接失败") })
     try await relay.sendEvent(Data(#"{"type":"registered","protoVersion":1,"machineName":"mac-mini","attached":false}"#.utf8))
     try await Task.sleep(for: .milliseconds(100))
     let status = await agent.status()
