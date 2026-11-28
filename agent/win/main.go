@@ -3,7 +3,6 @@
 package main
 
 import (
-	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -13,6 +12,16 @@ import (
 	"github.com/alpha/ada-vinci/internal/agent"
 	"github.com/alpha/ada-vinci/internal/execengine"
 )
+
+// logFileLine agent-win.log 的取证行：完整时间戳 + 可选级别 + 文本。
+// Info 的级别标签为空串，此时不留空档。
+func logFileLine(e agent.LogEntry) string {
+	line := e.Time.Format("2006-01-02 15:04:05") + "  "
+	if label := agent.LevelLabel(e.Level); label != "" {
+		line += label + "  "
+	}
+	return line + e.Text
+}
 
 func main() {
 	var o agent.Overrides
@@ -24,90 +33,99 @@ func main() {
 
 	exe, _ := os.Executable()
 	dir := filepath.Dir(exe)
-	cfg, cfgErr := agent.LoadConfig(dir, filepath.Base(exe), o)
 
 	execengine.AgentVersion = agent.Version
 	execengine.AgentName = "agent-win"
 
-	// spec §5.2：标题 agent-win — <machineName>（em dash U+2014）。
-	title := "agent-win"
-	if cfgErr == nil && cfg.Name != "" {
-		title = "agent-win — " + cfg.Name
+	// agentHost 统一管理生命周期：重载按钮停止旧运行、重读磁盘配置再启动，
+	// 不重启进程；onTimer 只做 Snapshot 渲染。
+	host := newAgentHost(dir, filepath.Base(exe), o, agent.DefaultOptions())
+	host.Start()
+
+	// 日志落盘（spec §5.2）：GUI 子系统无控制台，agent-win.log 是唯一
+	// 事后取证通道；整个进程只打开一次，配置重载期间保持打开。
+	// 打开失败在 UI 日志窗显式提示，不静默丢弃。
+	logFile, logErr := os.OpenFile(filepath.Join(dir, "agent-win.log"),
+		os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if logErr != nil {
+		logFile = nil
 	}
 
 	var (
-		ag      *agent.Agent
-		cancel  context.CancelFunc
-		logFile *os.File
-		logErr  error
+		firstTick  = true
+		lastCfgErr string // 已写入日志窗的配置错误文本，避免轮询重复记录
+		lastTitle  string
 	)
-	runDone := make(chan error, 1)
-	if cfgErr == nil {
-		ag = agent.New(cfg, agent.DefaultOptions())
-		ag.Logs().Push("配置: " + cfg.SourcePath)
-		var ctx context.Context
-		ctx, cancel = context.WithCancel(context.Background())
-		go func() { runDone <- ag.Run(ctx) }()
-
-		// 日志落盘（spec §5.2）：GUI 子系统无控制台，agent-win.log 是唯一
-		// 事后取证通道；打开失败在 UI 日志窗显式提示，不静默丢弃。
-		logFile, logErr = os.OpenFile(filepath.Join(dir, "agent-win.log"),
-			os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-		if logErr != nil {
-			logFile = nil
-		}
-	}
-
-	// 零值 Status 与 agent 初始态（StateConnecting == 0）相同，必须用哨兵
-	// 保证首次 tick 无条件渲染，否则「中转连接: …」占位会滞留到首次状态变化。
-	lastStatus := agent.Status{State: agent.RelayState(-1)}
-	firstTick := true
 	onTimer := func() {
 		if firstTick {
 			firstTick = false
-			switch {
-			case cfgErr != nil:
-				// spec §5.4：状态区直接显示错误文本，日志窗同步记录，不发起连接。
-				line := "配置错误: " + cfgErr.Error()
-				setStatusLines(line, "本地接入: 0")
-				appendLogLine(line)
-			case logErr != nil:
+			if logErr != nil {
 				appendLogLine("日志文件打开失败: " + logErr.Error())
 			}
 		}
-		if ag == nil {
-			return
+
+		snap := host.Snapshot()
+
+		// 标题跟随机器名（含重载后换名）；配置错误时机器名为空，回落到
+		// 无后缀标题。
+		title := "agent-win"
+		if snap.machine != "" {
+			title = "agent-win — " + snap.machine
 		}
-		if st := ag.Status(); st != lastStatus {
-			relayLine := "中转连接: " + st.State.String()
+		if title != lastTitle {
+			lastTitle = title
+			setWindowTitle(title)
+		}
+
+		switch {
+		case snap.cfgErr != nil:
+			// 配置错误：中转连接行直接显示错误文本，其余状态行留空；
+			// 日志窗同步记录同一错误（同一文本只记一次）。
+			if msg := snap.cfgErr.Error(); msg != lastCfgErr {
+				lastCfgErr = msg
+				line := "配置错误: " + msg
+				setStatusLines(line, "", "", "")
+				appendLogLine(line)
+			}
+		default:
+			lastCfgErr = ""
+			st := snap.status
+			relay := "中转连接: " + st.State.String()
 			if st.State == agent.StateReconnecting {
-				relayLine += fmt.Sprintf("（%ds 后重试）", int(st.RetryIn.Seconds())+1)
+				relay += fmt.Sprintf("（%ds 后重试）", int(st.RetryIn.Seconds())+1)
 			}
 			if st.FatalErr != "" {
-				relayLine += "  " + st.FatalErr
+				relay += "  " + st.FatalErr
 			}
-			setStatusLines(relayLine, fmt.Sprintf("本地接入: %d 台客户端", st.AttachedCount))
-			lastStatus = st
+			lastErr := ""
+			if st.LastError != "" {
+				lastErr = "最后错误: " + st.LastError
+			}
+			setStatusLines(relay,
+				"本地接入: "+agent.FormatAttached(st.AttachedCount),
+				"机器: "+snap.machine+"    版本: "+agent.Version,
+				lastErr)
 		}
-		for _, e := range ag.Logs().DrainAll() {
-			appendLogLine(e.Text)
+
+		for _, e := range snap.logs {
+			appendLogLine(agent.FormatLogLine(e))
 			if logFile != nil {
-				fmt.Fprintln(logFile, time.Now().Format("15:04:05"), e.Text)
+				fmt.Fprintln(logFile, logFileLine(e))
 			}
 		}
 	}
 
-	uiErr := runUI(title, onTimer)
-
-	// 关窗即退出（spec §5.2）：cancel ctx 并确定性等待运行循环收尾（2s 上限，
-	// 与 Linux TUI 相同的 bounded shutdown 模式）；UI 初始化失败路径同样适用。
-	if cancel != nil {
-		cancel()
-		select {
-		case <-runDone:
-		case <-time.After(2 * time.Second):
-		}
+	onReload := func() {
+		// 重载含停止等待（上限 2s）与重新加载，不能在 UI 线程阻塞消息循环。
+		go host.Restart()
 	}
+
+	uiErr := runUI("agent-win", onTimer, onReload)
+
+	// 关窗即退出（spec §5.2）：host.Stop 取消运行循环并确定性等待收尾
+	// （内部 2s 上限，与 Linux TUI 相同的 bounded shutdown）；UI 初始化失败
+	// 路径同样适用。
+	host.Stop()
 	if uiErr != nil && logFile != nil {
 		// GUI 子系统没有 stderr：初始化失败只能落到日志文件。
 		fmt.Fprintln(logFile, time.Now().Format("2006-01-02 15:04:05"), "窗口初始化失败:", uiErr)

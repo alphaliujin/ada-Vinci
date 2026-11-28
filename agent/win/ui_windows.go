@@ -34,6 +34,7 @@ const (
 	WM_DESTROY       = 0x0002
 	WM_GETTEXTLENGTH = 0x000E
 	WM_SETFONT       = 0x0030
+	WM_COMMAND       = 0x0111
 	WM_TIMER         = 0x0113
 
 	WS_OVERLAPPEDWINDOW = 0x00CF0000
@@ -51,6 +52,10 @@ const (
 	EM_SETSEL      = 0x00B1
 	EM_SCROLLCARET = 0x00B7
 	EM_REPLACESEL  = 0x00C2
+
+	// WM_COMMAND 的 LOWORD(wParam) 是控件 ID，HIWORD(wParam) 是通知码。
+	BN_CLICKED = 0
+	idReload   = 1001
 
 	timerID = 1
 
@@ -86,13 +91,21 @@ type msg struct {
 	Pt      point
 }
 
-// appUI 持控件句柄与 tick 回调；只在 UI 线程（消息循环 goroutine）触碰。
-// logLines/logChars 是 EDIT 内容的 Go 侧镜像，供超限裁剪使用。
+// appUI 持控件句柄与回调；只在 UI 线程（消息循环 goroutine）触碰。
+// hwndTitle 是主窗口句柄（setWindowTitle 用 SetWindowText 改标题），
+// 其余为子控件。logLines/logChars 是 EDIT 内容的 Go 侧镜像，供超限裁剪使用。
 type appUI struct {
-	hwndStatus, hwndAttached, hwndLog windows.HWND
-	onTimer                           func()
-	logLines                          []string
-	logChars                          int // 镜像文本的 UTF-16 代码单元数
+	hwndTitle    windows.HWND // 主窗口句柄（setWindowTitle 改标题）
+	hwndStatus   windows.HWND
+	hwndAttached windows.HWND
+	hwndInfo     windows.HWND
+	hwndLastErr  windows.HWND
+	hwndLog      windows.HWND
+	hwndReload   windows.HWND
+	onTimer      func()
+	onReload     func()
+	logLines     []string
+	logChars     int // 镜像文本的 UTF-16 代码单元数
 }
 
 func (u *appUI) wndProc(hwnd windows.HWND, msg uint32, wp, lp uintptr) uintptr {
@@ -100,6 +113,12 @@ func (u *appUI) wndProc(hwnd windows.HWND, msg uint32, wp, lp uintptr) uintptr {
 	case WM_TIMER:
 		if wp == timerID && u.onTimer != nil {
 			u.onTimer()
+		}
+		return 0
+	case WM_COMMAND:
+		// 低字是控件 ID，高字是通知码；只响应重载按钮的点击。
+		if uint16(wp&0xffff) == idReload && uint16(wp>>16) == BN_CLICKED && u.onReload != nil {
+			u.onReload()
 		}
 		return 0
 	case WM_DESTROY:
@@ -120,9 +139,11 @@ func (u *appUI) setText(h windows.HWND, s string) {
 	runtime.KeepAlive(p)
 }
 
-func (u *appUI) setStatus(relay, attached string) {
+func (u *appUI) setStatus(relay, attached, info, lastError string) {
 	u.setText(u.hwndStatus, relay)
 	u.setText(u.hwndAttached, attached)
+	u.setText(u.hwndInfo, info)
+	u.setText(u.hwndLastErr, lastError)
 }
 
 // utf16Len UTF-16 代码单元数（EDIT 的文本长度语义；非 BMP 字符占 2）。
@@ -204,12 +225,19 @@ func (u *appUI) rebuildLog() {
 }
 
 // theUI 包级单例：runUI 创建控件后赋值；main 的 onTimer 经
-// setStatusLines/appendLogLine 薄封装访问，控件未就绪时安全空转。
+// setStatusLines/setWindowTitle/appendLogLine 薄封装访问，控件未就绪时安全空转。
 var theUI *appUI
 
-func setStatusLines(relay, attached string) {
+func setStatusLines(relay, attached, info, lastError string) {
 	if theUI != nil {
-		theUI.setStatus(relay, attached)
+		theUI.setStatus(relay, attached, info, lastError)
+	}
+}
+
+// setWindowTitle 改主窗口标题；机器名变化（含配置重载后换名）时调用。
+func setWindowTitle(title string) {
+	if theUI != nil {
+		theUI.setText(theUI.hwndTitle, title)
 	}
 }
 
@@ -221,8 +249,10 @@ func appendLogLine(line string) {
 
 // runUI 创建主窗口与控件并进入消息循环，阻塞至关窗。onTimer 由
 // SetTimer(250ms) 在 UI 线程周期回调；进入循环前先调用一次完成首帧渲染。
-// 窗口标题由调用方给出（spec §5.2：ada agent — <machineName>）。
-func runUI(title string, onTimer func()) error {
+// onReload 由「重新加载配置」按钮的 WM_COMMAND 在 UI 线程触发，调用方
+// 必须自行转入后台（重载会停止并重启 agent）。初始标题由调用方给出；
+// 机器名变化后由 main 经 setWindowTitle 更新。
+func runUI(title string, onTimer, onReload func()) error {
 	// Win32 把 WM_TIMER/WM_PAINT/WM_DESTROY 投递到创建窗口的线程队列：消息循环
 	// 必须固定在同一 OS 线程上。Go 1.27 的 runtime.main 会在 main_main 前解除
 	// 主线程锁定；不重新锁定则 GetMessageW 阻塞期间 goroutine 可迁移到别的线程，
@@ -240,7 +270,7 @@ func runUI(title string, onTimer func()) error {
 		return fmt.Errorf("GetModuleHandleEx 失败: %w", err)
 	}
 
-	ui := &appUI{onTimer: onTimer}
+	ui := &appUI{onTimer: onTimer, onReload: onReload}
 
 	className := toUTF16("AgentWinWnd")
 	bgBrush, _, _ := pGetSysColorBrush.Call(COLOR_BTNFACE)
@@ -263,7 +293,7 @@ func runUI(title string, onTimer func()) error {
 		uintptr(unsafe.Pointer(className)),
 		uintptr(unsafe.Pointer(titlePtr)),
 		WS_OVERLAPPEDWINDOW|WS_VISIBLE,
-		64, 64, 720, 480,
+		64, 64, 760, 540,
 		0, 0, uintptr(hInst), 0)
 	runtime.KeepAlive(className)
 	runtime.KeepAlive(titlePtr)
@@ -271,8 +301,11 @@ func runUI(title string, onTimer func()) error {
 		return fmt.Errorf("CreateWindowExW 主窗口失败: %w", callErr)
 	}
 	hwnd := windows.HWND(r)
+	ui.hwndTitle = hwnd // 保存主窗口句柄，供 setWindowTitle 改标题
 
-	createChild := func(class, text string, style, x, y, w, h uintptr) (windows.HWND, error) {
+	// createChild 的 id 作为 hMenu 传入：控件 ID 会随 WM_COMMAND 的
+	// LOWORD(wParam) 回到窗口过程（按钮靠它识别）。
+	createChild := func(class, text string, style, x, y, w, h, id uintptr) (windows.HWND, error) {
 		cp := toUTF16(class)
 		tp := toUTF16(text)
 		r, _, callErr := pCreateWindowExW.Call(0,
@@ -280,7 +313,7 @@ func runUI(title string, onTimer func()) error {
 			uintptr(unsafe.Pointer(tp)),
 			WS_CHILD|WS_VISIBLE|style,
 			x, y, w, h,
-			uintptr(hwnd), 0, uintptr(hInst), 0)
+			uintptr(hwnd), id, uintptr(hInst), 0)
 		runtime.KeepAlive(cp)
 		runtime.KeepAlive(tp)
 		if r == 0 {
@@ -291,19 +324,30 @@ func runUI(title string, onTimer func()) error {
 	}
 
 	var err error
-	if ui.hwndStatus, err = createChild("STATIC", "中转连接: …", 0, 16, 12, 660, 24); err != nil {
+	if ui.hwndStatus, err = createChild("STATIC", "中转连接: …", 0, 16, 12, 580, 24, 0); err != nil {
 		return err
 	}
-	if ui.hwndAttached, err = createChild("STATIC", "本地接入: …", 0, 16, 40, 660, 24); err != nil {
+	if ui.hwndAttached, err = createChild("STATIC", "本地接入: …", 0, 16, 40, 712, 24, 0); err != nil {
+		return err
+	}
+	if ui.hwndInfo, err = createChild("STATIC", "机器: …    版本: …", 0, 16, 68, 712, 24, 0); err != nil {
+		return err
+	}
+	if ui.hwndLastErr, err = createChild("STATIC", "", 0, 16, 96, 712, 24, 0); err != nil {
+		return err
+	}
+	if ui.hwndReload, err = createChild("BUTTON", "重新加载配置", 0, 608, 12, 120, 26, idReload); err != nil {
 		return err
 	}
 	if ui.hwndLog, err = createChild("EDIT", "",
-		ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL|WS_VSCROLL, 16, 72, 660, 340); err != nil {
+		ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL|WS_VSCROLL, 16, 128, 712, 360, 0); err != nil {
 		return err
 	}
 
 	font, _, _ := pGetStockObject.Call(DEFAULT_GUI_FONT)
-	for _, h := range []windows.HWND{ui.hwndStatus, ui.hwndAttached, ui.hwndLog} {
+	for _, h := range []windows.HWND{
+		ui.hwndStatus, ui.hwndAttached, ui.hwndInfo, ui.hwndLastErr, ui.hwndLog, ui.hwndReload,
+	} {
 		pSendMessageW.Call(uintptr(h), WM_SETFONT, font, 1)
 	}
 
