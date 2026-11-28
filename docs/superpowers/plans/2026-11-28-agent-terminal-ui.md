@@ -201,7 +201,7 @@ Expected: FAIL，`LogWarn` / `LogEntry` 未定义
 
 - [ ] **Step 3: 实现日志模型并修正调用点**
 
-在 `status.go` 定义 `LogLevel`/`LogEntry`，`LogQueue` 内部改存 `LogEntry`；`Push` 调 `PushLevel(LogInfo, text)`；`DrainAll` 返回 `[]LogEntry` 且空队列零分配。`agent.go` 的日志调用按级别调整：连接失败/会话断开 `LogWarn`，tcp-forward 拨号失败 `LogError`，其余 `LogInfo`；`markStopped` 补一条 `LogError`。两个 `main.go` 的 drain 循环改为取 `entry.Text` 以保持编译。
+在 `status.go` 定义 `LogLevel`/`LogEntry`，`LogQueue` 内部改存 `LogEntry`；`Push` 调 `PushLevel(LogInfo, text)`；`DrainAll` 返回 `[]LogEntry` 且空队列零分配。`agent.go` 的日志调用按级别调整：连接失败/会话断开 `LogWarn`，tcp-forward 拨号失败 `LogError`，其余 `LogInfo`；`markStopped` 补一条 `LogError`。两个 `main.go` 的 drain 循环改为取 `entry.Text`；`agent_test.go` 里对 `DrainAll()` 的 `strings.Join`/`strings.Contains` 断言改为先取 `.Text`，以保持编译与语义。
 
 - [ ] **Step 4: 写失败的格式化测试**
 
@@ -306,7 +306,7 @@ Expected: FAIL，`newLogView` 未定义
 
 - [ ] **Step 3: 实现 `logview.go`**
 
-`offset` 表示"距底部的条目数"，`0` 即跟随；`follow` 与 `offset` 由操作共同维护：`scrollUp` 增加 offset 并关闭 follow；`scrollDown`/`toBottom` 减到 0 时打开 follow；`append` 在 follow 时保持 offset=0，在暂停时只累加条目；`visible` 返回 `[len-height-offset, len-offset)` 的钳制窗口；截断用 `runewidth.RuneWidth` 按显示宽度计算。
+`offset` 表示"距底部的条目数"，`0` 即跟随；`follow` 与 `offset` 由操作共同维护：`scrollUp` 增加 offset 并关闭 follow；`scrollDown`/`toBottom` 减到 0 时打开 follow；`append` 在 follow 时保持 offset=0，在暂停时把 offset 增加新条目数（视口内容保持不动）；`visible` 返回 `[len-height-offset, len-offset)` 的钳制窗口；截断用 `runewidth.RuneWidth` 按显示宽度计算。
 
 - [ ] **Step 4: 运行测试确认通过**
 
@@ -693,8 +693,8 @@ Expected: 全部 PASS；`build-agent-mac.sh` 输出 `built:`。
 - [ ] **Step 4: 提交验证记录（如有 README/交付说明改动）**
 
 ```bash
-git add -A
-git commit -m "chore: 三端 agent 终端升级验证"
+git add README.md docs/
+git commit -m "docs: 三端 agent 终端升级验证"
 ```
 
 若没有文档改动，跳过本步。
