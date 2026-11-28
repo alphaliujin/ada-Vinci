@@ -420,8 +420,9 @@ func TestAcceptExecClosesOnEOF(t *testing.T) {
 	}
 }
 
-// TestAcceptRoutesTCPForwardDialFailLogs 覆盖 Forward 拨号错误的日志义务：
-// Forward 已自行 CLOSE(0x0003)，路由层仍须把错误写进 a.logs 供 UI 可见。
+// TestAcceptRoutesTCPForwardDialFailLogs 覆盖 Forward 拨号错误的日志与 LastError
+// 义务：Forward 已自行 CLOSE(0x0003)，路由层仍须把错误写进 a.logs 供 UI 可见，
+// 并写入 LastError（与 macOS 一致），使 Linux/Windows 也能显示最后错误。
 func TestAcceptRoutesTCPForwardDialFailLogs(t *testing.T) {
 	a := New(&Config{RelayURL: "https://r", Token: "t", Name: "n"}, DefaultOptions())
 	ch := openRoutedChannel(t, a, `{"type":"tcp-forward","dialAddr":"127.0.0.1:1"}`)
@@ -431,16 +432,24 @@ func TestAcceptRoutesTCPForwardDialFailLogs(t *testing.T) {
 		t.Fatalf("拨号失败应 CLOSE(0x0003): %v %q", err, b)
 	}
 
+	logged, lastErr := false, false
 	deadline := time.After(3 * time.Second)
 	for {
 		for _, entry := range a.Logs().DrainAll() {
 			if strings.Contains(entry.Text, "tcp-forward") && strings.Contains(entry.Text, "拨号失败") {
-				return
+				logged = true
 			}
+		}
+		if strings.Contains(a.Status().LastError, "tcp-forward:") {
+			lastErr = true
+		}
+		if logged && lastErr {
+			return
 		}
 		select {
 		case <-deadline:
-			t.Fatal("拨号失败未写入日志")
+			t.Fatalf("拨号失败未写入日志/LastError: logged=%v lastErr=%v lastError=%q",
+				logged, lastErr, a.Status().LastError)
 		case <-time.After(5 * time.Millisecond):
 		}
 	}

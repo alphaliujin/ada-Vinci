@@ -182,6 +182,40 @@ func TestModelWindowSizeUpdatesViewport(t *testing.T) {
 	}
 }
 
+// TestModelTickTracksViewportHeightWithLastErrorRow 覆盖「最后错误」行出现/消失时
+// tick 必须同步存储的视口高度：否则 g/PgUp/PgDn 会按旧高度钳制，比 View 的
+// 渲染高度差一行，顶部最旧日志不可达。
+func TestModelTickTracksViewportHeightWithLastErrorRow(t *testing.T) {
+	m := newModel(&agent.Config{Name: "box"}, nil, nil, "")
+	nm, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
+	m = nm.(model)
+	m.logs.append(logsWithText(
+		"log 0", "log 1", "log 2", "log 3", "log 4", "log 5", "log 6", "log 7", "log 8", "log 9",
+		"log 10", "log 11", "log 12", "log 13", "log 14", "log 15", "log 16", "log 17", "log 18", "log 19",
+	))
+
+	// 错误行出现：固定行 +1，存储高度必须同步收缩。
+	m.status.LastError = "连接失败: boom"
+	nm, _ = m.Update(tickMsg(time.Now()))
+	m = nm.(model)
+	if got, want := m.logs.height, m.viewportHeight(); got != want {
+		t.Fatalf("错误行出现时存储高度=%d，渲染高度=%d", got, want)
+	}
+	nm, _ = m.Update(keyRune('g'))
+	m = nm.(model)
+	if out := m.View(); !strings.Contains(out, "log 0") {
+		t.Fatalf("g 到顶后最旧日志应可见:\n%s", out)
+	}
+
+	// 错误行消失：固定行 -1，存储高度必须同步恢复。
+	m.status.LastError = ""
+	nm, _ = m.Update(tickMsg(time.Now()))
+	m = nm.(model)
+	if got, want := m.logs.height, m.viewportHeight(); got != want {
+		t.Fatalf("错误行消失后存储高度=%d，渲染高度=%d", got, want)
+	}
+}
+
 func TestModelConfigErrorViewAndQuit(t *testing.T) {
 	m := newModel(nil, nil, nil, "配置文件解析失败: boom")
 	m.width, m.height = 80, 24

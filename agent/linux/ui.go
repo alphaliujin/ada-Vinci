@@ -29,7 +29,7 @@ var (
 	styleDim    = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
 	styleGreen  = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
 	styleOrange = lipgloss.NewStyle().Foreground(lipgloss.Color("208"))
-	styleGray   = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	styleGray   = styleDim // 与 styleDim 同为灰色（8），别名避免两处定义分叉。
 	styleYellow = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
 	styleRed    = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
 )
@@ -80,6 +80,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = m.agent.Status()
 			m.logs.append(m.agent.Logs().DrainAll())
 		}
+		// 状态可能刚切换出/收起「最后错误」行，固定行数随之变化。必须同步存储的
+		// 视口高度，否则 g/PgUp/PgDn 会按旧高度钳制，比 View 的渲染高度差一行。
+		m.logs.setSize(m.contentWidth(), m.viewportHeight())
 		return m, tickCmd()
 	case tea.KeyMsg:
 		key := msg.String()

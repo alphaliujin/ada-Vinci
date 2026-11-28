@@ -14,15 +14,14 @@ type hostSnapshot struct {
 	logs       []agent.LogEntry
 	cfgErr     error
 	machine    string
-	version    string
 	configPath string
 }
 
 // agentHost 管理 agent 生命周期，使 UI 可以在不重启进程的前提下重载配置。
 //
 // 锁的职责划分：
-//   - mu 保护全部可变字段（ag/cancel/done/cfgErr/machine/version/configPath/
-//     pending），临界区只做指针与字段拷贝，绝不等待运行循环。
+//   - mu 保护全部可变字段（ag/cancel/done/cfgErr/machine/configPath/pending），
+//     临界区只做指针与字段拷贝，绝不等待运行循环。
 //   - lifecycleMu 只串行化生命周期迁移（Start/Restart/Stop），不保护任何字段；
 //     Snapshot 不获取它，因此 UI 轮询永远不会被生命周期操作阻塞。
 type agentHost struct {
@@ -41,7 +40,6 @@ type agentHost struct {
 	done       chan struct{}
 	cfgErr     error
 	machine    string
-	version    string
 	configPath string
 	// pending 是 host 级日志（如停止超时）：旧 agent 的队列会随指针一起丢弃，
 	// 超时提示必须经这里由下一次 Snapshot 交给 UI。
@@ -88,7 +86,6 @@ func (h *agentHost) start() {
 		h.done = nil
 		h.cfgErr = err
 		h.machine = ""
-		h.version = ""
 		h.configPath = ""
 		h.mu.Unlock()
 		return
@@ -109,7 +106,6 @@ func (h *agentHost) start() {
 	h.done = done
 	h.cfgErr = nil
 	h.machine = cfg.Name
-	h.version = agent.Version
 	h.configPath = cfg.SourcePath
 	h.mu.Unlock()
 }
@@ -155,7 +151,6 @@ func (h *agentHost) Snapshot() hostSnapshot {
 	snap := hostSnapshot{
 		cfgErr:     h.cfgErr,
 		machine:    h.machine,
-		version:    h.version,
 		configPath: h.configPath,
 		logs:       h.pending,
 	}

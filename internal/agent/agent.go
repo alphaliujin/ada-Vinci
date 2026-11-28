@@ -317,7 +317,9 @@ func (a *Agent) route(ctx context.Context, ch *proto.Channel, open []byte) error
 		go func() {
 			if err := Forward(ctx, ch, addr); err != nil {
 				// Forward 拨号失败已自行 CLOSE(0x0003)；泵内错误按其契约吞掉，
-				// 拨号错误在此记录，保证 UI 可见。
+				// 拨号错误在此记录并写入 LastError（与 macOS 一致），保证各平台
+				// UI 的日志与「最后错误」都能看到。
+				a.setLastError("tcp-forward: " + err.Error())
 				a.logs.PushLevel(LogError, "tcp-forward 拨号失败: "+err.Error())
 			}
 		}()

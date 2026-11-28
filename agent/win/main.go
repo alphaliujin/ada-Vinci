@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"github.com/alpha/ada-vinci/internal/agent"
@@ -116,9 +117,18 @@ func main() {
 		}
 	}
 
+	// reloading 单飞保护：重载在途时忽略后续点击，避免快速连点排队 N 次
+	// Restart（lifecycleMu 只会串行化，不会去重），拖延窗口关闭。
+	var reloading atomic.Bool
 	onReload := func() {
+		if !reloading.CompareAndSwap(false, true) {
+			return
+		}
 		// 重载含停止等待（上限 2s）与重新加载，不能在 UI 线程阻塞消息循环。
-		go host.Restart()
+		go func() {
+			defer reloading.Store(false)
+			host.Restart()
+		}()
 	}
 
 	uiErr := runUI("agent-win", onTimer, onReload)

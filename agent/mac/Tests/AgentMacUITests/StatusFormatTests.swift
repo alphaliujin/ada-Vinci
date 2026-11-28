@@ -17,9 +17,13 @@ final class StatusFormatTests: XCTestCase {
 
     func testBytesMatchGoFormat() {
         XCTAssertEqual(StatusFormat.bytes(0), "0 B")
+        XCTAssertEqual(StatusFormat.bytes(-1), "0 B")
         XCTAssertEqual(StatusFormat.bytes(1023), "1023 B")
         XCTAssertEqual(StatusFormat.bytes(1024), "1.0 KiB")
         XCTAssertEqual(StatusFormat.bytes(1_572_864), "1.5 MiB")
+        // 边界：恰好 1 MiB 进位；1 MiB-1 仍留在 KiB 且四舍五入到 1024.0。
+        XCTAssertEqual(StatusFormat.bytes(1_048_576), "1.0 MiB")
+        XCTAssertEqual(StatusFormat.bytes(1_048_575), "1024.0 KiB")
     }
 
     func testLogLineFormat() {
