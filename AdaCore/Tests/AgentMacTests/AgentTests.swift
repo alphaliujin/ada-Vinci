@@ -115,6 +115,10 @@ final class AgentTests: XCTestCase {
         defer { task.cancel() }
         let relay = await dialer.relay(0)
         _ = await relay.nextEvent(timeout: .seconds(2))
+        // 第一次拨号失败后、注册成功前：lastError 必须是失败的原始信息，且日志含 Warn 级“连接失败”。
+        let before = await agent.status()
+        XCTAssertNotNil(before.lastError)
+        XCTAssertTrue(agent.logs.snapshot().contains { $0.level == .warn && $0.text.contains("连接失败") })
         try await relay.sendEvent(Data(#"{"type":"registered","protoVersion":1,"machineName":"mac-mini","attached":false}"#.utf8))
         try await Task.sleep(for: .milliseconds(100))
         let status = await agent.status()

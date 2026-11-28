@@ -102,7 +102,7 @@ public actor Agent {
                         interval: self.options.keepaliveInterval,
                         timeout: self.options.keepaliveTimeout) {
                         if error is CancellationError { return }
-                        await self.setError(String(describing: error))
+                        await self.setError("心跳失败: \(String(describing: error))", level: .warn)
                         await session.close()
                     }
                 }
@@ -118,12 +118,13 @@ public actor Agent {
                 setState(.reconnecting)
                 try await sleepBackoff(&backoff)
             } catch let error as HandshakeError {
-                setError(String(describing: error))
                 switch error {
                 case .unauthorized, .versionMismatch, .machineMismatch:
+                    setError("致命错误: \(String(describing: error))", level: .error)
                     setState(.stopped)
                     throw error
                 default:
+                    setError("连接失败: \(String(describing: error))", level: .warn)
                     if stopped { break runLoop }
                     setState(.reconnecting)
                     // catch 块内抛出的错误不会被同级 catch 捕获：stop() 在退避
@@ -135,7 +136,7 @@ public actor Agent {
                 break
             } catch {
                 if stopped { break runLoop }
-                setError(String(describing: error))
+                setError("连接失败: \(String(describing: error))", level: .warn)
                 setState(.reconnecting)
                 // 同上：stop() 中断退避是本 catch 块内部的错误，必须在此收尾。
                 do { try await sleepBackoff(&backoff) } catch is CancellationError { break runLoop }
@@ -195,7 +196,7 @@ public actor Agent {
             }
             Task { [weak self] in
                 if let error = await Forward.run(channel: ch, dialAddr: addr) {
-                    await self?.setError("tcp-forward: \(error)")
+                    await self?.setError("tcp-forward: \(String(describing: error))", level: .error)
                 }
             }
         }
@@ -216,8 +217,10 @@ public actor Agent {
         }
     }
 
-    private func setError(_ message: String) {
-        lastError = message
-        logs.append(level: .error, "错误: \(message)")
+    /// 记录最近错误并写日志：文本自带类别前缀（连接失败/心跳失败/致命错误/tcp-forward），
+    /// 级别由调用方按设计 §5.2 归属；不再叠加旧的 `错误: ` 前缀，避免 UI 重复级别标签。
+    private func setError(_ text: String, level: LogLevel) {
+        lastError = text
+        logs.append(level: level, text)
     }
 }
