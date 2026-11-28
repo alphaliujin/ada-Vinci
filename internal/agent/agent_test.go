@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -146,6 +147,37 @@ func TestRunLogsNonFatalConnectErrors(t *testing.T) {
 	logs := strings.Join(a.Logs().DrainAll(), "\n")
 	if !strings.Contains(logs, "连接失败: dial boom") {
 		t.Fatalf("日志未包含连接失败原因: %q", logs)
+	}
+}
+
+// TestLastErrorSetThenClearedOnConnect LastError 生命周期：非致命连接失败写入，
+// 注册成功（进入已连接）时清空——观察到 StateConnected 的读者必见空错误。
+func TestLastErrorSetThenClearedOnConnect(t *testing.T) {
+	rs := newRelayStub(t)
+	var failed atomic.Bool
+	d := func(ctx context.Context, url string, h http.Header) (proto.Transport, error) {
+		if failed.CompareAndSwap(false, true) {
+			return nil, errors.New("dial boom")
+		}
+		return rs.d.dial(ctx, url, h)
+	}
+	a := New(&Config{RelayURL: "https://r.example.com", Token: "tok", Name: "n"}, fastOpts(d))
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	go func() { _ = a.Run(ctx) }()
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for a.Status().LastError == "" && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if a.Status().LastError == "" {
+		t.Fatal("拨号失败后 LastError 应非空")
+	}
+	// 同步等待重试拨号（srvCh 带缓冲，acceptOnce 立即返回）。
+	// 不用 go：acceptOnce 内含 t.Cleanup/t.Fatal，仅测试 goroutine 可调用。
+	rs.acceptOnce(t, true)
+	waitState(t, a, StateConnected)
+	if got := a.Status().LastError; got != "" {
+		t.Fatalf("注册成功后 LastError 应清空，got %q", got)
 	}
 }
 

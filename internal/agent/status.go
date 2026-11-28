@@ -28,11 +28,15 @@ func (s RelayState) String() string {
 	}
 }
 
-// Status UI 快照：中转连接状态 + 重连倒计时 + 本地接入台数 + 致命错误。
+// Status UI 快照：中转连接状态 + 重连倒计时 + 本地接入台数 + 流量统计 +
+// 最近非致命错误 + 致命错误。
 type Status struct {
 	State         RelayState
 	RetryIn       time.Duration // StateReconnecting 时的剩余等待
 	AttachedCount int
+	BytesIn       int64  // 累计接收字节（传输层负载）
+	BytesOut      int64  // 累计发送字节（传输层负载）
+	LastError     string // 最近非致命错误（连接失败/会话断开），连上后清空；致命错误见 FatalErr
 	FatalErr      string
 }
 

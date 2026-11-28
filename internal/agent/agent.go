@@ -47,12 +47,15 @@ type Agent struct {
 	cfg  *Config
 	opts Options
 
-	mu       sync.Mutex
-	state    RelayState
-	retryIn  time.Duration
-	clients  map[string]bool
-	attached bool
-	fatalErr string
+	mu        sync.Mutex
+	state     RelayState
+	retryIn   time.Duration
+	clients   map[string]bool
+	attached  bool
+	lastError string
+	fatalErr  string
+
+	traffic *trafficStats
 
 	logs *LogQueue
 }
@@ -61,22 +64,41 @@ func New(cfg *Config, opts Options) *Agent {
 	if opts.LogCapacity <= 0 {
 		opts.LogCapacity = 1000
 	}
-	return &Agent{cfg: cfg, opts: opts, clients: map[string]bool{}, logs: NewLogQueue(opts.LogCapacity)}
+	return &Agent{
+		cfg:     cfg,
+		opts:    opts,
+		clients: map[string]bool{},
+		traffic: &trafficStats{},
+		logs:    NewLogQueue(opts.LogCapacity),
+	}
 }
 
 // Logs 非阻塞日志队列（UI 拉取，慢消费丢最旧）。
 func (a *Agent) Logs() *LogQueue { return a.logs }
 
-// Status 状态快照（UI 轮询）。
+// Status 状态快照（UI 轮询）。流量快照在状态锁释放后获取，两把锁不嵌套。
 func (a *Agent) Status() Status {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	st := Status{State: a.state, RetryIn: a.retryIn, FatalErr: a.fatalErr}
+	st := Status{
+		State:     a.state,
+		RetryIn:   a.retryIn,
+		LastError: a.lastError,
+		FatalErr:  a.fatalErr,
+	}
 	st.AttachedCount = len(a.clients)
 	if st.AttachedCount == 0 && a.attached {
 		st.AttachedCount = 1 // registered.attached=true 但尚未见 attach 事件
 	}
+	a.mu.Unlock()
+	st.BytesIn, st.BytesOut = a.traffic.snapshot()
 	return st
+}
+
+// setLastError 记录最近非致命错误（连接失败/会话断开），供 UI 展示。
+func (a *Agent) setLastError(msg string) {
+	a.mu.Lock()
+	a.lastError = msg
+	a.mu.Unlock()
 }
 
 // setState 状态迁移 + 日志（同状态不重复记录）。
@@ -119,7 +141,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		handler := proto.HandlerFunc(func(ch *proto.Channel, open []byte) error {
 			return a.route(sessCtx, ch, open)
 		})
-		sess, reg, err := Connect(sessCtx, a.cfg, handler, a.opts.Dialer, a.opts.RegisterTimeout)
+		sess, reg, err := Connect(sessCtx, a.cfg, handler, countingDialer(a.opts.Dialer, a.traffic), a.opts.RegisterTimeout)
 		if err != nil {
 			sessCancel()
 			if IsFatal(err) {
@@ -130,9 +152,11 @@ func (a *Agent) Run(ctx context.Context) error {
 				a.setState(StateStopped)
 				return nil
 			}
-			// 非致命错误也会无限重试：把原因写进日志，否则 UI 只有「重连中」，
-			// 配置错误与网络故障无法区分。
-			a.logs.Push("连接失败: " + errString(err))
+			// 非致命错误也会无限重试：把原因写进日志与 LastError，否则 UI 只有
+			// 「重连中」，配置错误与网络故障无法区分。
+			msg := errString(err)
+			a.setLastError(msg)
+			a.logs.Push("连接失败: " + msg)
 			if !a.backoffWait(ctx, bo) {
 				return nil
 			}
@@ -140,11 +164,13 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 
 		// 注册成功：重置退避、进入已连接、记录初始 attached。
+		// LastError 必须在状态迁移前清空：观察到 StateConnected 的读者必见空错误。
 		bo.Reset()
-		a.setState(StateConnected)
 		a.mu.Lock()
+		a.lastError = ""
 		a.attached = reg.Attached
 		a.mu.Unlock()
+		a.setState(StateConnected)
 		a.logs.Push("已连接 relay，机器名 " + a.cfg.Name)
 
 		eventDone := make(chan struct{})
@@ -170,7 +196,9 @@ func (a *Agent) Run(ctx context.Context) error {
 				a.setState(StateStopped)
 				return nil
 			}
-			a.logs.Push("会话断开: " + errString(sess.Err()))
+			msg := errString(sess.Err())
+			a.setLastError(msg)
+			a.logs.Push("会话断开: " + msg)
 			if !a.backoffWait(ctx, bo) {
 				return nil
 			}
