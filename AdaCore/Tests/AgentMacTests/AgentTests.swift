@@ -32,7 +32,7 @@ final class AgentTests: XCTestCase {
         XCTAssertEqual(s1.state, .connected)
         XCTAssertEqual(s1.attachedCount, 1)
 
-        let logs = agent.logs.snapshot()
+        let logs = agent.logs.snapshot().map(\.text)
         XCTAssertTrue(logs.contains { $0.contains("已连接 relay") }, "应记录连接成功日志: \(logs)")
 
         let traffic = await agent.status()
@@ -95,6 +95,38 @@ final class AgentTests: XCTestCase {
             XCTFail("stop 中断退避应让 run() 正常返回，实际抛出: \(error)")
         }
     }
+
+    func testLastErrorClearedAfterSuccessfulConnect() async throws {
+        let dialer = await ScriptedDialer.make(transports: 1)
+        let firstAttempt = FirstAttempt()
+        var options = AgentOptions()
+        options.dialer = { url, headers in
+            if await firstAttempt.shouldFail() { throw TransportError.closed }
+            return try await dialer.next(url, headers)
+        }
+        options.statusProbe = { _, _ in nil }
+        options.registerTimeout = .seconds(1)
+        options.backoffBase = .milliseconds(20)
+        options.backoffMax = .milliseconds(20)
+        options.backoffJitter = 0
+        let agent = Agent(config: AgentConfig(relayURL: URL(string: "https://relay.test")!,
+                                              token: "tok", name: "mac-mini"), options: options)
+        let task = Task { try await agent.run() }
+        defer { task.cancel() }
+        let relay = await dialer.relay(0)
+        _ = await relay.nextEvent(timeout: .seconds(2))
+        try await relay.sendEvent(Data(#"{"type":"registered","protoVersion":1,"machineName":"mac-mini","attached":false}"#.utf8))
+        try await Task.sleep(for: .milliseconds(100))
+        let status = await agent.status()
+        XCTAssertEqual(status.state, .connected)
+        XCTAssertNil(status.lastError, "注册成功后 lastError 应清空")
+        await agent.stop(); await relay.close()
+    }
+}
+
+actor FirstAttempt {
+    private var count = 0
+    func shouldFail() -> Bool { count += 1; return count == 1 }
 }
 
 actor ScriptedDialer {

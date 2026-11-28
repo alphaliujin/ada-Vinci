@@ -89,6 +89,9 @@ public actor Agent {
                 backoff.reset()
                 attached = reg.attached
                 clients.removeAll()
+                // 注册成功即视为本次故障已恢复；先清 lastError 再进入 connected，
+                // 保证观察到 connected 的调用方同时看到 lastError == nil。
+                lastError = nil
                 setState(.connected)
                 logs.append("已连接 relay，机器名 \(config.name)")
 
@@ -105,7 +108,7 @@ public actor Agent {
                 }
                 let events = Task { [weak self] in await self?.eventLoop(session) }
                 await session.waitClosed()
-                logs.append("会话断开")
+                logs.append(level: .warn, "会话断开")
                 keepalive.cancel()
                 await events.value
                 current = nil
@@ -215,6 +218,6 @@ public actor Agent {
 
     private func setError(_ message: String) {
         lastError = message
-        logs.append("错误: \(message)")
+        logs.append(level: .error, "错误: \(message)")
     }
 }
