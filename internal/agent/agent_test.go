@@ -117,6 +117,10 @@ func TestRunConnectsAndReconnects(t *testing.T) {
 
 	rs.acceptOnce(t, true) // 第一次：注册成功
 	waitState(t, a, StateConnected)
+	// 注册握手是一次真实收发：流量计数必须在成功路径上已接线。
+	if st := a.Status(); st.BytesIn <= 0 || st.BytesOut <= 0 {
+		t.Fatalf("注册成功后流量计数应非零: in=%d out=%d", st.BytesIn, st.BytesOut)
+	}
 
 	rs.sess.Close() // relay 侧断开
 	waitState(t, a, StateReconnecting)
@@ -144,7 +148,12 @@ func TestRunLogsNonFatalConnectErrors(t *testing.T) {
 	if err := a.Run(ctx); err != nil {
 		t.Fatalf("ctx 超时应返回 nil: %v", err)
 	}
-	logs := strings.Join(a.Logs().DrainAll(), "\n")
+	entries := a.Logs().DrainAll()
+	texts := make([]string, 0, len(entries))
+	for _, e := range entries {
+		texts = append(texts, e.Text)
+	}
+	logs := strings.Join(texts, "\n")
 	if !strings.Contains(logs, "连接失败: dial boom") {
 		t.Fatalf("日志未包含连接失败原因: %q", logs)
 	}
@@ -424,8 +433,8 @@ func TestAcceptRoutesTCPForwardDialFailLogs(t *testing.T) {
 
 	deadline := time.After(3 * time.Second)
 	for {
-		for _, line := range a.Logs().DrainAll() {
-			if strings.Contains(line, "tcp-forward") && strings.Contains(line, "拨号失败") {
+		for _, entry := range a.Logs().DrainAll() {
+			if strings.Contains(entry.Text, "tcp-forward") && strings.Contains(entry.Text, "拨号失败") {
 				return
 			}
 		}

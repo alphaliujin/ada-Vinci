@@ -40,10 +40,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tickMsg:
 		if m.agent != nil {
 			st := m.agent.Status()
-			logs := m.agent.Logs().DrainAll()
+			entries := m.agent.Logs().DrainAll()
 			m.status = st
-			if len(logs) > 0 {
-				m.logs = append(m.logs, logs...)
+			if len(entries) > 0 {
+				for _, e := range entries {
+					m.logs = append(m.logs, e.Text)
+				}
 				if overflow := len(m.logs) - m.maxLog; overflow > 0 {
 					m.logs = m.logs[overflow:]
 				}

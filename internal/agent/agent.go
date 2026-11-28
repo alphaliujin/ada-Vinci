@@ -156,7 +156,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			// 「重连中」，配置错误与网络故障无法区分。
 			msg := errString(err)
 			a.setLastError(msg)
-			a.logs.Push("连接失败: " + msg)
+			a.logs.PushLevel(LogWarn, "连接失败: "+msg)
 			if !a.backoffWait(ctx, bo) {
 				return nil
 			}
@@ -198,7 +198,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			}
 			msg := errString(sess.Err())
 			a.setLastError(msg)
-			a.logs.Push("会话断开: " + msg)
+			a.logs.PushLevel(LogWarn, "会话断开: "+msg)
 			if !a.backoffWait(ctx, bo) {
 				return nil
 			}
@@ -242,6 +242,7 @@ func (a *Agent) markStopped(err error) {
 	a.mu.Lock()
 	a.fatalErr = err.Error()
 	a.mu.Unlock()
+	a.logs.PushLevel(LogError, err.Error())
 	a.setState(StateStopped)
 }
 
@@ -317,7 +318,7 @@ func (a *Agent) route(ctx context.Context, ch *proto.Channel, open []byte) error
 			if err := Forward(ctx, ch, addr); err != nil {
 				// Forward 拨号失败已自行 CLOSE(0x0003)；泵内错误按其契约吞掉，
 				// 拨号错误在此记录，保证 UI 可见。
-				a.logs.Push("tcp-forward 拨号失败: " + err.Error())
+				a.logs.PushLevel(LogError, "tcp-forward 拨号失败: "+err.Error())
 			}
 		}()
 		return nil

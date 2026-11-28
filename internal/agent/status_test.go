@@ -23,7 +23,7 @@ func TestLogQueueOrderAndDrain(t *testing.T) {
 	q.Push("b")
 	q.Push("c")
 	got := q.DrainAll()
-	if len(got) != 3 || got[0] != "a" || got[2] != "c" {
+	if len(got) != 3 || got[0].Text != "a" || got[2].Text != "c" {
 		t.Fatalf("got %v", got)
 	}
 	if again := q.DrainAll(); len(again) != 0 {
@@ -37,7 +37,7 @@ func TestLogQueueDropsOldest(t *testing.T) {
 	q.Push("b")
 	q.Push("c") // 溢出，丢 a
 	got := q.DrainAll()
-	if len(got) != 2 || got[0] != "b" || got[1] != "c" {
+	if len(got) != 2 || got[0].Text != "b" || got[1].Text != "c" {
 		t.Fatalf("应丢最旧，got %v", got)
 	}
 }
@@ -59,11 +59,25 @@ func TestLogQueueDrainOwnership(t *testing.T) {
 	q.Push("c")
 	q.Push("d")
 	second := q.DrainAll()
-	if len(first) != 2 || first[0] != "a" || first[1] != "b" {
+	if len(first) != 2 || first[0].Text != "a" || first[1].Text != "b" {
 		t.Fatalf("第一次 drain 结果被改动: %v", first)
 	}
-	if len(second) != 2 || second[0] != "c" || second[1] != "d" {
+	if len(second) != 2 || second[0].Text != "c" || second[1].Text != "d" {
 		t.Fatalf("第二次 drain 应得 [c d]，got %v", second)
+	}
+}
+
+// PushLevel 入队时刻戳记：时间落在调用前后区间内，级别原样保留。
+func TestLogQueueStampsTimeAndLevel(t *testing.T) {
+	q := NewLogQueue(4)
+	before := time.Now()
+	q.PushLevel(LogWarn, "w")
+	got := q.DrainAll()
+	if len(got) != 1 || got[0].Level != LogWarn || got[0].Text != "w" {
+		t.Fatalf("got %+v", got)
+	}
+	if got[0].Time.Before(before) || got[0].Time.After(time.Now()) {
+		t.Fatalf("时间戳不在入队区间: %v", got[0].Time)
 	}
 }
 

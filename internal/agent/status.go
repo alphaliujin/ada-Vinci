@@ -40,29 +40,50 @@ type Status struct {
 	FatalErr      string
 }
 
+// LogLevel 日志级别：Info 在展示时不带标签，Warn/Error 带标签。
+type LogLevel int
+
+const (
+	LogInfo LogLevel = iota
+	LogWarn
+	LogError
+)
+
+// LogEntry 一条结构化日志：入队时刻 + 级别 + 文本。
+type LogEntry struct {
+	Time  time.Time
+	Level LogLevel
+	Text  string
+}
+
 // LogQueue 非阻塞日志队列：消费者慢则丢最旧，永不反压生产者。
 type LogQueue struct {
 	mu    sync.Mutex
-	buf   []string
+	buf   []LogEntry
 	capFn int
 }
 
 func NewLogQueue(capacity int) *LogQueue {
-	return &LogQueue{buf: make([]string, 0, capacity), capFn: capacity}
+	return &LogQueue{buf: make([]LogEntry, 0, capacity), capFn: capacity}
 }
 
-func (q *LogQueue) Push(line string) {
+// Push Info 级别快捷方式。
+func (q *LogQueue) Push(text string) { q.PushLevel(LogInfo, text) }
+
+// PushLevel 以指定级别入队，入队时刻即打时间戳（与消费时刻无关）。
+func (q *LogQueue) PushLevel(level LogLevel, text string) {
+	e := LogEntry{Time: time.Now(), Level: level, Text: text}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if len(q.buf) >= q.capFn {
 		copy(q.buf, q.buf[1:])
-		q.buf[len(q.buf)-1] = line
+		q.buf[len(q.buf)-1] = e
 		return
 	}
-	q.buf = append(q.buf, line)
+	q.buf = append(q.buf, e)
 }
 
-func (q *LogQueue) DrainAll() []string {
+func (q *LogQueue) DrainAll() []LogEntry {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if len(q.buf) == 0 {
@@ -70,6 +91,6 @@ func (q *LogQueue) DrainAll() []string {
 		return nil
 	}
 	out := q.buf
-	q.buf = make([]string, 0, q.capFn)
+	q.buf = make([]LogEntry, 0, q.capFn)
 	return out
 }

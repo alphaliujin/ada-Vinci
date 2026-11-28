@@ -89,10 +89,10 @@ func main() {
 			setStatusLines(relayLine, fmt.Sprintf("本地接入: %d 台客户端", st.AttachedCount))
 			lastStatus = st
 		}
-		for _, l := range ag.Logs().DrainAll() {
-			appendLogLine(l)
+		for _, e := range ag.Logs().DrainAll() {
+			appendLogLine(e.Text)
 			if logFile != nil {
-				fmt.Fprintln(logFile, time.Now().Format("15:04:05"), l)
+				fmt.Fprintln(logFile, time.Now().Format("15:04:05"), e.Text)
 			}
 		}
 	}
