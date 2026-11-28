@@ -136,7 +136,7 @@ Expected: FAIL，`a.Status().LastError` 不存在（或始终为空）
 
 - [ ] **Step 7: 实现状态字段与生命周期**
 
-`Status` 增加三个字段；`Agent` 增加 `traffic *trafficStats` 与 `lastError string`；`New` 初始化 `traffic`；`Status()` 先取状态锁快照，再取流量快照（不嵌套锁）；`Run` 用 `countingDialer(a.opts.Dialer, a.traffic)` 调用 `Connect`；非致命连接失败、会话断开写入 `lastError`；进入 `StateConnected` 时**先在同一把锁内清空 `lastError`，再迁移状态**（保证观察到 connected 时 LastError 已为空）。
+`Status` 增加三个字段；`Agent` 增加 `traffic *trafficStats` 与 `lastError string`；`New` 初始化 `traffic`；`Status()` 先取状态锁快照，再取流量快照（不嵌套锁）；`Run` 用 `countingDialer(a.opts.Dialer, a.traffic)` 调用 `Connect`；非致命连接失败、会话断开、tcp-forward 拨号失败写入 `lastError`（tcp-forward 文本为 `tcp-forward: …`，与 Swift 对齐）；进入 `StateConnected` 时**先在同一把锁内清空 `lastError`，再迁移状态**（保证观察到 connected 时 LastError 已为空）。
 
 - [ ] **Step 8: 运行整个 agent 包**
 
