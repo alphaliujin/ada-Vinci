@@ -1,5 +1,6 @@
 import SwiftUI
 import AgentMac
+import AdaProtocol
 
 public struct StatusPanelView: View {
     @ObservedObject private var model: AgentViewModel
@@ -10,10 +11,13 @@ public struct StatusPanelView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            HStack(spacing: 8) {
                 Text("agent-mac").font(.headline)
                 Spacer()
                 Text(model.machineName).font(.subheadline).foregroundStyle(.secondary)
+                Text("版本 \(AgentVersion.value)")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
             }
 
             if let error = model.configError {
@@ -23,14 +27,12 @@ public struct StatusPanelView: View {
                     Text(error)
                         .font(.caption)
                         .textSelection(.enabled)
-                    Text(model.configPath)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
                 }
             } else {
                 if let runtimeError = model.runtimeError {
-                    runtimeErrorBanner(runtimeError)
+                    errorBanner("连接失败", runtimeError)
+                } else if let lastError = model.status.lastError {
+                    errorBanner("最后错误", lastError)
                 }
                 statusRow("中转连接", StatusFormat.relayText(model.status.state), color: relayColor)
                 statusRow("本地接入", StatusFormat.attachedText(model.status.attachedCount),
@@ -44,14 +46,22 @@ public struct StatusPanelView: View {
             Text("日志").font(.caption).foregroundStyle(.secondary)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(Array(model.logs.suffix(50).enumerated()), id: \.offset) { _, line in
-                        Text(line)
+                    ForEach(Array(model.logs.suffix(50).enumerated()), id: \.offset) { _, entry in
+                        Text(StatusFormat.logLine(entry))
                             .font(.system(.caption2, design: .monospaced))
+                            .foregroundStyle(logColor(entry.level))
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
             }
             Divider()
+            Text(model.configPath)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
             HStack {
                 Button("重新加载配置") { model.reload() }
                 Spacer()
@@ -59,7 +69,7 @@ public struct StatusPanelView: View {
             }
         }
         .padding(14)
-        .frame(width: 400, height: 480)
+        .frame(width: 400, height: 520)
     }
 
     private func statusRow(_ title: String, _ value: String, color: Color) -> some View {
@@ -70,9 +80,9 @@ public struct StatusPanelView: View {
         }
     }
 
-    private func runtimeErrorBanner(_ message: String) -> some View {
+    private func errorBanner(_ title: String, _ message: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Label("连接失败", systemImage: "exclamationmark.triangle.fill")
+            Label(title, systemImage: "exclamationmark.triangle.fill")
                 .font(.callout)
                 .foregroundStyle(.red)
             Text(message)
@@ -84,6 +94,14 @@ public struct StatusPanelView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(8)
         .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    private func logColor(_ level: LogLevel) -> Color {
+        switch level {
+        case .info: .secondary
+        case .warn: .orange
+        case .error: .red
+        }
     }
 
     private var relayColor: Color {

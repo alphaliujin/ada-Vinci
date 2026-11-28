@@ -194,11 +194,13 @@
 			dependencies = (
 				73FEACCFA03316E16A6F7E8C /* PBXTargetDependency */,
 				5B15DFC5FFEC83BF66133137 /* PBXTargetDependency */,
+				98AC5576C1728A02A3A4AC1F /* PBXTargetDependency */,
 			);
 			name = AgentMacUI;
 			packageProductDependencies = (
 				67F5AFD7B6A098BAA154B94C /* AgentMac */,
 				5405A91C2417C3FA991454CF /* AdaTransport */,
+				0EAAD872B48DB9D14EE02E24 /* AdaProtocol */,
 			);
 			productName = AgentMacUI;
 			productReference = 1C8D079D931A3D20FD346A27 /* libAgentMacUI.a */;
@@ -312,6 +314,10 @@
 			isa = PBXTargetDependency;
 			target = C0A08B1C0F31153465A90CD4 /* AgentMacUI */;
 			targetProxy = DACC84331A111CCF419E0879 /* PBXContainerItemProxy */;
+		};
+		98AC5576C1728A02A3A4AC1F /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			productRef = 0EAAD872B48DB9D14EE02E24 /* AdaProtocol */;
 		};
 		E43221DAE1E936EDBBABDF53 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -613,6 +619,10 @@
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		0EAAD872B48DB9D14EE02E24 /* AdaProtocol */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AdaProtocol;
+		};
 		4B75BD2B2B97B08B1457156C /* AgentMac */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = AgentMac;

@@ -24,6 +24,8 @@ targets:
         product: AgentMac
       - package: AdaCore
         product: AdaTransport
+      - package: AdaCore
+        product: AdaProtocol
     settings:
       base:
         PRODUCT_MODULE_NAME: AgentMacUI

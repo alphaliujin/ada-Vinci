@@ -7,7 +7,7 @@ import AdaTransport
 @MainActor
 public final class AgentViewModel: ObservableObject {
     @Published public private(set) var status = AgentStatus(state: .stopped)
-    @Published public private(set) var logs: [String] = []
+    @Published public private(set) var logs: [LogEntry] = []
     @Published public private(set) var configError: String?
     @Published public private(set) var runtimeError: String?
     @Published public private(set) var machineName = ""
