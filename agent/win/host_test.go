@@ -102,6 +102,28 @@ func TestHostSnapshotConcurrentWithRestart(t *testing.T) {
 	wg.Wait()
 }
 
+func TestHostStopTimeoutWarns(t *testing.T) {
+	dir := t.TempDir()
+	writeHostConfig(t, dir)
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+	opts := fastHostOpts(func(context.Context, string, http.Header) (proto.Transport, error) {
+		<-release
+		return nil, errors.New("released")
+	})
+	h := newAgentHost(dir, "agent-win.exe", agent.Overrides{}, opts)
+	h.Start()
+	h.Stop() // 运行循环挂起，Stop 在 2s 上限后返回
+
+	snap := h.Snapshot()
+	if len(snap.logs) == 0 || snap.logs[0].Level != agent.LogWarn ||
+		!strings.Contains(snap.logs[0].Text, "停止超时") {
+		t.Fatalf("Stop 超时应记录 Warn 日志: %+v", snap.logs)
+	}
+}
+
 func TestHostStopBounded(t *testing.T) {
 	dir := t.TempDir()
 	writeHostConfig(t, dir)
