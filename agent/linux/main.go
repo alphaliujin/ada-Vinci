@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -14,74 +13,6 @@ import (
 	"github.com/alpha/ada-vinci/internal/agent"
 	"github.com/alpha/ada-vinci/internal/execengine"
 )
-
-type tickMsg time.Time
-
-type snapshotMsg struct {
-	status agent.Status
-	logs   []string
-}
-
-type model struct {
-	status agent.Status
-	logs   []string
-	maxLog int
-	err    string // 配置错误（不启动 agent）
-	agent  *agent.Agent
-	cancel context.CancelFunc
-}
-
-func (m model) Init() tea.Cmd {
-	return tea.Tick(250*time.Millisecond, func(t time.Time) tea.Msg { return tickMsg(t) })
-}
-
-func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	switch msg := msg.(type) {
-	case tickMsg:
-		if m.agent != nil {
-			st := m.agent.Status()
-			entries := m.agent.Logs().DrainAll()
-			m.status = st
-			if len(entries) > 0 {
-				for _, e := range entries {
-					m.logs = append(m.logs, e.Text)
-				}
-				if overflow := len(m.logs) - m.maxLog; overflow > 0 {
-					m.logs = m.logs[overflow:]
-				}
-			}
-		}
-		return m, tea.Tick(250*time.Millisecond, func(t time.Time) tea.Msg { return tickMsg(t) })
-	case tea.KeyMsg:
-		switch msg.String() {
-		case "q", "ctrl+c":
-			return m, tea.Quit
-		}
-	}
-	return m, nil
-}
-
-func (m model) View() string {
-	var b strings.Builder
-	if m.err != "" {
-		b.WriteString("配置错误: " + m.err + "\n按 q 退出\n")
-		return b.String()
-	}
-	b.WriteString("中转连接: " + m.status.State.String())
-	if m.status.State == agent.StateReconnecting {
-		b.WriteString(fmt.Sprintf("（%ds 后重试）", int(m.status.RetryIn.Seconds())+1))
-	}
-	if m.status.FatalErr != "" {
-		b.WriteString("  错误: " + m.status.FatalErr)
-	}
-	b.WriteString("\n")
-	b.WriteString(fmt.Sprintf("本地接入: %d 台客户端\n", m.status.AttachedCount))
-	b.WriteString(strings.Repeat("─", 40) + "\n")
-	for _, l := range m.logs {
-		b.WriteString(l + "\n")
-	}
-	return b.String()
-}
 
 func main() {
 	var o agent.Overrides
@@ -98,17 +29,17 @@ func main() {
 	execengine.AgentVersion = agent.Version
 	execengine.AgentName = "agent-linux"
 
-	m := model{maxLog: 1000}
+	var m model
 	runDone := make(chan struct{})
 	if cfgErr != nil {
-		m.err = cfgErr.Error()
+		m = newModel(nil, nil, nil, cfgErr.Error())
 	} else {
 		ctx, cancel := context.WithCancel(context.Background())
-		m.agent = agent.New(cfg, agent.DefaultOptions())
-		m.agent.Logs().Push("配置: " + cfg.SourcePath)
-		m.cancel = cancel
+		a := agent.New(cfg, agent.DefaultOptions())
+		a.Logs().Push("配置: " + cfg.SourcePath)
+		m = newModel(cfg, a, cancel, "")
 		go func() {
-			_ = m.agent.Run(ctx)
+			_ = a.Run(ctx)
 			close(runDone)
 		}()
 	}
