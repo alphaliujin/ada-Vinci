@@ -464,7 +464,7 @@ git commit -m "feat(agent-win): 可重载的 agent host"
 用 `newAgentHost` 替换裸的 `ag/cancel/runDone`；`onTimer` 调 `Snapshot()`，渲染：
 - `snap.cfgErr != nil` 时：中转连接行显示 `配置错误: <err>`，其余状态行留空；日志窗记录同一错误。
 - `中转连接: <状态>`（重连中带 `（Xs 后重试）`，致命错误追加 `FatalErr`）
-- `本地接入: ` + `agent.FormatAttached`
+- `本地接入: ` + `agent.FormatAttached` + `    流量: ↑` + `agent.FormatBytes(BytesOut)` + `  ↓` + `agent.FormatBytes(BytesIn)`
 - `机器: <name>    版本: <version>`
 - `最后错误: <LastError>`（空则传空串）
 - 机器名变化时调用 `setWindowTitle("agent-win — " + name)`。
@@ -472,7 +472,7 @@ git commit -m "feat(agent-win): 可重载的 agent host"
 
 - [ ] **Step 2: 改造 `ui_windows.go`**
 
-窗口 760×540；新增第四个 STATIC（最后错误）与 `BUTTON`（`重新加载配置`）。常量 `WM_COMMAND = 0x0111`、`BN_CLICKED = 0`、`idReload = 1001`。`WM_COMMAND` 低字等于 `idReload` 时调用 `onReload`。`runUI` 增加 `onReload` 参数；保存主窗口句柄以支持 `setWindowTitle`。`appUI` 增加 `hwndTitle`/`hwndInfo`/`hwndLastErr`/`hwndReload`，日志 EDIT 下移并加高。
+窗口 760×520；新增第四个 STATIC（最后错误）与 `BUTTON`（`重新加载配置`）。常量 `WM_COMMAND = 0x0111`、`BN_CLICKED = 0`、`idReload = 1001`。`WM_COMMAND` 低字等于 `idReload` 时调用 `onReload`。`runUI` 增加 `onReload` 参数；保存主窗口句柄以支持 `setWindowTitle`。`appUI` 增加 `hwndTitle`/`hwndInfo`/`hwndLastErr`/`hwndReload`，日志 EDIT 下移并加高。
 
 - [ ] **Step 3: 交叉编译验证**
 
