@@ -55,6 +55,9 @@ func (v *logView) setSize(width, height int) {
 }
 
 // visible 返回当前窗口内的日志（从旧到新），至多 height 条。
+//
+// 返回的切片与内部存储共享底层数组（别名），仅在下次 append（含容量裁剪）
+// 之前有效；调用方不得修改返回的切片或其元素。
 func (v *logView) visible() []agent.LogEntry {
 	if v.height <= 0 || len(v.entries) == 0 {
 		return nil
@@ -143,7 +146,12 @@ func truncateToWidth(s string, width int) string {
 	if runewidth.StringWidth(s) <= width {
 		return s
 	}
-	limit := width - 1 // 为省略号预留 1 列
+	// 省略号宽度随 locale 变化（CJK 环境下 … 占 2 列），不能硬编码 1 列。
+	ellipsisWidth := runewidth.RuneWidth('…')
+	if ellipsisWidth > width {
+		return "" // 目标宽度连省略号都放不下。
+	}
+	limit := width - ellipsisWidth
 	var b strings.Builder
 	used := 0
 	for _, r := range s {

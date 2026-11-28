@@ -159,14 +159,36 @@ func TestTruncateToWidth(t *testing.T) {
 	if got := truncateToWidth("abcdef", 0); got != "" {
 		t.Fatalf("宽度 0 应返回空串: %q", got)
 	}
+	// 省略号宽度随 locale 变化（CJK 环境占 2 列），期望值按实际宽度推导。
+	ellipsisWidth := runewidth.RuneWidth('…')
+	cut := func(s string, width int) string {
+		limit := width - ellipsisWidth
+		var b strings.Builder
+		used := 0
+		for _, r := range s {
+			rw := runewidth.RuneWidth(r)
+			if used+rw > limit {
+				break
+			}
+			b.WriteRune(r)
+			used += rw
+		}
+		return b.String() + "…"
+	}
 	got := truncateToWidth("中文abc", 5)
-	if got != "中文…" {
-		t.Fatalf("got %q", got)
+	if want := cut("中文abc", 5); got != want {
+		t.Fatalf("got %q want %q", got, want)
 	}
 	if runewidth.StringWidth(got) > 5 {
 		t.Fatalf("显示宽度超限: %q width=%d", got, runewidth.StringWidth(got))
 	}
-	if got := truncateToWidth("hello", 4); got != "hel…" {
-		t.Fatalf("got %q", got)
+	if got, want := truncateToWidth("hello", 4), cut("hello", 4); got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+	if ellipsisWidth > 1 {
+		// 省略号比目标还宽时应返回空串，而不是超宽输出。
+		if got := truncateToWidth("abc", 1); got != "" {
+			t.Fatalf("省略号放不下时应返回空串: %q", got)
+		}
 	}
 }
