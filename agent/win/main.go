@@ -102,7 +102,8 @@ func main() {
 				lastErr = "最后错误: " + st.LastError
 			}
 			setStatusLines(relay,
-				"本地接入: "+agent.FormatAttached(st.AttachedCount),
+				"本地接入: "+agent.FormatAttached(st.AttachedCount)+
+					"    流量: ↑"+agent.FormatBytes(st.BytesOut)+"  ↓"+agent.FormatBytes(st.BytesIn),
 				"机器: "+snap.machine+"    版本: "+agent.Version,
 				lastErr)
 		}

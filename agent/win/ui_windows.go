@@ -293,7 +293,7 @@ func runUI(title string, onTimer, onReload func()) error {
 		uintptr(unsafe.Pointer(className)),
 		uintptr(unsafe.Pointer(titlePtr)),
 		WS_OVERLAPPEDWINDOW|WS_VISIBLE,
-		64, 64, 760, 540,
+		64, 64, 760, 520,
 		0, 0, uintptr(hInst), 0)
 	runtime.KeepAlive(className)
 	runtime.KeepAlive(titlePtr)
@@ -339,8 +339,11 @@ func runUI(title string, onTimer, onReload func()) error {
 	if ui.hwndReload, err = createChild("BUTTON", "重新加载配置", 0, 608, 12, 120, 26, idReload); err != nil {
 		return err
 	}
+	// 760×520 的客户区在 96 DPI 下约 744×481（去掉 16px 边框与 23px 标题栏）：
+	// 状态区占 y=12..120，按钮在首行右侧，日志 EDIT 从 y=128 起，高 344
+	// （底边 472，留 9px 余量），已是该布局能给出的最大日志区域。
 	if ui.hwndLog, err = createChild("EDIT", "",
-		ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL|WS_VSCROLL, 16, 128, 712, 360, 0); err != nil {
+		ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL|WS_VSCROLL, 16, 128, 712, 344, 0); err != nil {
 		return err
 	}
 
