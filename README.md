@@ -7,6 +7,19 @@
 - 线上协议：`protocol.md`（Go/Swift 双实现的契约）
 - 进度：P0 ✓、P1 ✓（已部署 relay.zaowu.team）、P2 Windows ✓（①-⑨ 真机）/ Linux 待独立远端复验、P3 ✓、P4/P5 ✓（验收）、P6 进行中（macOS + Windows 已过；Linux 待独立远端复验；Windows `go test` 待 Go 工具链）
 
+## 发布包
+
+最新版本 **v0.1.0**（源码 `5347aa7`）：https://github.com/alphaliujin/ada-Vinci/releases/tag/v0.1.0
+
+| 平台 | 资产 |
+|---|---|
+| Windows x64 | `agent-win-5347aa7-amd64.zip` |
+| Linux x64 | `agent-linux-5347aa7-amd64.tar.gz` |
+| Linux arm64 | `agent-linux-5347aa7-arm64.tar.gz` |
+| macOS（universal） | `agent-mac-5347aa7-universal.zip` |
+
+包内配置为 `agent-*.json.example` / `config.example.json` 占位符：复制为正式配置文件，填入 relay 地址、机器 token 与机器名（各平台路径见下文）。**发布包不含任何 token。**
+
 ## Agent（Windows / Linux）
 
 ### 配置
