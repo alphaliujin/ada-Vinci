@@ -173,12 +173,23 @@ public final class AppState: ObservableObject {
     }
 
     /// 打开历史会话：以 --resume 语义启动新进程（设计文档 §6.9）。
-    /// 点击当前会话不重启进程，避免误杀正在进行的轮次。
+    ///
+    /// 点击拦截范围收窄为「同一会话且进程仍在运行或正在启动」：仅此时忽略点击，
+    /// 避免误杀进行中的轮次；其余状态（idle / stopped / failed）一律重新 begin，
+    /// 作为失败后的直接重试入口（例如缺 token/CLI 启动失败、补齐后在侧栏点回原会话）。
+    /// 会话消息随传入的 session 原样带回归约器，resumeID 路径保持不变。
     public func open(_ session: ChatSession) {
-        guard activeSession?.id != session.id else { return }
-        activeSession = session
-        beginChat(session)
-        log(.info, "会话", "打开会话：\(session.title)")
+        let isSameSession = chatController.sessionID == session.id
+        let isActiveOrStarting = chatController.state == .running
+            || chatController.state == .starting
+        if isSameSession && isActiveOrStarting {
+            return
+        }
+        // 重试同一会话时优先使用内存中更新过的 activeSession 副本，保留最新消息。
+        let target = activeSession?.id == session.id ? (activeSession ?? session) : session
+        activeSession = target
+        beginChat(target)
+        log(.info, "会话", "打开会话：\(target.title)")
     }
 
     /// 让 ChatController 启动指定会话（内部会先收尾旧会话）。
