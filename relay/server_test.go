@@ -43,7 +43,7 @@ func TestAgentRegisterIdentity(t *testing.T) {
 		t.Fatalf("期望 registered，得到 %v", got)
 	}
 	machines, _ := r.srv.reg.Snapshot()
-	want := "127.0.0.1-192.168.31.94-DESKTOP-8KUTV79"
+	want := "127.0.0.1-DESKTOP-8KUTV79（192.168.31.94）"
 	if len(machines) != 1 || machines[0].Identity != want {
 		t.Fatalf("machines = %+v, want Identity %q", machines, want)
 	}

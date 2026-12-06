@@ -19,16 +19,16 @@ func buildClientID(remoteAddr, hostname, privateIP string) string {
 	return id
 }
 
-// buildMachineID 合成机器展示标识：<公网IP>-<私网IP>-<主机名>。
-// 私网 IP 缺失或非法时省略该段；主机名清洗后为空回退 unknown-host。
+// buildMachineID 合成机器展示标识：<公网IP>-<主机名>（<私网IP>）。
+// 私网 IP 缺失或非法时省略括号段；主机名清洗后为空回退 unknown-host。
 func buildMachineID(remoteAddr, privateIP, hostname string) string {
-	id := formatIDIP(publicHost(remoteAddr))
+	id := formatIDIP(publicHost(remoteAddr)) + "-" + sanitizeHostname(hostname)
 	if ip := strings.TrimSpace(privateIP); ip != "" {
 		if net.ParseIP(ip) != nil {
-			id += "-" + formatIDIP(ip)
+			id += "（" + formatIDIP(ip) + "）"
 		}
 	}
-	return id + "-" + sanitizeHostname(hostname)
+	return id
 }
 
 // sanitizeHostname 去首尾空白；空白与控制字符替换为 '-'；按 rune 截断到 100 字符；
