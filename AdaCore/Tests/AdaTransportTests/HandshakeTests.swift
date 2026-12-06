@@ -273,6 +273,21 @@ final class HandshakeTests: XCTestCase {
             XCTFail("错误类型: \(error)")
         }
     }
+
+    func testPreferredHostnameUsesLocalHostName() {
+        XCTAssertEqual(
+            Handshake.preferredHostname(local: "AlphadeMacBook-Air", fallback: "mac"),
+            "AlphadeMacBook-Air")
+        XCTAssertEqual(
+            Handshake.preferredHostname(local: "  AlphadeMacBook-Air  ", fallback: "mac"),
+            "AlphadeMacBook-Air")
+    }
+
+    func testPreferredHostnameFallsBackWhenLocalMissingOrBlank() {
+        XCTAssertEqual(Handshake.preferredHostname(local: nil, fallback: "mac"), "mac")
+        XCTAssertEqual(Handshake.preferredHostname(local: "", fallback: "mac"), "mac")
+        XCTAssertEqual(Handshake.preferredHostname(local: " \t ", fallback: "mac"), "mac")
+    }
 }
 
 /// 记录状态探测收到的 URL，供测试断言探测端点的 scheme。

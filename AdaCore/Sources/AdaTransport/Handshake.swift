@@ -1,4 +1,5 @@
 import Foundation
+import SystemConfiguration
 import AdaProtocol
 
 public enum HandshakeError: Error, Equatable {
@@ -17,6 +18,22 @@ public enum Handshake {
     /// 默认拨号器：建立 WebSocket 传输。Agent 包装它做流量统计时复用同一实现。
     public static let defaultDialer: Dialer = { url, headers in
         WSTransport(url: url, headers: headers)
+    }
+
+    /// register 用的主机名：优先稳定的 Bonjour 本地主机名。
+    /// ProcessInfo.hostName 在 macOS 上可能随 DNS 解析状态在 "mac" 与 "xxx.local" 间漂移，
+    /// 会让客户端展示标识（公网IP-主机名-私网IP）不稳定。
+    static func registerHostname() -> String {
+        var local: String?
+        if let cf = SCDynamicStoreCopyLocalHostName(nil) {
+            local = cf as String
+        }
+        return preferredHostname(local: local, fallback: ProcessInfo.processInfo.hostName)
+    }
+
+    static func preferredHostname(local: String?, fallback: String) -> String {
+        let trimmed = local?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? fallback : trimmed
     }
 
     public static func connectAndRegister(
@@ -43,7 +60,7 @@ public enum Handshake {
         let sessionRole: Session.Role = (role == "agent") ? .acceptor : .initiator
         let session = Session(transport: transport, role: sessionRole, handler: handler)
         var reg = RegisterEvent(role: role, machineName: machineName)
-        reg.hostname = ProcessInfo.processInfo.hostName
+        reg.hostname = registerHostname()
         reg.privateIP = privateIP
         if role == "agent" {
             reg.os = "macos"
