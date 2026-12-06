@@ -4,14 +4,83 @@
 // 职责：
 // - makeTempDir()：为每个测试创建独立的临时目录，避免用例之间互相污染；
 // - withSupportOverride(_:_:)：在主体执行期间把 ADA_CONTROLLER_SUPPORT 指向
-//   指定目录，结束后恢复原值。
+//   指定目录，结束后恢复原值；
+// - withTimeout(_:_:)：给异步操作加有界超时，返回其结果或抛
+//   TestTimeoutError.timedOut（供等待 AsyncStream 的测试使用，避免挂起）。
 //
 // 约定：AppPaths 每次访问都会读取 ADA_CONTROLLER_SUPPORT，因此测试既不会
 // 读写真实的 ~/Library/Application Support/ADA-controller，也无需注入路径。
-// 后续任务（会话存储、helper 配置等）可继续复用这两个助手。
+// 后续任务（会话存储、helper 配置等）可继续复用这些助手。
 
 import Darwin
 import Foundation
+
+/// 异步操作超时时抛出的错误。
+enum TestTimeoutError: Error, Equatable {
+    case timedOut
+}
+
+/// 一次性结果盒：operation 与计时器竞速，只有第一个结果生效，后到者被忽略。
+/// 与 MachineSession 中的 OneShotBox 同一思路，避免 withCheckedThrowingContinuation
+/// 的双重 resume。
+private final class TimeoutBox<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var result: Result<T, Error>?
+    private var continuation: CheckedContinuation<T, Error>?
+
+    func install(_ continuation: CheckedContinuation<T, Error>) {
+        lock.lock()
+        if let result {
+            lock.unlock()
+            continuation.resume(with: result)
+        } else {
+            self.continuation = continuation
+            lock.unlock()
+        }
+    }
+
+    func resolve(_ result: Result<T, Error>) {
+        lock.lock()
+        guard self.result == nil else {
+            lock.unlock()
+            return
+        }
+        self.result = result
+        let continuation = self.continuation
+        self.continuation = nil
+        lock.unlock()
+        continuation?.resume(with: result)
+    }
+}
+
+/// 在 timeout 内等待 operation 完成；超时抛 TestTimeoutError.timedOut。
+///
+/// 不能用 withThrowingTaskGroup 实现：group 退出作用域会等待所有子任务，
+/// 若 operation 不响应取消（例如错误的等待方式），测试仍会永久挂起。
+/// 这里用非结构化 Task 竞速，超时后只 cancel 输家、不等待其结束。
+func withTimeout<T: Sendable>(
+    _ timeout: Duration = .seconds(2),
+    _ operation: @escaping @Sendable () async throws -> T
+) async throws -> T {
+    let box = TimeoutBox<T>()
+    let worker = Task {
+        do {
+            box.resolve(.success(try await operation()))
+        } catch {
+            box.resolve(.failure(error))
+        }
+    }
+    let timer = Task {
+        try? await Task.sleep(for: timeout)
+        guard !Task.isCancelled else { return }
+        box.resolve(.failure(TestTimeoutError.timedOut))
+    }
+    defer {
+        worker.cancel()
+        timer.cancel()
+    }
+    return try await withCheckedThrowingContinuation { box.install($0) }
+}
 
 /// 环境变量名：覆盖 AppPaths.supportDirectory 的根目录（测试与手动运行用）。
 private let supportOverrideKey = "ADA_CONTROLLER_SUPPORT"
