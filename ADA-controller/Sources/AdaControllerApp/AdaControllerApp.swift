@@ -1,11 +1,12 @@
 // AdaControllerApp.swift
 // ADA-controller 应用入口。
 //
-// 职责：创建 AppState（唯一事实来源）、装配主窗口根视图与菜单命令。
+// 职责：创建 AppState（唯一事实来源）、装配主窗口根视图、设置窗口与菜单命令。
 // 本文件只承载应用生命周期与场景装配，不包含业务逻辑：
 // - MainWindowView 通过 environmentObject 获取 AppState；
-// - .task 在窗口出现时调用 AppState.start()（幂等）完成服务装配；
-// - Settings scene 由后续任务（设置页）补充，命令层的 SettingsLink 已就位。
+// - Settings scene 呈现 SettingsView（一般 / 机器 / 高级），共用同一个 AppState，
+//   菜单层 SettingsLink（⌘,）直接打开；
+// - .task 在窗口出现时调用 AppState.start()（幂等）完成服务装配。
 
 import SwiftUI
 import AdaControllerUI
@@ -33,6 +34,12 @@ struct AdaControllerApp: App {
         }
         .commands {
             AppCommands(appState: appState)
+        }
+
+        // 标准设置窗口（⌘,）：共享同一个 AppState，配置变化即时反映到主窗口。
+        Settings {
+            SettingsView()
+                .environmentObject(appState)
         }
     }
 }

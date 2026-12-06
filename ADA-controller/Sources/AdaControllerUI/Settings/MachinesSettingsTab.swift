@@ -1,0 +1,200 @@
+// MachinesSettingsTab.swift
+// 设置「机器」页：被控机器清单（状态点 + 名称 + 在线状态 + 移除）、
+// 添加机器、刷新状态，以及从 AdaLocal 配置 / ada-vinci 凭据文件导入。
+//
+// 交互约定（任务 15）：
+// - 机器清单只改草稿，点「保存」才写入 config.json；
+// - 状态点来自 AppState.snapshot（监控快照）；尚无快照时显示「未知」；
+// - 导入按钮直接调用 ConfigImporter 读取既有文件，把 relay 地址 / 机器清单 /
+//   client token 填入草稿（token 只驻留内存，保存时写入钥匙串），
+//   结果文案绝不回显 token 值；
+// - 删除按行内按钮完成；添加通过输入框 + 回车/按钮完成。
+
+import SwiftUI
+import AdaControllerCore
+
+/// 设置「机器」页。
+struct MachinesSettingsTab: View {
+    @Binding var draft: SettingsDraft
+    @EnvironmentObject private var appState: AppState
+
+    @State private var newMachineName = ""
+    @State private var importMessage: String?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                machineListGroup
+                importGroup
+            }
+            .padding(.vertical, 4)
+        }
+    }
+
+    // MARK: - 机器清单
+
+    private var machineListGroup: some View {
+        GroupBox("被控机器") {
+            VStack(alignment: .leading, spacing: 8) {
+                if draft.machines.isEmpty {
+                    Text("尚未配置被控机器。在下方添加机器名（例如 win-pc），"
+                         + "名称需与 relay 注册名一致。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(draft.machines.indices, id: \.self) { index in
+                        machineRow(index: index)
+                    }
+                }
+
+                if let error = draft.validation.machinesError {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+
+                Divider()
+
+                HStack(spacing: 8) {
+                    TextField("添加机器名（与 relay 注册名一致）", text: $newMachineName)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { addMachine() }
+                    Button("添加") {
+                        addMachine()
+                    }
+                    .disabled(newMachineName
+                        .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+
+                HStack(spacing: 10) {
+                    Button("刷新状态") {
+                        appState.refreshMachines()
+                    }
+                    if let updatedAt = appState.snapshot?.updatedAt {
+                        Text("更新于 \(Formatters.relativeTime(updatedAt))")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("尚无监控快照（需已保存 token 并连接 relay）")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+            }
+            .padding(6)
+        }
+    }
+
+    private func machineRow(index: Int) -> some View {
+        let name = draft.machines[index]
+        let machineState = state(for: name)
+        return HStack(spacing: 8) {
+            StatusDot(color: machineState.tint, label: machineState.displayName)
+            Text(name.isEmpty ? "（空）" : name)
+                .font(.system(.body, design: .monospaced))
+                .foregroundStyle(name.isEmpty ? .secondary : .primary)
+            Spacer()
+            Text(machineState.displayName)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Button {
+                guard draft.machines.indices.contains(index) else { return }
+                draft.machines.remove(at: index)
+            } label: {
+                Image(systemName: "minus.circle")
+            }
+            .buttonStyle(.borderless)
+            .help("移除 \(name)")
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("机器 \(name)，\(machineState.displayName)")
+    }
+
+    /// 机器状态：优先取监控快照中的同名单状态（按去空白后的名字匹配）。
+    private func state(for name: String) -> OnlineState {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return appState.snapshot?.machines
+            .first(where: { $0.name == trimmed })?.state ?? .unknown
+    }
+
+    private func addMachine() {
+        let name = newMachineName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        draft.machines.append(name)
+        newMachineName = ""
+    }
+
+    // MARK: - 导入
+
+    private var importGroup: some View {
+        GroupBox("导入") {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    Button("从 AdaLocal 导入") {
+                        importFromAdaLocal()
+                    }
+                    .help("读取 ~/Library/Application Support/AdaLocal/config.json")
+                    Button("从凭据文件导入") {
+                        importCredentials()
+                    }
+                    .help("读取 ~/.config/ada-vinci/relay-credentials.txt 中的 client_token")
+                }
+                Text("导入结果先填入表单（relay 地址 / 机器清单 / client token），"
+                     + "点「保存」后才生效；token 只写入钥匙串，绝不回显。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                if let importMessage {
+                    Text(importMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+            }
+            .padding(6)
+        }
+    }
+
+    private func importFromAdaLocal() {
+        do {
+            let imported = try ConfigImporter.fromAdaLocal()
+            apply(imported, source: "AdaLocal 配置")
+        } catch {
+            importMessage = "导入失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func importCredentials() {
+        do {
+            let imported = try ConfigImporter.fromCredentials()
+            apply(imported, source: "ada-vinci 凭据文件")
+        } catch {
+            importMessage = "导入失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// 把导入结果合并进草稿：relay 地址/机器清单替换草稿中的对应字段，
+    /// token 存为待保存值（importedToken），不进入任何可见文本框。
+    private func apply(_ imported: ImportedConfig, source: String) {
+        var parts: [String] = []
+        if let relayURL = imported.relayURL, !relayURL.isEmpty {
+            draft.relayURL = relayURL
+            parts.append("relay 地址")
+        }
+        if !imported.machines.isEmpty {
+            draft.machines = imported.machines
+            parts.append("机器清单（\(imported.machines.count) 台）")
+        }
+        if let token = imported.clientToken, !token.isEmpty {
+            draft.importedToken = token
+            parts.append("client token")
+        }
+        if parts.isEmpty {
+            importMessage = "没有从\(source)中找到可导入的字段"
+                + "（relay 地址 / 机器清单 / client token）。"
+        } else {
+            importMessage = "已从\(source)导入：\(parts.joined(separator: "、"))。"
+                + "点「保存」后生效。"
+        }
+    }
+}
