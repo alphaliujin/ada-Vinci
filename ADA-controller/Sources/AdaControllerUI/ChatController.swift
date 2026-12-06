@@ -1,0 +1,506 @@
+// ChatController.swift
+// 单个活跃会话的视图模型：把 ClaudeProcessService 的事件流归约为界面状态，
+// 并负责会话转录的节流落盘（设计文档 §6.5 / §6.9 / §7.2）。
+//
+// 职责：
+// - begin(session:config:token:)：完成一次会话启动的全部准备（定位 CLI、
+//   生成会话级 MCP 配置、叠加环境变量、组装 LaunchSpec），并把进程事件
+//   桥接回 MainActor；
+// - 维护发布给 SwiftUI 的状态：messages / streamingText / streamingThinking /
+//   toolProgress / state / rawEvents / focusMachine / model / actionableError；
+// - 会话持久化：begin 载入历史消息，事件推进后按 0.5 秒防抖写入 TranscriptStore，
+//   shutdown 时立即写入；写入成功后通过 onSessionUpdate 通知 AppState 刷新侧栏；
+// - 认证失败（result 文本包含 "Not logged in"）转为可操作的 actionableError。
+//
+// 并发语义：
+// - 类本身 @MainActor：全部发布状态只在主线程读写；
+// - 进程事件在任意线程到达，事件闭包内部一律 `Task { @MainActor ... }` 跳回；
+// - 每次 begin 递增「会话代际」，迟到的旧进程事件（尤其是 stop 触发的一次性
+//   .stopped）按代际丢弃，避免把新会话的状态改回已结束；
+// - 不使用 try! / 强制解包；外部输入（路径、JSON、密钥）全部走可选绑定。
+
+import Foundation
+import SwiftUI
+import AdaControllerCore
+
+/// 一个活跃 Claude 会话的控制器（同一时刻只有一个）。
+@MainActor
+public final class ChatController: ObservableObject {
+
+    // MARK: - 对视图发布的状态
+
+    /// 当前会话的完整消息列表（含历史消息、用户轮次与归约产物）。
+    @Published public private(set) var messages: [ChatMessage] = []
+    /// 尚未被完整 assistant 文本替换的流式文本缓冲。
+    @Published public private(set) var streamingText: String = ""
+    /// 尚未被完整思考块替换的流式思考缓冲。
+    @Published public private(set) var streamingThinking: String = ""
+    /// 运行中的工具进度：tool_use id → 已用秒数。
+    @Published public private(set) var toolProgress: [String: Int] = [:]
+    /// 子进程生命周期状态。
+    @Published public private(set) var state: ClaudeProcessState = .idle
+    /// 原始事件文本（最近 500 条，已掩码、按条截断），供「原始事件」面板排查。
+    @Published public private(set) var rawEvents: [String] = []
+    /// 当前关注机器（随用户消息写入 CLI，协助模型选择目标机器）。
+    @Published public private(set) var focusMachine: String?
+    /// 当前模型名；nil 表示使用 CLI 默认。
+    @Published public private(set) var model: String?
+    /// 可操作的错误提示（例如未登录）；界面以内联横幅展示，可关闭。
+    @Published public private(set) var actionableError: String?
+
+    /// 当前（或最近一次）会话的内部副本；持久化时以它为基础。
+    public private(set) var activeSession: ChatSession?
+
+    /// 会话落盘成功后的回调；AppState 用它刷新侧栏列表与 activeSession。
+    /// 标注 @MainActor：回调只在主线程触发，捕获 AppState 的主线程方法安全。
+    public var onSessionUpdate: (@MainActor (ChatSession) -> Void)?
+
+    // MARK: - 依赖
+
+    /// 权限询问协调器：既交给进程服务做 can_use_tool 回调，也用于换会话时清空规则。
+    private let coordinator: PermissionCoordinator
+    /// 子进程服务（每个 ChatController 一个实例，内部支持重复 start）。
+    private let service: ClaudeProcessService
+    /// 会话转录存储。
+    private let transcriptStore: TranscriptStore
+    /// 结构化日志（追加时自动掩码密钥）。
+    private let logStore: LogStore
+    /// 钥匙串：读取额外环境变量的「值」。
+    private let secretStore: any SecretStoring
+
+    // MARK: - 内部状态
+
+    /// 事件归约器；messages 是它的追加投影（历史消息在 begin 时已单独载入）。
+    private var reducer = ChatEventReducer()
+    /// 0.5 秒防抖保存任务；每次事件推进时取消并重建。
+    private var saveTask: Task<Void, Never>?
+    /// 会话代际：每次 begin 递增，旧会话的迟到事件据此丢弃。
+    private var generation = 0
+    /// 进程事件桥的写入端：service 线程同步 yield，消费者在主线程顺序应用，
+    /// 保证 reducer 收到的事件严格按 CLI 输出顺序（避免多 Task 乱序）。
+    private var eventContinuation: AsyncStream<ClaudeProcessEvent>.Continuation?
+    /// 进程事件桥的单一消费者任务。
+    private var eventTask: Task<Void, Never>?
+
+    /// 运行中工具单条原始事件的最大展示长度（防止超大输出撑爆内存）。
+    private let rawEventLimit = 20_000
+
+    /// 创建控制器。
+    ///
+    /// 全部依赖可注入（测试/预览传入内存实现），默认使用钥匙串与
+    /// Application Support 下的真实目录。
+    public init(coordinator: PermissionCoordinator = PermissionCoordinator(),
+                transcriptStore: TranscriptStore = TranscriptStore(
+                    directory: AppPaths.sessionsDirectory),
+                logStore: LogStore = LogStore(
+                    capacity: 2000,
+                    fileURL: AppPaths.supportDirectory.appendingPathComponent("logs.ndjson")),
+                secretStore: any SecretStoring = KeychainSecretStore(),
+                interruptTimeout: TimeInterval = 5) {
+        self.coordinator = coordinator
+        self.transcriptStore = transcriptStore
+        self.logStore = logStore
+        self.secretStore = secretStore
+        self.service = ClaudeProcessService(prompting: coordinator,
+                                            interruptTimeout: interruptTimeout)
+    }
+
+    // MARK: - 会话启动
+
+    /// 启动（或恢复）一个会话。
+    ///
+    /// 流程：停掉旧会话 → 载入历史消息并重置发布状态 → 定位 claude CLI →
+    /// 校验随包 helper → 写会话级 MCP/helper 配置（0600）→ 组装环境与参数 →
+    /// 启动子进程并把事件桥接回主线程。
+    /// 任一准备步骤失败都以 `.failed(可操作文案)` 收尾，不启动进程、不崩溃。
+    public func begin(session: ChatSession, config: AppConfig, token: String) async {
+        // 0. 先递增代际：此后旧进程的任何迟到事件都会被本轮 begin 丢弃。
+        generation += 1
+        let currentGeneration = generation
+
+        // 关闭旧事件桥（旧 service 的后续输出直接丢弃，不再触达 UI）。
+        eventContinuation?.finish()
+        eventContinuation = nil
+        eventTask?.cancel()
+        eventTask = nil
+
+        // 1. 收尾旧会话（持久化 + 停止进程），并清空上一会话的权限规则。
+        await shutdown()
+        await coordinator.cancelAll()
+        await coordinator.resetSessionRules()
+        // 若等待期间又有新的 begin 抢占（连续点击新建/打开），本轮作废。
+        guard generation == currentGeneration else { return }
+
+        // 2. 重置全部发布状态；历史消息原样载入，归约器重新开始。
+        activeSession = session
+        messages = session.messages
+        reducer = ChatEventReducer()
+        streamingText = ""
+        streamingThinking = ""
+        toolProgress = [:]
+        rawEvents = []
+        actionableError = nil
+        model = config.model
+        state = .starting
+
+        // 3. relay token 是 helper 的必需参数：缺失时给出可操作提示。
+        let clientToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clientToken.isEmpty else {
+            fail("尚未配置 relay client token：请打开设置填写，或使用侧栏「导入」读取既有配置后重试。")
+            return
+        }
+
+        // 4. 定位 claude CLI（显式路径 → PATH/常见路径 → 登录 shell）。
+        let binary = await ClaudeBinaryLocator().locate(explicitPath: config.claudeBinaryPath)
+        guard generation == currentGeneration else { return }
+        guard let binary else {
+            fail("未找到 claude CLI：请在设置中指定可执行文件路径，或先安装 Claude Code"
+                 + "（终端运行 claude --version 验证可用）。")
+            return
+        }
+
+        // 5. 随包 helper：由 XcodeGen 拷贝到 Contents/Helpers/ada-mcp。
+        let helperURL = Bundle.main.bundleURL
+            .appendingPathComponent("Contents/Helpers/ada-mcp", isDirectory: false)
+        guard FileManager.default.isExecutableFile(atPath: helperURL.path) else {
+            fail("未找到随包的 ada-mcp helper（Contents/Helpers/ada-mcp）："
+                 + "请重新构建或安装完整的 ADA-controller.app。")
+            return
+        }
+
+        // 6. 会话级 MCP 与 helper 配置：目录 0700，文件 0600（含 client token）。
+        let sessionDirectory = AppPaths.mcpDirectory
+            .appendingPathComponent(session.id.uuidString.lowercased(), isDirectory: true)
+        let helperConfigURL = sessionDirectory.appendingPathComponent("helper-config.json")
+        let mcpConfigURL = sessionDirectory.appendingPathComponent("mcp-config.json")
+        do {
+            try FileManager.default.createDirectory(
+                at: sessionDirectory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700])
+            try MCPConfigBuilder.writeHelperConfig(to: helperConfigURL,
+                                                  relayURL: config.relayURL,
+                                                  clientToken: clientToken,
+                                                  machines: config.machines)
+            try MCPConfigBuilder.writeMCPConfig(to: mcpConfigURL,
+                                               helperPath: helperURL.path,
+                                               helperConfigPath: helperConfigURL.path)
+        } catch {
+            fail("生成 MCP 配置失败：\(error.localizedDescription)")
+            return
+        }
+
+        // 7. 工作目录：配置覆盖优先，否则使用应用默认 workspace。
+        let workspaceURL = Self.workspaceURL(for: config)
+        do {
+            // 只对「新建」目录应用 0700；已存在的目录不改动权限（可能属于用户）。
+            try FileManager.default.createDirectory(
+                at: workspaceURL,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700])
+        } catch {
+            fail("无法创建会话工作目录：\(workspaceURL.path)：\(error.localizedDescription)")
+            return
+        }
+
+        // 8. 环境变量：清理嵌套 Claude 会话变量 → 合并钥匙串中的额外环境变量值 →
+        //    合并配置里的内存值（仅非空）。任何值都不写入日志，只记录键名。
+        var environment = ClaudeEnvironment.sanitized(ProcessInfo.processInfo.environment)
+        var injectedKeys: [String] = []
+        do {
+            if let json = try secretStore.get(account: SecretAccounts.claudeEnvironment) {
+                let values = try EnvironmentSecrets.decode(json)
+                environment.merge(values) { _, keychainValue in keychainValue }
+                injectedKeys.append(contentsOf: values.keys)
+            }
+        } catch {
+            // 钥匙串损坏不阻塞启动：模型仍可用 CLI 自身登录态工作。
+            log(.warn, "环境", "读取钥匙串环境变量失败：\(error.localizedDescription)")
+        }
+        for (key, value) in config.environment where !value.isEmpty {
+            environment[key] = value
+            injectedKeys.append(key)
+        }
+        if !injectedKeys.isEmpty {
+            log(.info, "环境", "已注入 \(injectedKeys.count) 个环境变量（仅记录键名）："
+                + injectedKeys.sorted().joined(separator: ", "))
+        }
+
+        // 9. 组装启动参数；新会话使用全新 CLI session id，恢复会话语义优先 --resume。
+        let options = ClaudeLaunchOptions(
+            binary: binary,
+            mcpConfigPath: mcpConfigURL.path,
+            permissionMode: config.permissionMode,
+            remoteToolsRequireApproval: config.remoteToolsRequireApproval,
+            inheritUserSettings: config.inheritUserSettings,
+            model: config.model,
+            effort: config.effort,
+            sessionID: UUID().uuidString.lowercased(),
+            resumeID: session.claudeSessionID,
+            machines: config.machines,
+            customSystemPrompt: config.customSystemPrompt)
+        let spec = LaunchSpec(executable: binary,
+                              arguments: ClaudeArgumentsBuilder.arguments(for: options),
+                              environment: environment,
+                              currentDirectory: workspaceURL)
+
+        log(.info, "claude",
+            "启动会话 \(session.id.uuidString.lowercased())：\(binary.path)"
+            + "（权限模式 \(config.permissionMode.rawValue)，"
+            + (session.claudeSessionID == nil ? "新会话" : "恢复会话") + "）")
+
+        // 10. 建立事件桥并启动进程。
+        //     service 在任意线程同步发出事件；这里写入 AsyncStream（无界缓冲），
+        //     由唯一的 MainActor 任务按到达顺序消费，reducer 永远不会乱序。
+        //     闭包只捕获 Sendable 的 continuation，不跨线程访问 MainActor 状态。
+        let (eventStream, continuation) = AsyncStream<ClaudeProcessEvent>.makeStream(
+            bufferingPolicy: .unbounded)
+        eventContinuation = continuation
+        eventTask = Task { [weak self] in
+            for await event in eventStream {
+                guard let self else { return }
+                self.handle(event, generation: currentGeneration)
+            }
+        }
+        let sink: @Sendable (ClaudeProcessEvent) -> Void = { event in
+            continuation.yield(event)
+        }
+        // 再次校验代际：准备阶段若被更新的 begin 取代，则不再启动进程。
+        guard generation == currentGeneration else {
+            continuation.finish()
+            return
+        }
+        await service.start(spec, onEvent: sink)
+    }
+
+    // MARK: - 输入与会话控制
+
+    /// 发送一条用户文本（仅 running 时有效；其它状态是安全空操作）。
+    public func send(_ text: String) {
+        guard state == .running else {
+            log(.warn, "claude", "进程未运行，忽略发送请求")
+            return
+        }
+        let focus = focusMachine
+        Task { [service] in
+            await service.send(text: text, focusMachine: focus)
+        }
+    }
+
+    /// 中断当前轮次（不结束会话）。
+    public func interrupt() {
+        guard state == .running else { return }
+        log(.info, "claude", "请求中断当前轮次")
+        Task { [service] in
+            await service.interrupt()
+        }
+    }
+
+    /// 会话内即时切换模型（控制通道 set_model）。
+    public func setModel(_ model: String) {
+        let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        self.model = trimmed
+        log(.info, "claude", "切换模型：\(trimmed)")
+        Task { [service] in
+            await service.setModel(trimmed)
+        }
+    }
+
+    /// 会话内切换权限模式（控制通道 set_permission_mode）。
+    public func setPermissionMode(_ mode: PermissionMode) {
+        log(.info, "claude", "切换权限模式：\(mode.rawValue)")
+        Task { [service] in
+            await service.setPermissionMode(mode)
+        }
+    }
+
+    /// 设置关注机器；空白视为「不指定」。
+    public func setFocusMachine(_ machine: String?) {
+        let trimmed = machine?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let trimmed, !trimmed.isEmpty {
+            focusMachine = trimmed
+        } else {
+            focusMachine = nil
+        }
+    }
+
+    /// 关闭可操作错误横幅。
+    public func dismissActionableError() {
+        actionableError = nil
+    }
+
+    /// 把 AppState 已写入会话的用户消息同步到内存消息流。
+    ///
+    /// AppState 负责「先落盘用户轮次」（设计上的写入顺序），这里只做展示同步；
+    /// 之后的 persistNow 会以本控制器的 messages 整体覆盖会话文件，两者保持一致。
+    public func acceptUserMessage(_ message: ChatMessage) {
+        messages.append(message)
+    }
+
+    /// 同步会话标题（AppState 在首条用户消息时按设计文档 §6.9 生成标题）。
+    public func updateSessionTitle(_ title: String) {
+        activeSession?.title = title
+    }
+
+    /// 当前会话的 App 侧 id；AppState 用它校验「发送目标与当前会话一致」。
+    public var sessionID: UUID? {
+        activeSession?.id
+    }
+
+    // MARK: - 停止与持久化
+
+    /// 结束当前会话：取消防抖任务 → 立即落盘 → 停止子进程（有界等待）。
+    /// 未启动过时是安全空操作。
+    public func shutdown() async {
+        saveTask?.cancel()
+        saveTask = nil
+        persistNow()
+        let hadSession = activeSession != nil
+        await service.stop()
+        // 进程已停止：关闭事件桥，避免消费者任务悬挂。
+        eventContinuation?.finish()
+        eventContinuation = nil
+        eventTask?.cancel()
+        eventTask = nil
+        if hadSession {
+            log(.info, "claude", "会话已停止")
+        }
+    }
+
+    /// 立即把当前会话写入 TranscriptStore，并通知 AppState。
+    /// 会话文件 = 最新消息 + updatedAt + CLI session id + 最近一次 result 汇总。
+    public func persistNow() {
+        guard var session = activeSession else { return }
+        session.messages = messages
+        session.updatedAt = Date()
+        if let result = reducer.lastResult {
+            session.usage = UsageSummary(lastCostUSD: result.costUSD,
+                                         lastDurationMs: result.durationMs,
+                                         lastSessionID: result.sessionID)
+            if let identifier = result.sessionID {
+                session.claudeSessionID = identifier
+            }
+        }
+        do {
+            try transcriptStore.save(session)
+            activeSession = session
+            onSessionUpdate?(session)
+        } catch {
+            log(.error, "会话", "保存会话失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// 0.5 秒防抖保存：连续事件只触发最后一次落盘，避免高频写盘。
+    private func schedulePersist() {
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled, let self else { return }
+            self.persistNow()
+        }
+    }
+
+    // MARK: - 事件处理
+
+    /// 处理一条进程事件（总在 MainActor 上执行）。
+    ///
+    /// generation 与当前代际不一致说明事件属于已被替换的旧会话，直接丢弃。
+    private func handle(_ event: ClaudeProcessEvent, generation eventGeneration: Int) {
+        guard eventGeneration == generation else { return }
+
+        switch event {
+        case .stateChanged(let newState):
+            state = newState
+            switch newState {
+            case .starting, .idle:
+                break
+            case .running:
+                log(.info, "claude", "进程已就绪，可发送消息")
+            case .stopped(let exitCode):
+                let codeText = exitCode.map { "退出码 \($0)" } ?? "退出码未知"
+                log(.info, "claude", "进程已退出（\(codeText)）")
+                persistNow()
+            case .failed(let message):
+                log(.error, "claude", message)
+                persistNow()
+            }
+
+        case .item(let item):
+            recordRawItem(item)
+            guard case .event(let businessEvent) = item else {
+                // permissionRequest / controlRequest 等由控制通道处理，UI 不需要额外动作；
+                // 它们已进入 rawEvents，供排查。
+                return
+            }
+            let before = reducer.messages.count
+            reducer.apply(businessEvent)
+            if reducer.messages.count > before {
+                // 归约器只追加消息，取新增的尾部即可（历史消息已在 begin 载入）。
+                messages.append(contentsOf: reducer.messages[before...])
+            }
+            streamingText = reducer.streamingText
+            streamingThinking = reducer.streamingThinking
+            toolProgress = reducer.toolProgress
+
+            if case .result(let isError, let summary, _, _, _) = businessEvent {
+                if isError, summary.range(of: "not logged in", options: .caseInsensitive) != nil {
+                    actionableError = "请在终端运行 claude 完成登录，或在此配置 API Key/网关"
+                        + "（新增环境变量后请新建会话）。"
+                    log(.warn, "claude", "检测到登录状态错误：\(summary)")
+                }
+                schedulePersist()
+            }
+
+        case .sessionID(let identifier):
+            activeSession?.claudeSessionID = identifier
+            log(.info, "claude", "CLI 会话 id：\(identifier)")
+            schedulePersist()
+
+        case .stderrLine(let line):
+            // LogStore.append 内部会做全局密钥掩码。
+            log(.debug, "claude stderr", line)
+        }
+    }
+
+    /// 记录一条原始事件（已掩码、单条按 20k 字符截断），只保留最近 500 条。
+    private func recordRawItem(_ item: ClaudeStreamItem) {
+        let description = String(describing: item)
+        let masked = SecretMasker.mask(description)
+        let display = Self.truncate(masked, limit: rawEventLimit)
+        rawEvents.append(display)
+        if rawEvents.count > 500 {
+            rawEvents.removeFirst(rawEvents.count - 500)
+        }
+    }
+
+    // MARK: - 私有辅助
+
+    /// 把失败状态与可操作文案发布出去，并写一条错误日志。
+    private func fail(_ message: String) {
+        state = .failed(message)
+        log(.error, "claude", message)
+    }
+
+    /// 写入一条结构化日志（内存 + NDJSON）；值已在 LogStore 内掩码。
+    private func log(_ level: LogLevel, _ source: String, _ text: String) {
+        Task { [logStore] in
+            await logStore.append(level: level, source: source, text: text)
+        }
+    }
+
+    /// 计算会话工作目录：配置的 workspacePath（去空白后非空）优先。
+    private static func workspaceURL(for config: AppConfig) -> URL {
+        if let raw = config.workspacePath?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !raw.isEmpty {
+            return URL(fileURLWithPath: raw, isDirectory: true)
+        }
+        return AppPaths.workspaceURL
+    }
+
+    /// 按字符数截断（避免 500 条超大原始事件占用过多内存）。
+    private static func truncate(_ text: String, limit: Int) -> String {
+        guard text.count > limit else { return text }
+        return String(text.prefix(limit)) + " …（已截断）"
+    }
+}
