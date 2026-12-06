@@ -14,5 +14,6 @@ xcodegen generate
 xcodebuild -project ADA-controller.xcodeproj -scheme AdaControllerApp -configuration Debug \
   -derivedDataPath "$BUILD_ROOT" build
 APP="$BUILD_ROOT/Build/Products/Debug/ADA-controller.app"
+[[ -d "$APP" ]] || { echo "错误：构建产物不存在：$APP" >&2; exit 1; }
 codesign --verify --deep --strict "$APP"
 echo "built: $APP"
