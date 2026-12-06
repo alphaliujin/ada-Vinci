@@ -309,7 +309,7 @@ func (s *Server) awaitRegister(sess *proto.Session, role, tokenMachine, connID, 
 			}
 		}()
 	} else {
-		entry := newClientEntry(buildClientID(remoteAddr, ev.Hostname, ev.PrivateIP), sess, remoteAddr)
+		entry := newClientEntry(buildClientID(ev.Hostname, ev.PrivateIP), sess, remoteAddr)
 		s.reg.AddClient(entry)
 		cs.entry = entry
 		s.notifyState()
@@ -339,7 +339,7 @@ func (s *Server) sendEvent(sess *proto.Session, v any) {
 	}
 }
 
-// randomID 8 字节随机 hex：连接实例标识与 client 展示 ID 后缀（如 client-7f3a1b2c3d4e5f60）。
+// randomID 8 字节随机 hex：连接实例标识与会话 token。
 func randomID() string {
 	b := make([]byte, 8)
 	if _, err := rand.Read(b); err != nil {

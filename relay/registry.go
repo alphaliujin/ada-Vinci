@@ -15,7 +15,7 @@ import (
 type machineEntry struct {
 	name         string
 	hostname     string
-	identity     string // 展示标识：公网IP-私网IP-主机名（私网 IP 缺失时省略）
+	identity     string // 展示标识：主机名（私网IP），私网 IP 缺失时省略括号段
 	osName       string
 	arch         string
 	agentVersion string

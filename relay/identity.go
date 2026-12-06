@@ -6,14 +6,13 @@ import (
 	"unicode"
 )
 
-// buildClientID 合成客户端展示标识：client-<公网IP>-<主机名>[-<私网IP>]。
-// 公网 IP 取自连接源地址（不可解析时用原值）；主机名清洗后为空回退 unknown-host；
-// 私网 IP 仅在 net.ParseIP 校验通过时追加。IPv6 段用 [...] 包裹。
-func buildClientID(remoteAddr, hostname, privateIP string) string {
-	id := "client-" + formatIDIP(publicHost(remoteAddr)) + "-" + sanitizeHostname(hostname)
+// buildClientID 合成客户端展示标识：<主机名>（<私网IP>），与机器标识同规则。
+// 私网 IP 缺失或非法时省略括号段；主机名清洗后为空回退 unknown-host。
+func buildClientID(hostname, privateIP string) string {
+	id := sanitizeHostname(hostname)
 	if ip := strings.TrimSpace(privateIP); ip != "" {
 		if net.ParseIP(ip) != nil {
-			id += "-" + formatIDIP(ip)
+			id += "（" + formatIDIP(ip) + "）"
 		}
 	}
 	return id
@@ -51,18 +50,6 @@ func sanitizeHostname(s string) string {
 		return "unknown-host"
 	}
 	return out
-}
-
-// publicHost 用 net.SplitHostPort 取 host；失败时用去空白的原值；空值返回 "unknown-ip"。
-func publicHost(remoteAddr string) string {
-	host, _, err := net.SplitHostPort(remoteAddr)
-	if err != nil {
-		host = strings.TrimSpace(remoteAddr)
-	}
-	if host == "" {
-		return "unknown-ip"
-	}
-	return host
 }
 
 // formatIDIP 含 ':' 的地址用 "[addr]" 包裹。

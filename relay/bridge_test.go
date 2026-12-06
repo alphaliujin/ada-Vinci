@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"strings"
 	"testing"
 	"time"
 
@@ -193,7 +192,7 @@ func TestBridgeAttachDetach(t *testing.T) {
 	side1 := waitChannel(t, chans)
 	got := waitEvent(t, agentSess)
 	clientID, _ := got["client"].(string)
-	if got["type"] != "attach" || !strings.HasPrefix(clientID, "client-") {
+	if got["type"] != "attach" || clientID != "unknown-host" {
 		t.Fatalf("期望 attach 事件，得到 %v", got)
 	}
 	if n, _ := got["channels"].(float64); n != 1 {
