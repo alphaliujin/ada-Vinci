@@ -1,0 +1,147 @@
+// ChatModels.swift
+// 会话消息模型：Claude 事件归约后的可持久化、可渲染形态。
+//
+// 这些类型是 ChatEventReducer 的产物，也是 ChatStore（持久化，Task 13）
+// 与聊天界面（渲染，Task 14）的输入契约；字段名、顺序与初始化器签名已经固定，
+// 下游任务直接依赖，不要随意改名。
+//
+// 设计取舍：
+// - ChatMessage.Kind 用带关联值的 enum 表达「一条消息是什么」，渲染层按分支
+//   直接 switch，避免字符串 subtype 与可选字段的组合爆炸；
+// - Codable / Equatable 均由编译器合成：带关联值的 enum 会编码为
+//   {"case名": {"关联值标签": 值, ...}} 的键值结构，往返无损，且新增分支时
+//   旧数据解码会显式失败（而不是静默丢字段）；
+// - 所有类型均为值语义且满足 Sendable，可在解码 actor 与 @MainActor UI 之间
+//   安全传递；
+// - 时间戳不在此处生成，由归约器以注入的 now 统一填写，测试可固定时间。
+
+import Foundation
+
+/// 一条聊天消息：稳定 id + 载荷（kind）+ 发生时间。
+///
+/// id 由归约器用默认值生成，写入磁盘后保持不变，SwiftUI 列表据此做增量更新；
+/// kind 决定消息在界面上的呈现方式；timestamp 为事件被归约的时刻。
+public struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
+    /// App 侧消息 id（非 CLI 的 tool_use id）。
+    public var id: UUID
+    /// 消息载荷，见 `Kind`。
+    public var kind: Kind
+    /// 消息产生时间（由归约器注入，保证同一事件内一致）。
+    public var timestamp: Date
+
+    /// 使用默认 UUID 构造；持久化读回时 id 来自解码。
+    public init(id: UUID = UUID(), kind: Kind, timestamp: Date) {
+        self.id = id
+        self.kind = kind
+        self.timestamp = timestamp
+    }
+
+    /// 消息载荷的全部分支。
+    ///
+    /// - user/assistant：用户输入与助手完整文本（Markdown 渲染）；
+    /// - thinking：扩展思考块的完整文本；
+    /// - toolUse：一次工具调用的 id、名称与紧凑排序 JSON 入参；
+    /// - toolResult：工具执行结果，name 由归约器按 tool_use id 关联，
+    ///   durationMs 预留给后续任务（当前归约为 nil）；
+    /// - system：CLI 通知类文本（init、权限被拒等）；
+    /// - result：一轮生成结束的摘要、成本与耗时。
+    public enum Kind: Codable, Equatable, Sendable {
+        case user(text: String)
+        case assistant(text: String)
+        case thinking(text: String)
+        case toolUse(id: String, name: String, inputJSON: String)
+        case toolResult(id: String, name: String, output: String, isError: Bool, durationMs: Int?)
+        case system(text: String)
+        case result(summary: String, costUSD: Double?, durationMs: Int?, isError: Bool)
+    }
+}
+
+/// 会话级的最近一次 result 汇总：随 ChatSession 持久化，供界面显示成本与耗时。
+///
+/// 只保留「最近一次」，不累计多轮数据；nil 表示尚无成功/失败的 result 事件。
+public struct UsageSummary: Codable, Equatable, Sendable {
+    /// 最近一轮结果的总成本（美元）；CLI 未上报时为 nil。
+    public var lastCostUSD: Double?
+    /// 最近一轮结果的耗时（毫秒）；CLI 未上报时为 nil。
+    public var lastDurationMs: Int?
+    /// 最近一轮结果对应的 CLI 会话 id；用于后续 --resume。
+    public var lastSessionID: String?
+
+    /// 全部字段可选，缺省即为「尚无汇总」。
+    public init(lastCostUSD: Double? = nil,
+                lastDurationMs: Int? = nil,
+                lastSessionID: String? = nil) {
+        self.lastCostUSD = lastCostUSD
+        self.lastDurationMs = lastDurationMs
+        self.lastSessionID = lastSessionID
+    }
+}
+
+/// 一次聊天会话的持久化形态（设计文档 §6.2）。
+///
+/// claudeSessionID 用于 CLI 的 --session-id / --resume；title 由首条用户输入
+/// 或手动重命名确定；usage 为最近一次 result 的汇总（可选）。
+public struct ChatSession: Identifiable, Codable, Equatable, Sendable {
+    /// App 侧会话 id。
+    public var id: UUID
+    /// CLI 会话 id；尚未从 system/init 或 result 获得时为 nil。
+    public var claudeSessionID: String?
+    /// 会话标题（列表展示用）。
+    public var title: String
+    /// 创建时间。
+    public var createdAt: Date
+    /// 最近更新时间（追加消息或收到 result 时刷新）。
+    public var updatedAt: Date
+    /// 全部消息，按追加顺序排列。
+    public var messages: [ChatMessage]
+    /// 最近一次 result 的成本/耗时汇总。
+    public var usage: UsageSummary?
+
+    /// 逐字段构造；id 缺省自动生成，便于新建会话。
+    public init(id: UUID = UUID(),
+                claudeSessionID: String? = nil,
+                title: String,
+                createdAt: Date,
+                updatedAt: Date,
+                messages: [ChatMessage],
+                usage: UsageSummary? = nil) {
+        self.id = id
+        self.claudeSessionID = claudeSessionID
+        self.title = title
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.messages = messages
+        self.usage = usage
+    }
+}
+
+/// 一轮生成结束（ClaudeEvent.result）的结构化摘要。
+///
+/// 与 ChatMessage.Kind.result 的区别：本类型额外保留 sessionID，
+/// 归约器用它更新会话的 claudeSessionID / usage（Task 13 消费）；
+/// 属于瞬态派生值，不单独持久化。
+public struct ClaudeResultSummary: Equatable, Sendable {
+    /// 摘要文本（CLI result 文本或 subtype 回退）。
+    public var summary: String
+    /// 本轮是否为错误结束。
+    public var isError: Bool
+    /// 本轮总成本（美元）；CLI 未上报时为 nil。
+    public var costUSD: Double?
+    /// 本轮耗时（毫秒）；CLI 未上报时为 nil。
+    public var durationMs: Int?
+    /// CLI 会话 id；用于 --resume。
+    public var sessionID: String?
+
+    /// 逐字段构造。
+    public init(summary: String,
+                isError: Bool,
+                costUSD: Double?,
+                durationMs: Int?,
+                sessionID: String?) {
+        self.summary = summary
+        self.isError = isError
+        self.costUSD = costUSD
+        self.durationMs = durationMs
+        self.sessionID = sessionID
+    }
+}
