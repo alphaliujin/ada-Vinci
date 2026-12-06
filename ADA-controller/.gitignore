@@ -1,0 +1,10 @@
+# XcodeGen 生成的工程文件（随时可用 xcodegen generate 重新生成）
+*.xcodeproj/
+
+# Xcode 本地状态
+xcuserdata/
+DerivedData/
+
+# 构建产物与编辑器残留
+build/
+.DS_Store

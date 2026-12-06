@@ -1,0 +1,129 @@
+# ADA-controller（macOS 控制端）XcodeGen 工程定义。
+#
+# 约定：
+# - 工程文件（ADA-controller.xcodeproj）由 XcodeGen 生成，不提交；
+# - 协议层复用仓库内 AdaCore Swift Package（AdaProtocol / AdaTransport / AdaClient）；
+# - 构建使用 Swift 5 语言模式、macOS 14.0 部署目标、ad-hoc 签名（CODE_SIGN_IDENTITY "-"）。
+name: ADA-controller
+options:
+  bundleIdPrefix: com.ada-vinci
+  deploymentTarget:
+    macOS: "14.0"
+packages:
+  AdaCore:
+    path: ../AdaCore
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "-"
+    PROVISIONING_PROFILE_SPECIFIER: ""
+targets:
+  # 核心层：模型、配置、密钥、relay 连接、Claude 进程等服务（不含 UI）。
+  AdaControllerCore:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Sources/AdaControllerCore
+    dependencies:
+      - package: AdaCore
+        product: AdaClient
+      - package: AdaCore
+        product: AdaProtocol
+      - package: AdaCore
+        product: AdaTransport
+    settings:
+      base:
+        PRODUCT_MODULE_NAME: AdaControllerCore
+        PRODUCT_BUNDLE_IDENTIFIER: com.ada-vinci.AdaControllerCore
+  # UI 层：SwiftUI 视图与视图模型，依赖核心层。
+  AdaControllerUI:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Sources/AdaControllerUI
+    dependencies:
+      - target: AdaControllerCore
+    settings:
+      base:
+        PRODUCT_MODULE_NAME: AdaControllerUI
+        PRODUCT_BUNDLE_IDENTIFIER: com.ada-vinci.AdaControllerUI
+  # 随包的 stdio MCP server 可执行文件，由 Claude CLI 通过 --mcp-config 启动。
+  # 产物最终位于 App 包内 Contents/Helpers/ada-mcp。
+  ada-mcp:
+    type: tool
+    platform: macOS
+    sources:
+      - path: Sources/ada-mcp
+    dependencies:
+      - target: AdaControllerCore
+      - package: AdaCore
+        product: AdaClient
+      - package: AdaCore
+        product: AdaProtocol
+      - package: AdaCore
+        product: AdaTransport
+    settings:
+      base:
+        PRODUCT_NAME: ada-mcp
+  # 应用主目标。helper 以「不链接、仅拷贝」的方式嵌入 Contents/Helpers。
+  AdaControllerApp:
+    type: application
+    platform: macOS
+    productName: ADA-controller
+    sources:
+      - path: Sources/AdaControllerApp
+        excludes:
+          - Info.plist
+    dependencies:
+      - target: AdaControllerUI
+      - target: AdaControllerCore
+      - target: ada-mcp
+        embed: true
+        codeSign: true
+        link: false
+        copy:
+          destination: wrapper
+          subpath: Contents/Helpers
+      - package: AdaCore
+        product: AdaClient
+      - package: AdaCore
+        product: AdaProtocol
+      - package: AdaCore
+        product: AdaTransport
+    settings:
+      base:
+        PRODUCT_NAME: ADA-controller
+        PRODUCT_MODULE_NAME: AdaControllerApp
+        PRODUCT_BUNDLE_IDENTIFIER: com.ada-vinci.ADA-controller
+        INFOPLIST_FILE: Sources/AdaControllerApp/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_HARDENED_RUNTIME: NO
+  # 核心层单元测试。骨架阶段仅覆盖版本常量，后续任务补充完整测试。
+  AdaControllerCoreTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/AdaControllerCoreTests
+    dependencies:
+      - target: AdaControllerCore
+      - package: AdaCore
+        product: AdaClient
+      - package: AdaCore
+        product: AdaProtocol
+      - package: AdaCore
+        product: AdaTransport
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  AdaControllerApp:
+    build:
+      targets:
+        AdaControllerApp: all
+        AdaControllerCoreTests: [test]
+    test:
+      targets:
+        - AdaControllerCoreTests
