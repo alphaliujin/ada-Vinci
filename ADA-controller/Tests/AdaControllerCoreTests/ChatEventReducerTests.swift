@@ -11,7 +11,8 @@
 // - result 清空两个流式缓冲、记录 lastResult 并产出 result 消息；
 // - system/init 产出「会话已就绪」system 消息，其它 subtype 忽略；
 // - 消息顺序为追加式，且时间戳使用调用方注入的 now；
-// - ChatSession / ChatMessage.Kind 的 Codable 往返（含全部关联值分支）。
+// - ChatSession / ChatMessage.Kind / ClaudeResultSummary 的 Codable 往返
+//   （含全部关联值分支与可选字段有值/为 nil 两种形态）。
 //
 // 所有断言使用固定时间与精确期望值，保证 Task 13（持久化）与
 // Task 14（渲染）依赖的模型形状稳定。
@@ -290,5 +291,19 @@ final class ChatEventReducerTests: XCTestCase {
         let data = try JSONEncoder().encode(session)
         let decoded = try JSONDecoder().decode(ChatSession.self, from: data)
         XCTAssertEqual(decoded, session)
+    }
+
+    /// ClaudeResultSummary JSON 往返：可选字段有值与全 nil 两种形态都无损。
+    func testClaudeResultSummaryCodableRoundTrip() throws {
+        let full = ClaudeResultSummary(summary: "完成远程命令", isError: false,
+                                       costUSD: 0.0123, durationMs: 1234,
+                                       sessionID: "sess-9")
+        let fullData = try JSONEncoder().encode(full)
+        XCTAssertEqual(try JSONDecoder().decode(ClaudeResultSummary.self, from: fullData), full)
+
+        let empty = ClaudeResultSummary(summary: "error_max_turns", isError: true,
+                                        costUSD: nil, durationMs: nil, sessionID: nil)
+        let emptyData = try JSONEncoder().encode(empty)
+        XCTAssertEqual(try JSONDecoder().decode(ClaudeResultSummary.self, from: emptyData), empty)
     }
 }

@@ -119,8 +119,9 @@ public struct ChatSession: Identifiable, Codable, Equatable, Sendable {
 ///
 /// 与 ChatMessage.Kind.result 的区别：本类型额外保留 sessionID，
 /// 归约器用它更新会话的 claudeSessionID / usage（Task 13 消费）；
-/// 属于瞬态派生值，不单独持久化。
-public struct ClaudeResultSummary: Equatable, Sendable {
+/// 属于瞬态派生值，不单独持久化；仍提供 Codable 合成以与其他模型保持
+/// 一致的序列化能力（例如日志/快照导出），全部字段均可无损往返。
+public struct ClaudeResultSummary: Codable, Equatable, Sendable {
     /// 摘要文本（CLI result 文本或 subtype 回退）。
     public var summary: String
     /// 本轮是否为错误结束。
