@@ -1,0 +1,227 @@
+// ConfigStoreTests.swift
+// ConfigStore / AppConfig / AppPaths 的契约测试。
+//
+// 覆盖：
+// - 配置缺失时 load() 抛 ConfigError.missing，loadOrDefault() 返回默认配置；
+// - save() 落盘 0600、目录 0700，且可无损往返读取；
+// - 部分 JSON 走 decodeIfPresent 补齐默认值；
+// - relayURL、机器清单、effort、workspacePath 的校验规则；
+// - 配置文件权限过宽（组/其他用户可访问）时拒绝加载。
+//
+// 每个用例通过 withTempSupport 把 ADA_CONTROLLER_SUPPORT 指向临时目录，
+// 保证不会触碰真实的用户配置目录。
+
+import Foundation
+import XCTest
+@testable import AdaControllerCore
+
+final class ConfigStoreTests: XCTestCase {
+
+    // MARK: - 测试支撑
+
+    /// 读取文件/目录的 POSIX 权限位（例如 0o600）。
+    private func posixPermissions(of url: URL) throws -> Int {
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        return (attributes[.posixPermissions] as? NSNumber)?.intValue ?? 0
+    }
+
+    /// 在临时 support 目录内执行测试主体，结束后清理临时目录。
+    private func withTempSupport(_ body: (URL) throws -> Void) throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try withSupportOverride(dir) {
+            try body(dir)
+        }
+    }
+
+    // MARK: - 缺失与默认值
+
+    func testMissingConfigSurfacesMissingAndLoadOrDefaultReturnsDefault() throws {
+        try withTempSupport { _ in
+            let store = ConfigStore(url: AppPaths.configURL)
+
+            XCTAssertThrowsError(try store.load()) { error in
+                guard let configError = error as? ConfigError,
+                      case .missing(let url) = configError else {
+                    return XCTFail("期望 ConfigError.missing，实际：\(error)")
+                }
+                XCTAssertEqual(url, AppPaths.configURL)
+            }
+
+            let config = try store.loadOrDefault()
+            XCTAssertEqual(config.relayURL, "wss://relay.zaowu.team")
+            XCTAssertEqual(config.machines, [])
+            XCTAssertNil(config.claudeBinaryPath)
+            XCTAssertNil(config.model)
+            XCTAssertNil(config.effort)
+            XCTAssertEqual(config.permissionMode, .ask)
+            XCTAssertFalse(config.remoteToolsRequireApproval)
+            XCTAssertEqual(config.environment, [:])
+            XCTAssertNil(config.customSystemPrompt)
+            XCTAssertTrue(config.inheritUserSettings)
+            XCTAssertNil(config.workspacePath)
+        }
+    }
+
+    // MARK: - 保存 / 加载 / 权限
+
+    func testSaveLoadRoundTripAnd0600Permissions() throws {
+        try withTempSupport { _ in
+            let store = ConfigStore(url: AppPaths.configURL)
+            let config = AppConfig(
+                relayURL: "wss://relay.example:8443/ada",
+                machines: ["win-pc", "mac-mini"],
+                claudeBinaryPath: "/usr/local/bin/claude",
+                model: "sonnet",
+                effort: "high",
+                permissionMode: .acceptEdits,
+                remoteToolsRequireApproval: true,
+                environment: ["ANTHROPIC_BASE_URL": "https://gateway.example"],
+                customSystemPrompt: "只回答与设备管理相关的问题。",
+                inheritUserSettings: false,
+                workspacePath: "/tmp/ada-workspace"
+            )
+            try store.save(config)
+
+            XCTAssertEqual(try posixPermissions(of: AppPaths.supportDirectory) & 0o777, 0o700,
+                           "support 目录权限应为 0700")
+            XCTAssertEqual(try posixPermissions(of: AppPaths.configURL) & 0o777, 0o600,
+                           "配置文件权限应为 0600")
+
+            let loaded = try store.load()
+            XCTAssertEqual(loaded, config)
+        }
+    }
+
+    func testGroupWorldAccessibleConfigRejected() throws {
+        try withTempSupport { _ in
+            let store = ConfigStore(url: AppPaths.configURL)
+            try store.save(AppConfig())
+            // 模拟历史遗留或人为修改导致的过宽权限（0644，组/其他用户可读）。
+            try FileManager.default.setAttributes([.posixPermissions: 0o644],
+                                                  ofItemAtPath: AppPaths.configURL.path)
+
+            XCTAssertThrowsError(try store.load()) { error in
+                guard let configError = error as? ConfigError,
+                      case .invalid(let message) = configError else {
+                    return XCTFail("权限过宽的配置应抛出 ConfigError.invalid，实际：\(error)")
+                }
+                XCTAssertTrue(message.contains("chmod 600"),
+                              "错误信息应包含 chmod 600 修复提示：\(message)")
+            }
+
+            // loadOrDefault 只兜底 .missing，权限错误必须上抛，不能被默认值掩盖。
+            XCTAssertThrowsError(try store.loadOrDefault())
+        }
+    }
+
+    // MARK: - 部分 JSON 与默认值
+
+    func testPartialJSONUsesDefaults() throws {
+        try withTempSupport { _ in
+            let store = ConfigStore(url: AppPaths.configURL)
+            let json = #"{"relayURL":"wss://relay.example"}"#
+            try Data(json.utf8).write(to: AppPaths.configURL)
+            // 手写文件的默认权限通常是 0644，先收紧到 0600 才能通过加载前的权限检查。
+            try FileManager.default.setAttributes([.posixPermissions: 0o600],
+                                                  ofItemAtPath: AppPaths.configURL.path)
+
+            let config = try store.load()
+            XCTAssertEqual(config.relayURL, "wss://relay.example")
+            XCTAssertEqual(config.machines, [])
+            XCTAssertNil(config.claudeBinaryPath)
+            XCTAssertNil(config.model)
+            XCTAssertNil(config.effort)
+            XCTAssertEqual(config.permissionMode, .ask)
+            XCTAssertFalse(config.remoteToolsRequireApproval)
+            XCTAssertEqual(config.environment, [:])
+            XCTAssertNil(config.customSystemPrompt)
+            XCTAssertTrue(config.inheritUserSettings)
+            XCTAssertNil(config.workspacePath)
+        }
+    }
+
+    // MARK: - 校验规则
+
+    func testInvalidRelayURLRejected() throws {
+        try withTempSupport { _ in
+            for badURL in ["ftp://relay.example", "wss://", "", "relay.example", "   "] {
+                XCTAssertThrowsError(try ConfigStore.validate(AppConfig(relayURL: badURL))) { error in
+                    guard let configError = error as? ConfigError,
+                          case .invalid(let message) = configError else {
+                        return XCTFail("relayURL「\(badURL)」应抛出 ConfigError.invalid，实际：\(error)")
+                    }
+                    XCTAssertTrue(message.contains("relayURL"),
+                                  "错误信息应指明 relayURL：\(message)")
+                }
+            }
+
+            for goodURL in ["wss://relay.example", "https://relay.example:8443/path",
+                            "ws://127.0.0.1:8080", "http://relay.example"] {
+                XCTAssertNoThrow(try ConfigStore.validate(AppConfig(relayURL: goodURL)),
+                                 "relayURL「\(goodURL)」应通过校验")
+            }
+
+            // save() 必须先校验：非法配置不能落盘。
+            let store = ConfigStore(url: AppPaths.configURL)
+            XCTAssertThrowsError(try store.save(AppConfig(relayURL: "ftp://relay.example")))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: AppPaths.configURL.path))
+        }
+    }
+
+    func testDuplicateOrEmptyMachinesRejected() throws {
+        try withTempSupport { _ in
+            XCTAssertThrowsError(try ConfigStore.validate(
+                AppConfig(machines: ["win-pc", " win-pc "]))) { error in
+                guard let configError = error as? ConfigError,
+                      case .invalid(let message) = configError else {
+                    return XCTFail("重复机器名应抛出 ConfigError.invalid，实际：\(error)")
+                }
+                XCTAssertTrue(message.contains("重复"),
+                              "错误信息应说明重复：\(message)")
+            }
+
+            for machines in [["win-pc", "   "], [""], ["  "]] {
+                XCTAssertThrowsError(try ConfigStore.validate(AppConfig(machines: machines)),
+                                     "含空白项的机器清单 \(machines) 应被拒绝")
+            }
+
+            XCTAssertNoThrow(try ConfigStore.validate(AppConfig(machines: ["win-pc", "mac-mini"])))
+        }
+    }
+
+    func testInvalidEffortRejected() throws {
+        try withTempSupport { _ in
+            XCTAssertThrowsError(try ConfigStore.validate(AppConfig(effort: "turbo"))) { error in
+                guard let configError = error as? ConfigError,
+                      case .invalid(let message) = configError else {
+                    return XCTFail("非法 effort 应抛出 ConfigError.invalid，实际：\(error)")
+                }
+                XCTAssertTrue(message.contains("effort"),
+                              "错误信息应指明 effort：\(message)")
+            }
+
+            XCTAssertNoThrow(try ConfigStore.validate(AppConfig(effort: nil)))
+            for effort in ["low", "medium", "high", "xhigh", "max"] {
+                XCTAssertNoThrow(try ConfigStore.validate(AppConfig(effort: effort)),
+                                 "effort「\(effort)」应通过校验")
+            }
+        }
+    }
+
+    func testEmptyWorkspacePathRejected() throws {
+        try withTempSupport { _ in
+            XCTAssertThrowsError(try ConfigStore.validate(AppConfig(workspacePath: "   "))) { error in
+                guard let configError = error as? ConfigError,
+                      case .invalid(let message) = configError else {
+                    return XCTFail("空白 workspacePath 应抛出 ConfigError.invalid，实际：\(error)")
+                }
+                XCTAssertTrue(message.contains("workspacePath"),
+                              "错误信息应指明 workspacePath：\(message)")
+            }
+
+            XCTAssertNoThrow(try ConfigStore.validate(AppConfig(workspacePath: nil)))
+            XCTAssertNoThrow(try ConfigStore.validate(AppConfig(workspacePath: "/tmp/ada")))
+        }
+    }
+}
