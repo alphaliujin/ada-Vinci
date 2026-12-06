@@ -285,6 +285,28 @@ final class ClaudeStreamDecoderTests: XCTestCase {
         ])
     }
 
+    // MARK: - control_cancel_request（撤回）
+
+    /// 顶层 control_cancel_request：按 request_id 撤回未回执的请求；
+    /// 缺少 request_id 时无法定位目标，整行忽略（不崩溃）。
+    func testControlCancelRequestTopLevel() {
+        let data = rawLine(#"{"type":"control_cancel_request","request_id":"req_7"}"#)
+        XCTAssertEqual(decoder.decode(data, now: now), [.controlCancelRequest(requestID: "req_7")])
+
+        let missing = rawLine(#"{"type":"control_cancel_request","request":{}}"#)
+        XCTAssertEqual(decoder.decode(missing, now: now), [])
+    }
+
+    /// 包装在 control_request 内的撤回请求（request.subtype == "control_cancel_request"）：
+    /// 目标 id 优先取内层 request.request_id，缺失时回退到信封 request_id。
+    func testControlCancelRequestWrappedInControlRequest() {
+        let nested = rawLine(#"{"type":"control_request","request_id":"cancel_1","request":{"subtype":"control_cancel_request","request_id":"req_8"}}"#)
+        XCTAssertEqual(decoder.decode(nested, now: now), [.controlCancelRequest(requestID: "req_8")])
+
+        let fallback = rawLine(#"{"type":"control_request","request_id":"req_9","request":{"subtype":"control_cancel_request"}}"#)
+        XCTAssertEqual(decoder.decode(fallback, now: now), [.controlCancelRequest(requestID: "req_9")])
+    }
+
     // MARK: - 未知与非法输入
 
     /// 未知顶层 type → .unknown(type)（原样保留 type），不崩溃。

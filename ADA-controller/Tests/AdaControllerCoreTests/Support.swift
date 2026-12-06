@@ -82,6 +82,22 @@ func withTimeout<T: Sendable>(
     return try await withCheckedThrowingContinuation { box.install($0) }
 }
 
+/// 轮询等待异步条件成立；超时后返回 false（调用方据此断言失败），不会永久挂起。
+///
+/// 条件闭包为 @Sendable 异步闭包，通常用于等待 actor 内部状态（如 pending 请求）
+/// 发生变化。轮询间隔 2ms，默认上限 2 秒，足够覆盖本地 actor 调度。
+@discardableResult
+func waitUntil(timeout: Duration = .seconds(2),
+               _ condition: @escaping @Sendable () async -> Bool) async -> Bool {
+    let clock = ContinuousClock()
+    let deadline = clock.now.advanced(by: timeout)
+    while clock.now < deadline {
+        if await condition() { return true }
+        try? await Task.sleep(for: .milliseconds(2))
+    }
+    return await condition()
+}
+
 /// 环境变量名：覆盖 AppPaths.supportDirectory 的根目录（测试与手动运行用）。
 private let supportOverrideKey = "ADA_CONTROLLER_SUPPORT"
 

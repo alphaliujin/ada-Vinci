@@ -21,6 +21,20 @@ public enum PermissionMode: String, Codable, Sendable, CaseIterable {
     case acceptEdits
     /// 全部放行（映射 CLI 的 bypassPermissions），仅建议在受控环境使用。
     case bypass
+
+    /// 映射为 claude CLI `--permission-mode` 与控制通道 `set_permission_mode`
+    /// 共用的取值（设计文档 §6.5：ask→manual、acceptEdits→acceptEdits、
+    /// bypass→bypassPermissions）。
+    public var cliValue: String {
+        switch self {
+        case .ask:
+            return "manual"
+        case .acceptEdits:
+            return "acceptEdits"
+        case .bypass:
+            return "bypassPermissions"
+        }
+    }
 }
 
 /// ADA-controller 的非敏感配置。

@@ -11,7 +11,10 @@
 //   * tool_progress 缺 id/name → 跳过；elapsed_time_seconds 缺省 0；
 //   * result 的 summary 依次回退 result 文本 → subtype → "完成"；
 //   * control_request 缺 request_id → 跳过；can_use_tool 缺 tool_name → "unknown"、
-//     缺 input → "{}"、缺 tool_use_id → nil；control_response 缺 request_id → 跳过。
+//     缺 input → "{}"、缺 tool_use_id → nil；control_response 缺 request_id → 跳过；
+//   * control_cancel_request 缺 request_id → 跳过（无法定位被撤回的请求）；
+//     request.subtype == "control_cancel_request" 时目标 id 优先取内层
+//     request.request_id，缺失回退信封 request_id；
 // - JSON 字符串统一「紧凑 + 键排序」输出，保证相同语义稳定可比；
 // - decode 接收 now 参数，PermissionRequest.requestedAt 与其它时间字段使用注入值，
 //   测试可固定时间。
@@ -65,6 +68,8 @@ public struct ClaudeStreamDecoder {
             return decodeControlRequest(dictionary, now: now)
         case "control_response":
             return decodeControlResponse(dictionary)
+        case "control_cancel_request":
+            return decodeControlCancelRequest(dictionary)
         default:
             return [.unknown(type: type)]
         }
@@ -216,7 +221,8 @@ public struct ClaudeStreamDecoder {
                                sessionID: dictionary["session_id"] as? String))]
     }
 
-    /// control_request：can_use_tool 映射为权限询问，其余 subtype 映射为普通控制请求。
+    /// control_request：can_use_tool 映射为权限询问，撤回映射为 .controlCancelRequest，
+    /// 其余 subtype 映射为普通控制请求。
     /// 缺少 request_id 时无法回执，直接丢弃（fail closed 由控制通道保证）。
     private func decodeControlRequest(_ dictionary: [String: Any], now: Date) -> [ClaudeStreamItem] {
         guard let requestID = dictionary["request_id"] as? String else {
@@ -224,6 +230,14 @@ public struct ClaudeStreamDecoder {
         }
         let request = dictionary["request"] as? [String: Any]
         let subtype = request?["subtype"] as? String ?? ""
+
+        // 撤回请求可能被包装在 control_request 里：目标 id 优先取内层
+        // request.request_id；内层缺失时回退到信封 request_id（撤回未知 id
+        // 在控制通道是安全空操作，保持 fail closed）。
+        if subtype == "control_cancel_request" {
+            let target = request?["request_id"] as? String ?? requestID
+            return [.controlCancelRequest(requestID: target)]
+        }
 
         if let request, subtype == "can_use_tool" {
             // can_use_tool 的字段都有文档化缺省值，保证权限 sheet 始终可呈现。
@@ -251,6 +265,15 @@ public struct ClaudeStreamDecoder {
         }
         return [.controlResponse(requestID: requestID,
                                  responseJSON: compactJSON(response))]
+    }
+
+    /// control_cancel_request：CLI 撤回一个未回执的控制请求（设计文档 §6.5）。
+    /// request_id 是被撤回请求的 id；缺失时无法定位目标，整行忽略。
+    private func decodeControlCancelRequest(_ dictionary: [String: Any]) -> [ClaudeStreamItem] {
+        guard let requestID = dictionary["request_id"] as? String else {
+            return []
+        }
+        return [.controlCancelRequest(requestID: requestID)]
     }
 
     // MARK: - 私有工具

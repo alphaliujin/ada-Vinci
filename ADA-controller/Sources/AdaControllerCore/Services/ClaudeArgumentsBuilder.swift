@@ -87,7 +87,7 @@ public enum ClaudeArgumentsBuilder {
             "--mcp-config", options.mcpConfigPath,
             "--strict-mcp-config",
             "--append-system-prompt", systemPrompt(for: options),
-            "--permission-mode", cliPermissionMode(options.permissionMode),
+            "--permission-mode", options.permissionMode.cliValue,
             "--permission-prompts", "host",
         ]
         // bypass 模式不会走权限回调，不需要 stdio 控制协议。
@@ -143,18 +143,6 @@ public enum ClaudeArgumentsBuilder {
     }
 
     // MARK: - 私有实现
-
-    /// PermissionMode → CLI 的 --permission-mode 取值。
-    private static func cliPermissionMode(_ mode: PermissionMode) -> String {
-        switch mode {
-        case .ask:
-            return "manual"
-        case .acceptEdits:
-            return "acceptEdits"
-        case .bypass:
-            return "bypassPermissions"
-        }
-    }
 
     /// 去首尾空白；nil 或空白返回 nil（调用方据此省略该参数）。
     private static func nonEmpty(_ value: String?) -> String? {

@@ -107,6 +107,9 @@ public enum ClaudeStreamItem: Equatable, Sendable {
     case controlRequest(ControlRequest)
     /// CLI 对 App 主动请求的回执（携带整个 response 对象的 JSON）。
     case controlResponse(requestID: String, responseJSON: String)
+    /// CLI 撤回一个尚未回执的 control_request（设计文档 §6.5 的 control_cancel_request）。
+    /// requestID 是被撤回请求的 id；控制通道据此取消对应的权限询问 / 等待。
+    case controlCancelRequest(requestID: String)
     /// 未知的顶层类型：忽略但保留 type，便于日志与兼容未来版本。
     case unknown(type: String)
     /// 非法 JSON 行：保留截断后的原文前缀，便于「原始事件」排查。
