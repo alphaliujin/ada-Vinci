@@ -144,16 +144,23 @@ func (s *Server) handleKick(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"kicked": true})
 }
 
-// AdminHandler 管理 API 路由（SSE 与仪表盘静态页由 Task 9/10 挂载）。
-func (s *Server) AdminHandler() http.Handler {
-	mux := http.NewServeMux()
+// registerAdminRoutes 注册管理路由；readOnly 时不挂 kick（公网监听用）。
+func (s *Server) registerAdminRoutes(mux *http.ServeMux, readOnly bool) {
 	mux.HandleFunc("GET /{$}", s.handleDashboard)
 	mux.HandleFunc("POST /api/login", s.handleLogin)
 	mux.HandleFunc("POST /api/logout", s.handleLogout)
 	mux.HandleFunc("GET /api/machines", s.adminAuth(s.handleMachines))
 	mux.HandleFunc("GET /api/clients", s.adminAuth(s.handleClients))
 	mux.HandleFunc("GET /api/events", s.adminAuth(s.handleEvents))
-	mux.HandleFunc("POST /api/machines/{name}/kick", s.adminAuth(s.handleKick))
+	if !readOnly {
+		mux.HandleFunc("POST /api/machines/{name}/kick", s.adminAuth(s.handleKick))
+	}
+}
+
+// AdminHandler 本机管理面路由（全量，含 kick）。
+func (s *Server) AdminHandler() http.Handler {
+	mux := http.NewServeMux()
+	s.registerAdminRoutes(mux, false)
 	return mux
 }
 

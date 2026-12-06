@@ -30,3 +30,61 @@ func TestDashboardServed(t *testing.T) {
 		t.Fatalf("未知路径 = %d, want 404", resp.StatusCode)
 	}
 }
+
+func TestPublicReadOnlyDashboard(t *testing.T) {
+	r := startRelay(t, nil)
+
+	// 1) 仪表盘公开
+	resp, body := publicReq(t, r, http.MethodGet, "/", "", nil, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("公网仪表盘 = %d, want 200", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Fatalf("Content-Type = %q", ct)
+	}
+	for _, want := range []string{"EventSource", "/api/events"} {
+		if !bytes.Contains(body, []byte(want)) {
+			t.Errorf("页面缺少 %q", want)
+		}
+	}
+
+	// 2) 数据接口未登录 401（含 SSE 路由注册证明）
+	for _, path := range []string{"/api/machines", "/api/clients", "/api/events"} {
+		resp, _ := publicReq(t, r, http.MethodGet, path, "", nil, "")
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("公网 %s 无凭证 = %d, want 401", path, resp.StatusCode)
+		}
+	}
+
+	// 3) 公网登录后 cookie 可读
+	resp, _ = publicReq(t, r, http.MethodPost, "/api/login", "", nil, `{"token":"`+testAdminToken+`"}`)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("公网登录 = %d, want 204", resp.StatusCode)
+	}
+	var cookie *http.Cookie
+	for _, c := range resp.Cookies() {
+		if c.Name == adminCookieName {
+			cookie = c
+		}
+	}
+	if cookie == nil {
+		t.Fatal("公网登录未携带 cookie")
+	}
+	resp, _ = publicReq(t, r, http.MethodGet, "/api/machines", "", cookie, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("公网 cookie 访问 = %d, want 200", resp.StatusCode)
+	}
+
+	// 4) Bearer 也可读
+	resp, _ = publicReq(t, r, http.MethodGet, "/api/clients", testAdminToken, nil, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("公网 Bearer 访问 = %d, want 200", resp.StatusCode)
+	}
+
+	// 5) 公网 kick 未注册
+	resp, _ = publicReq(t, r, http.MethodPost,
+		"/api/machines/"+testMachineName+"/kick", testAdminToken, nil, "")
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("公网 kick = %d, want 404", resp.StatusCode)
+	}
+}

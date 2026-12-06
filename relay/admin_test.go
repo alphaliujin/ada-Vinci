@@ -9,14 +9,14 @@ import (
 	"time"
 )
 
-// adminReq 发一条管理面请求；auth 为 Bearer token（可空），cookie 可空，body 可空。
-func adminReq(t *testing.T, r *testRelay, method, path, auth string, cookie *http.Cookie, body string) (*http.Response, []byte) {
+// httpReq 发一条 HTTP 请求；auth 为 Bearer token（可空），cookie 可空，body 可空。
+func httpReq(t *testing.T, baseURL, method, path, auth string, cookie *http.Cookie, body string) (*http.Response, []byte) {
 	t.Helper()
 	var rd io.Reader
 	if body != "" {
 		rd = strings.NewReader(body)
 	}
-	req, err := http.NewRequest(method, r.adminURL+path, rd)
+	req, err := http.NewRequest(method, baseURL+path, rd)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,6 +36,19 @@ func adminReq(t *testing.T, r *testRelay, method, path, auth string, cookie *htt
 		t.Fatal(err)
 	}
 	return resp, b
+}
+
+// adminReq 发一条管理面请求。
+func adminReq(t *testing.T, r *testRelay, method, path, auth string, cookie *http.Cookie, body string) (*http.Response, []byte) {
+	t.Helper()
+	return httpReq(t, r.adminURL, method, path, auth, cookie, body)
+}
+
+// publicReq 发一条公网监听器请求（测试中为明文；ws:// → http://）。
+func publicReq(t *testing.T, r *testRelay, method, path, auth string, cookie *http.Cookie, body string) (*http.Response, []byte) {
+	t.Helper()
+	base := strings.Replace(r.wsURL, "ws://", "http://", 1)
+	return httpReq(t, base, method, path, auth, cookie, body)
 }
 
 // adminLogin 登录并返回会话 cookie（失败即 fatal）。

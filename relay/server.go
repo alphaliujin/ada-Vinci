@@ -139,6 +139,7 @@ func (s *Server) ServeWS(ln net.Listener) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /agent", s.handleWS(roleAgent))
 	mux.HandleFunc("GET /client", s.handleWS(roleClient))
+	s.registerAdminRoutes(mux, true)
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	s.mu.Lock()
 	s.srvWS = srv
