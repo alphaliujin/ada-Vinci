@@ -15,6 +15,7 @@ import (
 type machineEntry struct {
 	name         string
 	hostname     string
+	identity     string // 展示标识：公网IP-私网IP-主机名（私网 IP 缺失时省略）
 	osName       string
 	arch         string
 	agentVersion string
@@ -35,6 +36,7 @@ func newMachineEntry(name string, sess *proto.Session, connID, remoteAddr string
 	return &machineEntry{
 		name:         name,
 		hostname:     ev.Hostname,
+		identity:     buildMachineID(remoteAddr, ev.PrivateIP, ev.Hostname),
 		osName:       ev.OS,
 		arch:         ev.Arch,
 		agentVersion: ev.AgentVersion,
@@ -97,6 +99,7 @@ func (m *machineEntry) snapshot() MachineInfo {
 	return MachineInfo{
 		Name:            m.name,
 		Hostname:        m.hostname,
+		Identity:        m.identity,
 		OS:              m.osName,
 		Arch:            m.arch,
 		AgentVersion:    m.agentVersion,
@@ -145,6 +148,7 @@ func (c *clientEntry) snapshot() ClientInfo {
 type MachineInfo struct {
 	Name            string    `json:"name"`
 	Hostname        string    `json:"hostname"`
+	Identity        string    `json:"identity"`
 	OS              string    `json:"os"`
 	Arch            string    `json:"arch"`
 	AgentVersion    string    `json:"agentVersion"`

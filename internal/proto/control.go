@@ -20,7 +20,7 @@ type RegisterEvent struct {
 	OS           string `json:"os,omitempty"`
 	Arch         string `json:"arch,omitempty"`
 	AgentVersion string `json:"agentVersion,omitempty"`
-	PrivateIP    string `json:"privateIP,omitempty"` // 仅 client：本机私网 IPv4，relay 展示标识用
+	PrivateIP    string `json:"privateIP,omitempty"` // agent/client 可选：本机私网 IPv4，relay 展示标识用
 }
 
 func NewRegisterEvent(role, machineName string) RegisterEvent {

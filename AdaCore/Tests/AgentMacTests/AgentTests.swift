@@ -52,6 +52,39 @@ final class AgentTests: XCTestCase {
         _ = try? await task.value
     }
 
+    func testRegisterCarriesPrivateIPFromProvider() async throws {
+        let dialer = await ScriptedDialer.make(transports: 1)
+        var options = AgentOptions()
+        options.dialer = { url, headers in try await dialer.next(url, headers) }
+        options.statusProbe = { _, _ in nil }
+        options.registerTimeout = .seconds(1)
+        options.keepaliveInterval = .seconds(30)
+        options.keepaliveTimeout = .seconds(5)
+        options.backoffBase = .milliseconds(20)
+        options.backoffMax = .milliseconds(20)
+        options.backoffJitter = 0
+        options.privateIPProvider = { "192.168.31.94" }
+
+        let agent = Agent(config: AgentConfig(
+            relayURL: URL(string: "https://relay.test")!, token: "tok", name: "mac-mini"),
+            options: options)
+        let task = Task { try await agent.run() }
+        defer { task.cancel() }
+
+        let first = await dialer.relay(0)
+        switch await first.nextEvent(timeout: .seconds(2)) {
+        case .event(let data):
+            let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            XCTAssertEqual(obj?["privateIP"] as? String, "192.168.31.94")
+        case .timeout, .closed:
+            XCTFail("未收到 register 事件")
+        }
+        try await first.sendEvent(Data(#"{"type":"registered","protoVersion":1,"machineName":"mac-mini","attached":false}"#.utf8))
+        await agent.stop()
+        await first.close()
+        _ = try? await task.value
+    }
+
     func testStopDuringBackoffReturnsCleanly() async throws {
         var options = AgentOptions()
         options.dialer = { _, _ in throw TransportError.closed }

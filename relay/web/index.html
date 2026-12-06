@@ -19,6 +19,7 @@ button:hover { background: #2c323b; }
 button.danger:hover { background: #4a2626; border-color: #7a3a3a; }
 #status { font-size: 12px; color: #8b95a3; margin-right: 10px; }
 .empty { color: #5b6470; padding: 10px; }
+.sub { color: #5b6470; font-size: 12px; margin-top: 2px; }
 #login { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(10,12,15,.85); }
 #login form { background: #1b1f25; border: 1px solid #2a2f37; border-radius: 10px; padding: 24px; display: grid; gap: 12px; min-width: 320px; }
 #login input { font: inherit; padding: 8px 10px; background: #14161a; color: inherit; border: 1px solid #39404a; border-radius: 6px; }
@@ -63,11 +64,14 @@ function secs(n) {
 
 function renderMachines(ms) {
   if (!ms.length) { $("machines").innerHTML = '<div class="empty">无机器在线</div>'; return; }
-  let h = "<table><tr><th>名称</th><th>系统</th><th>版本</th><th>地址</th><th>已连</th><th>心跳</th><th>入/出</th><th>通道</th>"
+  let h = "<table><tr><th>标识</th><th>系统</th><th>版本</th><th>地址</th><th>已连</th><th>心跳</th><th>入/出</th><th>通道</th>"
     + (isLoopback ? "<th></th>" : "") + "</tr>";
   for (const m of ms) {
+    const id = m.identity || m.name;
     h += "<tr>"
-      + "<td>" + esc(m.name) + "</td>"
+      + "<td><div>" + esc(id) + "</div>"
+      + (id !== m.name ? '<div class="sub">' + esc(m.name) + "</div>" : "")
+      + "</td>"
       + "<td>" + esc(m.os + "/" + m.arch) + "</td>"
       + "<td>" + esc(m.agentVersion) + "</td>"
       + "<td>" + esc(m.remoteAddr) + "</td>"

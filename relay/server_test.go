@@ -31,6 +31,24 @@ func TestAgentRegister(t *testing.T) {
 	}
 }
 
+// TestAgentRegisterIdentity 机器标识 = 公网IP-私网IP-主机名（私网 IP 由 agent 上报）。
+func TestAgentRegisterIdentity(t *testing.T) {
+	r := startRelay(t, nil)
+	sess := dialRaw(t, r, "/agent", testMachineToken, proto.RoleAcceptor)
+	ev := proto.NewRegisterEvent(roleAgent, testMachineName)
+	ev.Hostname = "DESKTOP-8KUTV79"
+	ev.PrivateIP = "192.168.31.94"
+	sendEvent(t, sess, ev)
+	if got := waitEvent(t, sess); got["type"] != "registered" {
+		t.Fatalf("期望 registered，得到 %v", got)
+	}
+	machines, _ := r.srv.reg.Snapshot()
+	want := "127.0.0.1-192.168.31.94-DESKTOP-8KUTV79"
+	if len(machines) != 1 || machines[0].Identity != want {
+		t.Fatalf("machines = %+v, want Identity %q", machines, want)
+	}
+}
+
 func TestClientRegister(t *testing.T) {
 	r := startRelay(t, nil)
 	dialClient(t, r)

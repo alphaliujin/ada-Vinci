@@ -22,6 +22,7 @@ public struct AgentOptions: Sendable {
     public var backoffJitter: Double = 0.2
     public var dialer: Handshake.Dialer?
     public var statusProbe: Handshake.StatusProbe?
+    public var privateIPProvider: @Sendable () -> String? = { AgentLocalNetwork.primaryPrivateIPv4() }
     public var exec: ExecOptions = ExecOptions()
     public init() {}
     public static let `default` = AgentOptions()
@@ -77,6 +78,7 @@ public actor Agent {
                         try await self.route(ch, open: open)
                     },
                     dialer: dialer, statusProbe: options.statusProbe,
+                    privateIP: options.privateIPProvider(),
                     timeout: options.registerTimeout)
                 current = session
                 if stopped {

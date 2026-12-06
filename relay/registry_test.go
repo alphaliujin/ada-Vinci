@@ -116,6 +116,9 @@ func TestMachineSnapshot(t *testing.T) {
 		s.Arch != "amd64" || s.AgentVersion != "0.1.0" {
 		t.Errorf("身份字段异常: %+v", s)
 	}
+	if s.Identity != "10.0.0.1-web-01" {
+		t.Errorf("Identity = %q, want %q", s.Identity, "10.0.0.1-web-01")
+	}
 	if s.BytesToAgent != 100 || s.BytesToClient != 250 {
 		t.Errorf("字节计数异常: %+v", s)
 	}

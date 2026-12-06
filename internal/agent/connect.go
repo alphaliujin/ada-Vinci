@@ -71,6 +71,7 @@ func Connect(ctx context.Context, cfg *Config, h proto.Handler, d Dialer, regist
 
 	ev := proto.NewRegisterEvent("agent", cfg.Name)
 	ev.Hostname, ev.OS, ev.Arch, ev.AgentVersion = mustHost(), runtime.GOOS, runtime.GOARCH, Version
+	ev.PrivateIP = privateIPv4()
 	b, _ := json.Marshal(ev)
 	if err := sess.SendEvent(b); err != nil {
 		sess.Close()
