@@ -8,9 +8,9 @@
 //   stderr 也不会死锁，见 ProcessRunnerTests）；
 // - stdin：调用方提供 Data 时写入后立即关闭；未提供时也接一条空 pipe 并关闭，
 //   使子进程立刻读到 EOF（避免意外继承宿主进程的交互式 stdin）；
-// - 超时（timeout > 0）：terminate() 发 SIGTERM，短暂等待仍未退出则
-//   kill(pid, SIGKILL)；浏览器进程树中的父进程被杀后，持有 pipe 的后代
-//   最多只会让收尾等待走完有界预算，不会让调用永久挂起；
+// - 超时（timeout > 0）：先用 libproc 递归快照后代 PID，向整棵进程树发
+//   SIGTERM（含直接子进程），短暂等待仍未退出则对存活者 kill(pid, SIGKILL)；
+//   持有 pipe 的后代最多只会让收尾等待走完有界预算，不会让调用永久挂起；
 // - 非零退出抛 .nonZeroExit（携带 stderr 文本）；启动失败抛 .launchFailed；
 //   超时抛 .timedOut；本类型没有任何可崩溃分支（无 try! / as!）。
 //
@@ -190,22 +190,67 @@ public struct ProcessRunner: Sendable {
 
     // MARK: - 私有实现
 
-    /// 终止子进程：先 SIGTERM，短暂轮询不退出则 SIGKILL。
-    /// 只用非阻塞的 isRunning 与短 sleep，避免在异步上下文阻塞线程。
+    /// 终止整棵子进程树：快照全部后代 → SIGTERM（后代 + 直接子进程）→
+    /// 有界等待 → 对仍存活的直接子进程与后代 SIGKILL。
+    ///
+    /// 为什么用 libproc 而不是进程组：Foundation 的 `Process` 没有 setpgid 接口，
+    /// 无法把子进程放进独立进程组，因此按 pid 递归枚举后代（Apple 自带 libproc，
+    /// 无第三方依赖）。快照必须发生在任何信号之前：父进程一退出，后代会被
+    /// launchd 收养，`proc_listchildpids(root)` 就再也找不到它们了。
+    /// 所有信号都容忍 ESRCH 等失败（进程可能已自行退出，属于正常竞态）。
     private func terminateTree(_ process: Process) async {
+        let rootPID = process.processIdentifier
+        let descendants = rootPID > 0 ? Self.descendantPIDs(of: rootPID) : []
+
+        // SIGTERM：先让工具派生的后代收手，再通知直接子进程。
+        for pid in descendants.reversed() {
+            kill(pid, SIGTERM)
+        }
         if process.isRunning {
             process.terminate()
         }
+
         let deadline = ContinuousClock.now.advanced(by: .seconds(0.5))
         while process.isRunning && ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(20))
         }
-        if process.isRunning {
-            let pid = process.processIdentifier
-            if pid > 0 {
-                kill(pid, SIGKILL)
+
+        // SIGKILL 兜底：直接子进程仍存活则强杀；后代逐个先探测存活再强杀，
+        // 避免误伤已退出（pid 可能已被复用）的进程。探测与 kill 之间存在
+        // 极小竞态窗口，但对于「超时后必须清理」的语义是可接受的折中。
+        if process.isRunning, rootPID > 0 {
+            kill(rootPID, SIGKILL)
+        }
+        for pid in descendants.reversed() where kill(pid, 0) == 0 {
+            kill(pid, SIGKILL)
+        }
+    }
+
+    /// 递归枚举某个进程的全部后代 PID（广度优先，去重，不含自身）。
+    ///
+    /// 使用 libproc 的 `proc_listchildpids`：buffersize 以字节给出，返回值是
+    /// 「写入的 pid 个数」（真实语义，已用探针核实）。每次以 256 个 pid 的缓冲
+    /// 查询；缓冲区满时截断的部分直接忽略（本方法用于尽力而为的终止，不是
+    /// 进程树审计）。父进程中途退出导致的空结果按无后代处理。
+    private static func descendantPIDs(of pid: pid_t) -> [pid_t] {
+        var result: [pid_t] = []
+        var visited: Set<pid_t> = [pid]
+        var pending: [pid_t] = [pid]
+        while let current = pending.popLast() {
+            var buffer = [pid_t](repeating: 0, count: 256)
+            let capacity = Int32(buffer.count * MemoryLayout<pid_t>.size)
+            let childCount = proc_listchildpids(current, &buffer, capacity)
+            guard childCount > 0 else { continue }
+            let count = min(Int(childCount), buffer.count)
+            for index in 0..<count {
+                let child = buffer[index]
+                guard child > 0, !visited.contains(child) else { continue }
+                visited.insert(child)
+                result.append(child)
+                pending.append(child)
             }
         }
+        return result
     }
 
     /// 有界等待子进程退出；返回是否已退出。

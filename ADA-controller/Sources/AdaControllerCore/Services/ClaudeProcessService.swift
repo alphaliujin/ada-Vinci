@@ -381,11 +381,13 @@ public actor ClaudeProcessService {
 
     /// stdout 流 EOF：先等 termination 回调；0.2 秒内没有则以未知退出码收尾。
     /// 与 terminationHandler 共用 stoppedEmitted 守卫，保证 .stopped 恰好一次。
+    ///
+    /// 代际隔离：旧会话迟到的 EOF 回调直接静默返回，绝不调用 cleanupStreams()。
+    /// start() 已通过 teardownTransport() 清理旧资源；此时 actor 上的
+    /// stdoutPipe/stderrPipe/continuations/pumpTasks 属于新会话，若在这里清理
+    /// 会把新会话的传输整个拆掉（review finding 1）。
     private func handleStdoutEOF(generation: Int) async {
-        guard generation == sessionGeneration else {
-            cleanupStreams()
-            return
-        }
+        guard generation == sessionGeneration else { return }
         guard !stoppedEmitted, currentState == .running else {
             cleanupStreams()
             return
@@ -393,7 +395,9 @@ public actor ClaudeProcessService {
         // 给 terminationHandler 一个抢先的机会（正常进程退出总会有回调）。
         try? await Task.sleep(for: .milliseconds(200))
         if Task.isCancelled { return }
-        guard generation == sessionGeneration, !stoppedEmitted else {
+        // 睡眠期间可能发生了重启：过期代际同样只返回，不触碰新会话资源。
+        guard generation == sessionGeneration else { return }
+        guard !stoppedEmitted else {
             cleanupStreams()
             return
         }

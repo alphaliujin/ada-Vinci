@@ -11,6 +11,7 @@
 //
 // 所有可能挂起的调用都套 withTimeout，实现有缺陷时测试失败而不是卡死。
 
+import Darwin
 import Foundation
 import XCTest
 @testable import AdaControllerCore
@@ -118,5 +119,70 @@ final class ProcessRunnerTests: XCTestCase {
 
         XCTAssertEqual(result.exitCode, 0)
         XCTAssertEqual(result.stdout, Data("hello stdin\n".utf8))
+    }
+
+    // MARK: - 进程树终止
+
+    /// 超时必须终止整棵进程树：直接子进程与「忽略 SIGTERM 的孙进程」都要消失。
+    ///
+    /// 脚本先启动一个 `trap "" TERM` 的孙进程（SIGTERM 无效，只有 SIGKILL 能杀），
+    /// 记录两个 PID 后 `wait`；ProcessRunner 超时返回后断言两个 PID 都快速消失。
+    func testTimeoutTerminatesChildAndDescendantTree() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let childPIDFile = dir.appendingPathComponent("child.pid")
+        let grandchildPIDFile = dir.appendingPathComponent("grandchild.pid")
+        let script = dir.appendingPathComponent("tree.sh")
+        let body = """
+        #!/bin/sh
+        /bin/sh -c 'trap "" TERM; /bin/sleep 30' &
+        grandchild=$!
+        echo "$grandchild" > '\(grandchildPIDFile.path)'
+        echo "$$" > '\(childPIDFile.path)'
+        wait
+        """
+        try body.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700],
+                                              ofItemAtPath: script.path)
+
+        do {
+            _ = try await withTimeout(.seconds(5)) {
+                try await self.runner.run(executable: script, timeout: 0.5)
+            }
+            XCTFail("应超时")
+        } catch {
+            XCTAssertEqual(error as? ProcessRunnerError, .timedOut)
+        }
+
+        let wrotePIDs = await waitUntil(timeout: .seconds(2)) {
+            FileManager.default.fileExists(atPath: childPIDFile.path)
+                && FileManager.default.fileExists(atPath: grandchildPIDFile.path)
+        }
+        XCTAssertTrue(wrotePIDs, "脚本应在超时前写好两个 PID 文件")
+        let childPID = try readPID(from: childPIDFile)
+        let grandchildPID = try readPID(from: grandchildPIDFile)
+
+        // 超时路径返回时已执行 SIGTERM → 有界等待 → SIGKILL；这里再给 ≤3s 的
+        // 有界重试容纳 reap 延迟（kill(pid, 0) 返回 -1/ESRCH 即已消失）。
+        let childGone = await waitUntil(timeout: .seconds(3)) {
+            !Self.isProcessAlive(childPID)
+        }
+        XCTAssertTrue(childGone, "直接子进程应在超时后退出")
+        let grandchildGone = await waitUntil(timeout: .seconds(3)) {
+            !Self.isProcessAlive(grandchildPID)
+        }
+        XCTAssertTrue(grandchildGone, "忽略 SIGTERM 的孙进程必须被 SIGKILL 清除")
+    }
+
+    /// 从 PID 文件读取进程号。
+    private func readPID(from url: URL) throws -> pid_t {
+        let text = try String(contentsOf: url, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return try XCTUnwrap(pid_t(text), "PID 文件应包含数字：\(text)")
+    }
+
+    /// kill(pid, 0) 是否成功（进程存在且可被信号）。
+    private static func isProcessAlive(_ pid: pid_t) -> Bool {
+        kill(pid, 0) == 0
     }
 }

@@ -354,6 +354,50 @@ final class ClaudeProcessServiceTests: XCTestCase {
         try await withTimeout(.seconds(8)) { await service.stop() }
     }
 
+    /// 回归（Fix round 1）：会话 1 自然退出后立即重启，旧会话迟到的 stdout EOF
+    /// 收尾不得拆除新会话的传输资源（pipe/流/pump 必须按会话代际隔离）。
+    ///
+    /// 时序构造：首个脚本把自己 stdout 的写端交给后台 sleep 持有 0.4 秒，
+    /// 主脚本立即退出。于是 termination/stopped 先到、stdout EOF 后到，
+    /// 测试在 EOF 之前完成重启——旧泵随后的 EOF 收尾必须因代际过期而静默返回。
+    func testRestartAfterNaturalExitKeepsNewSessionEventsFlowing() async throws {
+        let firstScript = try makeScript("""
+        echo '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"first-session"}]}}'
+        /bin/sleep 0.4 &
+        exit 0
+        """)
+        let secondScript = try makeScript("""
+        echo '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"second-session"}]}}'
+        IFS= read -r line
+        exit 0
+        """)
+
+        let firstRecorder = EventRecorder()
+        let service = ClaudeProcessService(prompting: FakePrompter())
+        await service.start(makeSpec(script: firstScript), onEvent: { firstRecorder.record($0) })
+
+        let stopped = await waitForEvent(firstRecorder, timeout: .seconds(5)) { event in
+            if case .stateChanged(.stopped) = event { return true }
+            return false
+        }
+        XCTAssertNotNil(stopped, "首个会话应自然退出并发出 stopped")
+
+        // 关键时序：收到 stopped 后立即重启。旧会话的 stdout 泵可能尚未执行
+        // EOF 收尾，其迟到回调绝不能清理新会话的传输资源。
+        let secondRecorder = EventRecorder()
+        await service.start(makeSpec(script: secondScript), onEvent: { secondRecorder.record($0) })
+
+        let event = await waitForEvent(secondRecorder, timeout: .seconds(5)) {
+            $0 == .item(.event(.assistantText("second-session")))
+        }
+        XCTAssertNotNil(event, "重启后的新会话必须继续收到 stdout 事件（传输未被旧会话清空）")
+        let state = await service.state
+        XCTAssertEqual(state, .running, "新会话应保持运行")
+
+        try await withTimeout(.seconds(5)) { await service.stop() }
+        XCTAssertEqual(stoppedCount(firstRecorder), 1, "旧会话的 stopped 仍应恰好一次")
+    }
+
     // MARK: - LineSplitter
 
     /// 跨块切行：残余留在内部，完整行按序返回。
