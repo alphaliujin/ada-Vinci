@@ -40,18 +40,21 @@ private final class FakeRelay {
     }
 
     /// 等待 register 并回 registered；等待有界。
-    func acceptRegistration() async {
+    @discardableResult
+    func acceptRegistration() async -> RegisterEvent? {
         switch await session.nextEvent(timeout: .seconds(2)) {
         case .event(let data):
             guard let reg = try? JSONDecoder().decode(RegisterEvent.self, from: data) else {
                 XCTFail("register 负载无法解码")
-                return
+                return nil
             }
             XCTAssertEqual(reg.role, "client")
             try? await session.sendEvent(Data(
                 #"{"type":"registered","protoVersion":1,"attached":false}"#.utf8))
+            return reg
         default:
             XCTFail("未收到 register")
+            return nil
         }
     }
 
@@ -96,6 +99,19 @@ final class ClientTests: XCTestCase {
         XCTAssertEqual(open.target, "mac-mini")
         XCTAssertEqual(open.dialAddr, "127.0.0.1:3000")
         _ = ch
+        await client.close(); await relay.close()
+    }
+
+    func testConnectForwardsPrivateIP() async throws {
+        let (clientTr, relayTr) = await PipeTransport.pair()
+        let relay = FakeRelay(transport: relayTr)
+        let registration = Task { await relay.acceptRegistration() }
+        let client = try await Client.connect(
+            relayURL: URL(string: "https://relay.test")!, token: "tok",
+            dialer: { _, _ in clientTr }, statusProbe: { _, _ in nil },
+            privateIP: "192.168.1.23", timeout: .seconds(2))
+        let reg = await registration.value
+        XCTAssertEqual(reg?.privateIP, "192.168.1.23")
         await client.close(); await relay.close()
     }
 }

@@ -71,6 +71,7 @@ final class HandshakeTests: XCTestCase {
                 XCTAssertNil(obj["os"])
                 XCTAssertNil(obj["arch"])
                 XCTAssertNil(obj["agentVersion"])
+                XCTAssertNil(obj["privateIP"])
                 try! await relay.sendEvent(Data(
                     #"{"type":"registered","protoVersion":1,"attached":false}"#.utf8))
             default: XCTFail("未收到 register")
@@ -82,6 +83,29 @@ final class HandshakeTests: XCTestCase {
             dialer: { _, _ in clientTr },
             statusProbe: { _, _ in nil },
             timeout: .seconds(2))
+        await session.close(); await relay.close()
+    }
+
+    func testClientRegistrationCarriesPrivateIP() async throws {
+        let (clientTr, relayTr) = await PipeTransport.pair()
+        let relay = Session(transport: relayTr, role: .initiator, handler: nil)
+        Task {
+            switch await relay.nextEvent(timeout: .seconds(2)) {
+            case .event(let data):
+                let obj = (try! JSONSerialization.jsonObject(with: data)) as! [String: Any]
+                XCTAssertEqual(obj["role"] as? String, "client")
+                XCTAssertEqual(obj["privateIP"] as? String, "192.168.1.23")
+                try! await relay.sendEvent(Data(
+                    #"{"type":"registered","protoVersion":1,"attached":false}"#.utf8))
+            default: XCTFail("未收到 register")
+            }
+        }
+        let (session, _) = try await Handshake.connectAndRegister(
+            baseURL: URL(string: "https://relay.test")!, endpoint: "client",
+            token: "tok", role: "client", machineName: "", handler: nil,
+            dialer: { _, _ in clientTr },
+            statusProbe: { _, _ in nil },
+            privateIP: "192.168.1.23", timeout: .seconds(2))
         await session.close(); await relay.close()
     }
 

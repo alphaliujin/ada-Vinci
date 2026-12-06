@@ -9,11 +9,13 @@ public final class Client {
     public static func connect(relayURL: URL, token: String,
                                dialer: Handshake.Dialer? = nil,
                                statusProbe: Handshake.StatusProbe? = nil,
+                               privateIP: String? = nil,
                                timeout: Duration = .seconds(10)) async throws -> Client {
         let (session, _) = try await Handshake.connectAndRegister(
             baseURL: relayURL, endpoint: "client", token: token,
             role: "client", machineName: "", handler: nil,
-            dialer: dialer, statusProbe: statusProbe, timeout: timeout)
+            dialer: dialer, statusProbe: statusProbe,
+            privateIP: privateIP, timeout: timeout)
         return Client(session: session)
     }
 

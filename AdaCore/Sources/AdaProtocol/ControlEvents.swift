@@ -13,6 +13,7 @@ public struct RegisterEvent: Codable, Sendable {
     public var os: String?
     public var arch: String?
     public var agentVersion: String?
+    public var privateIP: String?
 
     public init(role: String, machineName: String) {
         self.role = role

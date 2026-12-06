@@ -27,6 +27,14 @@ final class ControlEventsTests: XCTestCase {
         let obj = try JSONSerialization.jsonObject(with: encoder.encode(ev)) as! [String: Any]
         XCTAssertNil(obj["machineName"])
         XCTAssertNil(obj["hostname"])
+        XCTAssertNil(obj["privateIP"])
+    }
+
+    func testClientRegisterCarriesPrivateIP() throws {
+        var ev = RegisterEvent(role: "client", machineName: "")
+        ev.privateIP = "192.168.1.23"
+        let obj = try JSONSerialization.jsonObject(with: encoder.encode(ev)) as! [String: Any]
+        XCTAssertEqual(obj["privateIP"] as? String, "192.168.1.23")
     }
 
     func testRegisteredAndAttachDecode() throws {
