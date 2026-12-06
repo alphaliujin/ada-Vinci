@@ -24,6 +24,7 @@ final class RelayConnectionTests: XCTestCase {
         RelayConnection(
             relayURL: URL(string: "https://relay.test")!, token: "tok",
             dialer: { _, _ in transport }, statusProbe: { _, _ in nil },
+            privateIPProvider: { "192.168.1.23" },
             registerTimeout: .seconds(2), backoffBase: .milliseconds(20),
             backoffMax: .milliseconds(20), backoffJitter: 0)
     }
@@ -44,6 +45,49 @@ final class RelayConnectionTests: XCTestCase {
         let runTask = Task { await conn.run() }
         await fulfillment(of: [registered], timeout: 3)
         return runTask
+    }
+
+    func testRegisterCarriesInjectedPrivateIP() async {
+        let (clientTr, relayTr) = await PipeTransport.pair()
+        let relay = ScriptedRelay(transport: relayTr)
+        let conn = makeConnection(clientTr)
+        let registered = expectation(description: "registered")
+        Task {
+            let reg = await relay.nextRegister()
+            XCTAssertEqual(reg?.role, "client")
+            XCTAssertEqual(reg?.privateIP, "192.168.1.23")
+            try? await relay.sendRegistered()
+            registered.fulfill()
+        }
+        let runTask = Task { await conn.run() }
+        await fulfillment(of: [registered], timeout: 3)
+        await conn.stop()
+        runTask.cancel()
+        await relay.close()
+    }
+
+    func testRegisterWithoutPrivateIPKeepsNil() async {
+        let (clientTr, relayTr) = await PipeTransport.pair()
+        let relay = ScriptedRelay(transport: relayTr)
+        let conn = RelayConnection(
+            relayURL: URL(string: "https://relay.test")!, token: "tok",
+            dialer: { _, _ in clientTr }, statusProbe: { _, _ in nil },
+            privateIPProvider: { nil },
+            registerTimeout: .seconds(2), backoffBase: .milliseconds(20),
+            backoffMax: .milliseconds(20), backoffJitter: 0)
+        let registered = expectation(description: "registered")
+        Task {
+            let reg = await relay.nextRegister()
+            XCTAssertEqual(reg?.role, "client")
+            XCTAssertNil(reg?.privateIP)
+            try? await relay.sendRegistered()
+            registered.fulfill()
+        }
+        let runTask = Task { await conn.run() }
+        await fulfillment(of: [registered], timeout: 3)
+        await conn.stop()
+        runTask.cancel()
+        await relay.close()
     }
 
     func testConnectsAndOpensExec() async throws {
