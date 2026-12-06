@@ -1,0 +1,268 @@
+// ClaudeArgumentsBuilderTests.swift
+// ClaudeArgumentsBuilder 的契约测试。
+//
+// 覆盖启动参数数组的完整内容与顺序（设计文档 §6.5，CLI 2.1.296 宿主协议）：
+// - ask 模式 + model/effort/session-id + 远程工具自动放行：完整数组断言；
+// - bypass 模式：--permission-mode bypassPermissions 且省略 --permission-prompt-tool；
+// - remoteToolsRequireApproval == true：省略 --allowedTools 与其后的 10 个工具名；
+// - inheritUserSettings == false：追加 --setting-sources project；
+// - resumeID 优先于 sessionID；空白可选值省略，非空值去首尾空白后原样传入；
+// - binary 只作为可执行文件，不出现在参数数组中；
+// - remoteToolNames 恰为 10 个 mcp__ada__* 名称；
+// - systemPrompt：控制端角色、machine 参数要求、机器清单/未配置提示、
+//   自定义提示另起一行。
+
+import Foundation
+import XCTest
+@testable import AdaControllerCore
+
+final class ClaudeArgumentsBuilderTests: XCTestCase {
+
+    // MARK: - 测试支撑
+
+    private static let mcpConfigPath = "/tmp/ada-controller-tests/mcp/session.json"
+    private static let sessionID = "11111111-2222-3333-4444-555555555555"
+    private static let binaryPath = "/Applications/ADA-controller.app/Contents/Helpers/claude"
+
+    /// 10 个远程工具名的期望值（与 ToolCatalog 的顺序一致）。
+    private static let toolNames = [
+        "mcp__ada__exec",
+        "mcp__ada__file_read",
+        "mcp__ada__file_write",
+        "mcp__ada__file_edit",
+        "mcp__ada__file_list",
+        "mcp__ada__file_stat",
+        "mcp__ada__file_delete",
+        "mcp__ada__process_list",
+        "mcp__ada__process_kill",
+        "mcp__ada__system_info",
+    ]
+
+    /// 构造测试用启动选项；默认值对应「ask 模式 + model/effort/session-id +
+    /// 远程工具自动放行 + 继承用户配置」。
+    private func makeOptions(permissionMode: PermissionMode = .ask,
+                             remoteToolsRequireApproval: Bool = false,
+                             inheritUserSettings: Bool = true,
+                             model: String? = "opus",
+                             effort: String? = "high",
+                             sessionID: String? = ClaudeArgumentsBuilderTests.sessionID,
+                             resumeID: String? = nil,
+                             machines: [String] = ["win-pc", "mac-mini"],
+                             customSystemPrompt: String? = nil) -> ClaudeLaunchOptions {
+        ClaudeLaunchOptions(binary: URL(fileURLWithPath: Self.binaryPath),
+                            mcpConfigPath: Self.mcpConfigPath,
+                            permissionMode: permissionMode,
+                            remoteToolsRequireApproval: remoteToolsRequireApproval,
+                            inheritUserSettings: inheritUserSettings,
+                            model: model,
+                            effort: effort,
+                            sessionID: sessionID,
+                            resumeID: resumeID,
+                            machines: machines,
+                            customSystemPrompt: customSystemPrompt)
+    }
+
+    // MARK: - 完整参数数组
+
+    /// ask 模式：完整 16 段参数，顺序与设计文档一致。
+    /// 期望：
+    /// -p, --input-format stream-json, --output-format stream-json, --verbose,
+    /// --include-partial-messages, --mcp-config <p>, --strict-mcp-config,
+    /// --append-system-prompt <prompt>, --permission-mode manual,
+    /// --permission-prompts host, --permission-prompt-tool stdio,
+    /// --allowedTools <10 tools>, --model opus, --effort high, --session-id <uuid>
+    func testAskModeFullArgumentArray() {
+        let options = makeOptions()
+        let prompt = ClaudeArgumentsBuilder.systemPrompt(for: options)
+        let expected = [
+            "-p",
+            "--input-format", "stream-json",
+            "--output-format", "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--mcp-config", Self.mcpConfigPath,
+            "--strict-mcp-config",
+            "--append-system-prompt", prompt,
+            "--permission-mode", "manual",
+            "--permission-prompts", "host",
+            "--permission-prompt-tool", "stdio",
+            "--allowedTools",
+        ] + Self.toolNames + [
+            "--model", "opus",
+            "--effort", "high",
+            "--session-id", Self.sessionID,
+        ]
+        XCTAssertEqual(ClaudeArgumentsBuilder.arguments(for: options), expected)
+        // binary 只作为可执行文件，不属于参数数组。
+        XCTAssertFalse(expected.contains(options.binary.path))
+    }
+
+    /// bypass 模式：--permission-mode bypassPermissions，省略 --permission-prompt-tool stdio。
+    func testBypassModeFullArgumentArray() {
+        let options = makeOptions(permissionMode: .bypass)
+        let prompt = ClaudeArgumentsBuilder.systemPrompt(for: options)
+        let expected = [
+            "-p",
+            "--input-format", "stream-json",
+            "--output-format", "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--mcp-config", Self.mcpConfigPath,
+            "--strict-mcp-config",
+            "--append-system-prompt", prompt,
+            "--permission-mode", "bypassPermissions",
+            "--permission-prompts", "host",
+            "--allowedTools",
+        ] + Self.toolNames + [
+            "--model", "opus",
+            "--effort", "high",
+            "--session-id", Self.sessionID,
+        ]
+        XCTAssertEqual(ClaudeArgumentsBuilder.arguments(for: options), expected)
+        XCTAssertFalse(expected.contains("--permission-prompt-tool"))
+        XCTAssertFalse(expected.contains("stdio"))
+    }
+
+    /// remoteToolsRequireApproval == true：省略 --allowedTools 与全部 10 个工具名。
+    func testRemoteToolsRequireApprovalOmitsAllowedTools() {
+        let options = makeOptions(remoteToolsRequireApproval: true)
+        let prompt = ClaudeArgumentsBuilder.systemPrompt(for: options)
+        let expected = [
+            "-p",
+            "--input-format", "stream-json",
+            "--output-format", "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--mcp-config", Self.mcpConfigPath,
+            "--strict-mcp-config",
+            "--append-system-prompt", prompt,
+            "--permission-mode", "manual",
+            "--permission-prompts", "host",
+            "--permission-prompt-tool", "stdio",
+            "--model", "opus",
+            "--effort", "high",
+            "--session-id", Self.sessionID,
+        ]
+        XCTAssertEqual(ClaudeArgumentsBuilder.arguments(for: options), expected)
+        XCTAssertFalse(expected.contains("--allowedTools"))
+        XCTAssertTrue(Set(expected).isDisjoint(with: Self.toolNames))
+    }
+
+    /// inheritUserSettings == false：追加 --setting-sources project。
+    func testIsolationModeAddsSettingSources() {
+        let options = makeOptions(inheritUserSettings: false,
+                                  model: nil, effort: nil, sessionID: nil)
+        let prompt = ClaudeArgumentsBuilder.systemPrompt(for: options)
+        let expected = [
+            "-p",
+            "--input-format", "stream-json",
+            "--output-format", "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--mcp-config", Self.mcpConfigPath,
+            "--strict-mcp-config",
+            "--append-system-prompt", prompt,
+            "--permission-mode", "manual",
+            "--permission-prompts", "host",
+            "--permission-prompt-tool", "stdio",
+            "--allowedTools",
+        ] + Self.toolNames + [
+            "--setting-sources", "project",
+        ]
+        XCTAssertEqual(ClaudeArgumentsBuilder.arguments(for: options), expected)
+    }
+
+    /// resumeID 优先于 sessionID：两者同时存在时用 --resume，且不出现 --session-id。
+    func testResumeTakesPrecedenceOverSessionID() {
+        let options = makeOptions(model: nil, effort: nil,
+                                  sessionID: "session-old", resumeID: "resume-abc")
+        let prompt = ClaudeArgumentsBuilder.systemPrompt(for: options)
+        let expected = [
+            "-p",
+            "--input-format", "stream-json",
+            "--output-format", "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--mcp-config", Self.mcpConfigPath,
+            "--strict-mcp-config",
+            "--append-system-prompt", prompt,
+            "--permission-mode", "manual",
+            "--permission-prompts", "host",
+            "--permission-prompt-tool", "stdio",
+            "--allowedTools",
+        ] + Self.toolNames + [
+            "--resume", "resume-abc",
+        ]
+        XCTAssertEqual(ClaudeArgumentsBuilder.arguments(for: options), expected)
+        XCTAssertFalse(expected.contains("--session-id"))
+        XCTAssertFalse(expected.contains("session-old"))
+    }
+
+    // MARK: - 可选值处理
+
+    /// 空白 model/effort/sessionID 一律省略；非空值去首尾空白后传入。
+    func testOptionalValuesTrimmedOrOmitted() {
+        let blank = makeOptions(model: "   ", effort: "", sessionID: " \n ")
+        let blankArguments = ClaudeArgumentsBuilder.arguments(for: blank)
+        XCTAssertFalse(blankArguments.contains("--model"))
+        XCTAssertFalse(blankArguments.contains("--effort"))
+        XCTAssertFalse(blankArguments.contains("--session-id"))
+        XCTAssertFalse(blankArguments.contains("--resume"))
+
+        let padded = makeOptions(model: " opus ", effort: " high ",
+                                 sessionID: " \(Self.sessionID) ")
+        let paddedArguments = ClaudeArgumentsBuilder.arguments(for: padded)
+        XCTAssertTrue(paddedArguments.contains("--model"))
+        XCTAssertTrue(paddedArguments.contains("opus"))
+        XCTAssertTrue(paddedArguments.contains("--effort"))
+        XCTAssertTrue(paddedArguments.contains("high"))
+        XCTAssertTrue(paddedArguments.contains("--session-id"))
+        XCTAssertTrue(paddedArguments.contains(Self.sessionID))
+    }
+
+    // MARK: - 远程工具名
+
+    /// remoteToolNames 恰为工具目录中的 10 个名称，顺序一致，统一 mcp__ada__ 前缀。
+    func testRemoteToolNames() {
+        XCTAssertEqual(ClaudeArgumentsBuilder.remoteToolNames, Self.toolNames)
+        XCTAssertEqual(ClaudeArgumentsBuilder.remoteToolNames.count, 10)
+        for name in ClaudeArgumentsBuilder.remoteToolNames {
+            XCTAssertTrue(name.hasPrefix("mcp__ada__"), "工具名应带 mcp__ada__ 前缀：\(name)")
+        }
+    }
+
+    // MARK: - 系统提示
+
+    /// 系统提示说明控制端角色、要求远程操作使用 ada MCP 工具并传 machine 参数，
+    /// 按配置顺序列出机器；自定义提示另起一行追加在末尾。
+    func testSystemPromptListsMachinesAndCustomPrompt() throws {
+        let options = makeOptions(machines: ["win-pc", "mac-mini"],
+                                  customSystemPrompt: "自定义补充：注意生产环境")
+        let prompt = ClaudeArgumentsBuilder.systemPrompt(for: options)
+
+        XCTAssertTrue(prompt.contains("控制端"), "应说明控制端角色：\(prompt)")
+        XCTAssertTrue(prompt.contains("ada"), "应说明 ada MCP 工具：\(prompt)")
+        XCTAssertTrue(prompt.contains("MCP"), "应说明 MCP 工具：\(prompt)")
+        XCTAssertTrue(prompt.contains("machine"), "应要求传入 machine 参数：\(prompt)")
+        XCTAssertTrue(prompt.contains("- win-pc"), "应列出机器 win-pc：\(prompt)")
+        XCTAssertTrue(prompt.contains("- mac-mini"), "应列出机器 mac-mini：\(prompt)")
+
+        let winRange = try XCTUnwrap(prompt.range(of: "win-pc"))
+        let macRange = try XCTUnwrap(prompt.range(of: "mac-mini"))
+        XCTAssertLessThan(winRange.lowerBound, macRange.lowerBound,
+                          "机器清单应按配置顺序出现")
+
+        XCTAssertTrue(prompt.hasSuffix("\n自定义补充：注意生产环境"),
+                      "自定义提示应另起一行追加在末尾：\(prompt)")
+    }
+
+    /// 机器清单为空时给出「尚未配置被控机器」提示，而不是空列表。
+    func testSystemPromptWithNoMachines() {
+        let options = makeOptions(machines: [], customSystemPrompt: nil)
+        let prompt = ClaudeArgumentsBuilder.systemPrompt(for: options)
+        XCTAssertTrue(prompt.contains("尚未配置被控机器"),
+                      "空机器清单应给出明确提示：\(prompt)")
+        XCTAssertFalse(prompt.contains("- win-pc"))
+        XCTAssertFalse(prompt.hasSuffix("\n"), "无自定义提示时不应有结尾空行")
+    }
+}

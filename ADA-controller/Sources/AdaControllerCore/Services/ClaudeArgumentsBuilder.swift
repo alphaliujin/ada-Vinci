@@ -1,0 +1,165 @@
+// ClaudeArgumentsBuilder.swift
+// 组装 claude CLI 的启动参数与系统提示（纯函数，可单测）。
+//
+// 依据设计文档 §6.5 与 CLI 2.1.296 的宿主协议：
+// - 以 --print + stream-json 输入/输出 + --verbose + --include-partial-messages
+//   启动，保证多轮 stdin NDJSON 与增量事件；
+// - --mcp-config 指向 App 生成的会话配置，--strict-mcp-config 隔离用户既有 MCP；
+// - --append-system-prompt 注入控制端角色、机器清单与自定义提示；
+// - 权限：ask→manual、acceptEdits→acceptEdits、bypass→bypassPermissions；
+//   --permission-prompts host + --permission-prompt-tool stdio 打开 stdio 控制
+//   协议（bypass 无需回调）；远程工具默认以 --allowedTools 显式放行，
+//   需要逐次确认时不传该参数，交由控制通道询问；
+// - 恢复会话时 --resume 优先于 --session-id；
+// - 空白可选值一律省略，避免向 CLI 传空参数。
+//
+// binary 只是进程可执行文件，不进入参数数组。
+
+import Foundation
+
+/// claude 子进程的启动选项。
+public struct ClaudeLaunchOptions: Equatable, Sendable {
+    /// claude 可执行文件（仅作为进程可执行文件，不出现在参数中）。
+    public let binary: URL
+    /// `--mcp-config` 指向的会话配置文件路径。
+    public let mcpConfigPath: String
+    /// 权限模式（映射为 CLI 的 --permission-mode 值）。
+    public let permissionMode: PermissionMode
+    /// 远程 MCP 工具是否逐次要求确认；false 时用 --allowedTools 自动放行。
+    public let remoteToolsRequireApproval: Bool
+    /// 是否继承 ~/.claude 用户配置；false 时追加 --setting-sources project。
+    public let inheritUserSettings: Bool
+    /// 模型名；nil/空白表示使用 CLI 默认。
+    public let model: String?
+    /// 思考强度（low/medium/high/xhigh/max）；nil/空白表示使用 CLI 默认。
+    public let effort: String?
+    /// 新会话的 session id；与 resumeID 同时存在时被忽略。
+    public let sessionID: String?
+    /// 恢复既有会话的 id；非空时优先于 sessionID。
+    public let resumeID: String?
+    /// 被控机器清单（写入系统提示，按配置顺序展示）。
+    public let machines: [String]
+    /// 追加到系统提示末尾的自定义内容；nil/空白时不追加。
+    public let customSystemPrompt: String?
+
+    /// 构造启动选项；除 binary/mcpConfigPath 外均有文档化默认值。
+    public init(binary: URL,
+                mcpConfigPath: String,
+                permissionMode: PermissionMode = .ask,
+                remoteToolsRequireApproval: Bool = false,
+                inheritUserSettings: Bool = true,
+                model: String? = nil,
+                effort: String? = nil,
+                sessionID: String? = nil,
+                resumeID: String? = nil,
+                machines: [String] = [],
+                customSystemPrompt: String? = nil) {
+        self.binary = binary
+        self.mcpConfigPath = mcpConfigPath
+        self.permissionMode = permissionMode
+        self.remoteToolsRequireApproval = remoteToolsRequireApproval
+        self.inheritUserSettings = inheritUserSettings
+        self.model = model
+        self.effort = effort
+        self.sessionID = sessionID
+        self.resumeID = resumeID
+        self.machines = machines
+        self.customSystemPrompt = customSystemPrompt
+    }
+}
+
+/// 生成 claude CLI 启动参数与系统提示。
+public enum ClaudeArgumentsBuilder {
+
+    /// 远程工具名（供 --allowedTools 与测试/文档共用），顺序与 ToolCatalog 一致。
+    public static let remoteToolNames: [String] = ToolCatalog.tools.map {
+        "mcp__ada__\($0.name)"
+    }
+
+    /// 生成完整的启动参数数组（顺序即 CLI 参数顺序，见设计文档 §6.5）。
+    public static func arguments(for options: ClaudeLaunchOptions) -> [String] {
+        var arguments = [
+            "-p",
+            "--input-format", "stream-json",
+            "--output-format", "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--mcp-config", options.mcpConfigPath,
+            "--strict-mcp-config",
+            "--append-system-prompt", systemPrompt(for: options),
+            "--permission-mode", cliPermissionMode(options.permissionMode),
+            "--permission-prompts", "host",
+        ]
+        // bypass 模式不会走权限回调，不需要 stdio 控制协议。
+        if options.permissionMode != .bypass {
+            arguments += ["--permission-prompt-tool", "stdio"]
+        }
+        // 远程工具默认自动放行；需要逐次确认时省略，由控制通道询问用户。
+        if !options.remoteToolsRequireApproval {
+            arguments.append("--allowedTools")
+            arguments.append(contentsOf: remoteToolNames)
+        }
+        // 隔离模式：只加载项目级设置，不继承用户级插件/权限规则。
+        if !options.inheritUserSettings {
+            arguments += ["--setting-sources", "project"]
+        }
+        if let model = nonEmpty(options.model) {
+            arguments += ["--model", model]
+        }
+        if let effort = nonEmpty(options.effort) {
+            arguments += ["--effort", effort]
+        }
+        // 恢复既有会话时 --resume 优先于 --session-id。
+        if let resume = nonEmpty(options.resumeID) {
+            arguments += ["--resume", resume]
+        } else if let session = nonEmpty(options.sessionID) {
+            arguments += ["--session-id", session]
+        }
+        return arguments
+    }
+
+    /// 追加到 CLI 的系统提示：控制端角色、远程工具使用要求、机器清单，
+    /// 以及用户自定义提示。绝不包含 token 等敏感值。
+    public static func systemPrompt(for options: ClaudeLaunchOptions) -> String {
+        var lines = [
+            "你是 ADA 控制端的 AI 助手，负责帮助用户安全地远程操作被控机器。",
+            "所有远程操作必须使用 ada 的 MCP 工具（mcp__ada__*，例如 mcp__ada__exec、"
+                + "mcp__ada__file_read），并在参数中显式提供 machine 指定目标机器；"
+                + "不要假设本机就是目标机器。",
+        ]
+        let machines = options.machines
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if machines.isEmpty {
+            lines.append("当前尚未配置被控机器；如需远程操作，请提示用户在设置中添加机器。")
+        } else {
+            lines.append("当前可用的被控机器：")
+            lines.append(contentsOf: machines.map { "- \($0)" })
+        }
+        if let custom = nonEmpty(options.customSystemPrompt) {
+            lines.append(custom)
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    // MARK: - 私有实现
+
+    /// PermissionMode → CLI 的 --permission-mode 取值。
+    private static func cliPermissionMode(_ mode: PermissionMode) -> String {
+        switch mode {
+        case .ask:
+            return "manual"
+        case .acceptEdits:
+            return "acceptEdits"
+        case .bypass:
+            return "bypassPermissions"
+        }
+    }
+
+    /// 去首尾空白；nil 或空白返回 nil（调用方据此省略该参数）。
+    private static func nonEmpty(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+}
