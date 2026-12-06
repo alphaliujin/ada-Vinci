@@ -282,22 +282,28 @@ public actor ClaudeProcessService {
         await writer.write(line)
     }
 
-    /// 中断当前轮次（不杀进程）；仅 running 时转发给控制通道，结果忽略。
-    public func interrupt() async {
-        guard currentState == .running, let channel else { return }
-        _ = await channel.interrupt()
+    /// 中断当前轮次（不杀进程）；仅 running 时转发给控制通道。
+    /// - Returns: CLI 是否回执成功；非 running、超时或回执非 success 时为 false。
+    @discardableResult
+    public func interrupt() async -> Bool {
+        guard currentState == .running, let channel else { return false }
+        return await channel.interrupt()
     }
 
-    /// 会话内切换模型；仅 running 时转发给控制通道，结果忽略。
-    public func setModel(_ model: String) async {
-        guard currentState == .running, let channel else { return }
-        _ = await channel.setModel(model)
+    /// 会话内切换模型；仅 running 时转发给控制通道。
+    /// - Returns: CLI 是否回执成功；非 running、超时或回执非 success 时为 false。
+    @discardableResult
+    public func setModel(_ model: String) async -> Bool {
+        guard currentState == .running, let channel else { return false }
+        return await channel.setModel(model)
     }
 
-    /// 会话内切换权限模式；仅 running 时转发给控制通道，结果忽略。
-    public func setPermissionMode(_ mode: PermissionMode) async {
-        guard currentState == .running, let channel else { return }
-        _ = await channel.setPermissionMode(mode)
+    /// 会话内切换权限模式；仅 running 时转发给控制通道。
+    /// - Returns: CLI 是否回执成功；非 running、超时或回执非 success 时为 false。
+    @discardableResult
+    public func setPermissionMode(_ mode: PermissionMode) async -> Bool {
+        guard currentState == .running, let channel else { return false }
+        return await channel.setPermissionMode(mode)
     }
 
     // MARK: - 停止

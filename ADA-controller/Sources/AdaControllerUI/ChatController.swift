@@ -7,7 +7,8 @@
 //   生成会话级 MCP 配置、叠加环境变量、组装 LaunchSpec），并把进程事件
 //   桥接回 MainActor；
 // - 维护发布给 SwiftUI 的状态：messages / streamingText / streamingThinking /
-//   toolProgress / state / rawEvents / focusMachine / model / actionableError；
+//   toolProgress / state / rawEvents / focusMachine / model / actionableError /
+//   actionNotice；
 // - 会话持久化：begin 载入历史消息，事件推进后按 0.5 秒防抖写入 TranscriptStore，
 //   shutdown 时立即写入；写入成功后通过 onSessionUpdate 通知 AppState 刷新侧栏；
 // - 认证失败（result 文本包含 "Not logged in"）转为可操作的 actionableError。
@@ -47,6 +48,9 @@ public final class ChatController: ObservableObject {
     @Published public private(set) var model: String?
     /// 可操作的错误提示（例如未登录）；界面以内联横幅展示，可关闭。
     @Published public private(set) var actionableError: String?
+    /// 操作失败提示（中断 / 模型切换 / 权限模式切换未获 CLI 确认）；
+    /// 界面以内联横幅展示，可关闭，不阻塞输入。
+    @Published public private(set) var actionNotice: String?
 
     /// 当前（或最近一次）会话的内部副本；持久化时以它为基础。
     public private(set) var activeSession: ChatSession?
@@ -140,6 +144,7 @@ public final class ChatController: ObservableObject {
         toolProgress = [:]
         rawEvents = []
         actionableError = nil
+        actionNotice = nil
         model = config.model
         state = .starting
 
@@ -281,37 +286,72 @@ public final class ChatController: ObservableObject {
             log(.warn, "claude", "进程未运行，忽略发送请求")
             return
         }
+        // 消息已被接受：此前的中断/切换失败提示不再适用（设计约定允许清除）。
+        actionNotice = nil
         let focus = focusMachine
         Task { [service] in
             await service.send(text: text, focusMachine: focus)
         }
     }
 
-    /// 中断当前轮次（不结束会话）。
+    /// 中断当前轮次（不结束会话，设计文档 §6.7）。
+    ///
+    /// 等待 CLI 回执（控制通道超时默认 5 秒）；失败时以内联横幅提示，
+    /// 不再静默丢弃——用户点击「停止生成」后必须知道中断是否生效。
     public func interrupt() {
         guard state == .running else { return }
+        let currentGeneration = generation
         log(.info, "claude", "请求中断当前轮次")
-        Task { [service] in
-            await service.interrupt()
+        Task { [weak self, service] in
+            let confirmed = await service.interrupt()
+            // 等待期间可能已切换会话：迟到的结果不得污染新会话的提示。
+            guard let self, self.generation == currentGeneration else { return }
+            if confirmed {
+                self.actionNotice = nil
+            } else {
+                self.actionNotice = "中断未获 CLI 确认，请稍后重试"
+                self.log(.warn, "claude", "中断未获 CLI 确认（可能超时），进程仍在运行")
+            }
         }
     }
 
     /// 会话内即时切换模型（控制通道 set_model）。
+    ///
+    /// 只有 CLI 回执成功后才更新界面上的模型名；失败时保持旧标签并显示
+    /// 内联横幅，避免界面声称一个实际未生效的模型切换（设计文档 §6.7）。
     public func setModel(_ model: String) {
         let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        self.model = trimmed
+        let currentGeneration = generation
         log(.info, "claude", "切换模型：\(trimmed)")
-        Task { [service] in
-            await service.setModel(trimmed)
+        Task { [weak self, service] in
+            let confirmed = await service.setModel(trimmed)
+            guard let self, self.generation == currentGeneration else { return }
+            if confirmed {
+                self.model = trimmed
+                self.actionNotice = nil
+            } else {
+                self.actionNotice = "模型切换失败：CLI 未确认"
+                self.log(.warn, "claude",
+                          "模型切换失败：CLI 未确认（保持原模型 \(self.model ?? "默认")）")
+            }
         }
     }
 
     /// 会话内切换权限模式（控制通道 set_permission_mode）。
+    /// 失败时以内联横幅提示；成功时清除此前提示。
     public func setPermissionMode(_ mode: PermissionMode) {
+        let currentGeneration = generation
         log(.info, "claude", "切换权限模式：\(mode.rawValue)")
-        Task { [service] in
-            await service.setPermissionMode(mode)
+        Task { [weak self, service] in
+            let confirmed = await service.setPermissionMode(mode)
+            guard let self, self.generation == currentGeneration else { return }
+            if confirmed {
+                self.actionNotice = nil
+            } else {
+                self.actionNotice = "权限模式切换失败：CLI 未确认"
+                self.log(.warn, "claude", "权限模式切换失败：CLI 未确认（保持原权限模式）")
+            }
         }
     }
 
@@ -328,6 +368,11 @@ public final class ChatController: ObservableObject {
     /// 关闭可操作错误横幅。
     public func dismissActionableError() {
         actionableError = nil
+    }
+
+    /// 关闭操作失败横幅（中断/模型/权限模式未获 CLI 确认）。
+    public func dismissActionNotice() {
+        actionNotice = nil
     }
 
     /// 把 AppState 已写入会话的用户消息同步到内存消息流。

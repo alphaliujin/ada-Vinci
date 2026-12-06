@@ -10,6 +10,8 @@
 // - can_use_tool 请求后进程退出：未决权限被 prompting.cancel 撤回（fail closed）；
 // - 2MB stderr 不阻塞 stdout 事件；
 // - 运行中重复 start：向调用方发出 .failed("进程已在运行") 且不打断原进程；
+// - 控制命令（interrupt / set_model / set_permission_mode）返回 CLI 回执：
+//   未运行时 false，CLI 回 success 时 true；
 // - LineSplitter：跨块切行、CRLF 容忍、空行；
 // - JSONLineCodec：sortedKeys + 结尾换行、往返解析、非法输入返回 nil。
 //
@@ -352,6 +354,58 @@ final class ClaudeProcessServiceTests: XCTestCase {
         XCTAssertEqual(state, .running, "原进程应保持运行")
 
         try await withTimeout(.seconds(8)) { await service.stop() }
+    }
+
+    /// 未运行（idle / 已退出）时，三个控制命令返回 false（失败结果不再被静默丢弃）。
+    func testControlCommandsReturnFalseWhenNotRunning() async throws {
+        let service = ClaudeProcessService(prompting: FakePrompter())
+
+        let idleInterrupt = await service.interrupt()
+        let idleModel = await service.setModel("opus")
+        let idleMode = await service.setPermissionMode(.acceptEdits)
+        XCTAssertFalse(idleInterrupt, "未启动时 interrupt 应返回 false")
+        XCTAssertFalse(idleModel, "未启动时 set_model 应返回 false")
+        XCTAssertFalse(idleMode, "未启动时 set_permission_mode 应返回 false")
+
+        // 进程自然退出后同样返回 false。
+        let script = try makeScript("exit 0")
+        let recorder = EventRecorder()
+        await service.start(makeSpec(script: script), onEvent: { recorder.record($0) })
+        let stopped = await waitForEvent(recorder) { event in
+            if case .stateChanged(.stopped) = event { return true }
+            return false
+        }
+        XCTAssertNotNil(stopped, "脚本应立即退出")
+
+        let afterExit = await service.interrupt()
+        XCTAssertFalse(afterExit, "进程退出后 interrupt 应返回 false")
+        try await withTimeout(.seconds(3)) { await service.stop() }
+    }
+
+    /// 三个控制命令把 CLI 的 success 回执原样返回为 true。
+    /// 假 CLI 逐行读取 stdin 的 control_request，解析 request_id 后回写 success。
+    func testControlCommandsReturnCLIAck() async throws {
+        let script = try makeScript("""
+        while IFS= read -r line; do
+            id=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*"request_id":"\\([^"]*\\)".*/\\1/p')
+            printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s"}}\\n' "$id"
+        done
+        """)
+
+        let recorder = EventRecorder()
+        let service = ClaudeProcessService(prompting: FakePrompter(), interruptTimeout: 2)
+        await service.start(makeSpec(script: script), onEvent: { recorder.record($0) })
+
+        let interruptOK = try await withTimeout(.seconds(5)) { await service.interrupt() }
+        XCTAssertTrue(interruptOK, "interrupt 应返回 CLI 的成功回执")
+        let modelOK = try await withTimeout(.seconds(5)) { await service.setModel("opus") }
+        XCTAssertTrue(modelOK, "set_model 应返回 CLI 的成功回执")
+        let modeOK = try await withTimeout(.seconds(5)) {
+            await service.setPermissionMode(.acceptEdits)
+        }
+        XCTAssertTrue(modeOK, "set_permission_mode 应返回 CLI 的成功回执")
+
+        try await withTimeout(.seconds(5)) { await service.stop() }
     }
 
     /// 回归（Fix round 1）：会话 1 自然退出后立即重启，旧会话迟到的 stdout EOF

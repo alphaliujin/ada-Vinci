@@ -17,13 +17,17 @@ struct AdaControllerApp: App {
     /// 应用级状态；@StateObject 保证窗口重建时实例稳定。
     @StateObject private var appState: AppState
 
+    /// 退出协调：有活动工作时先停止 claude 子进程，再允许退出。
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate: AppDelegate
+
     /// 在 App 初始化（主线程）时创建状态并完成启动装配（幂等）。
     /// 放在 init 而不是视图 .task 中，保证「窗口出现即已就绪」，
-    /// 也避免启动装配对视图生命周期的依赖。
+    /// 也避免启动装配对视图生命周期的依赖；同时把状态注入 AppDelegate。
     @MainActor
     init() {
         let state = AppState()
         _appState = StateObject(wrappedValue: state)
+        appDelegate.appState = state
         state.start()
     }
 

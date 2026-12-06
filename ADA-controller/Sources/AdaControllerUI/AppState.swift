@@ -65,6 +65,8 @@ public final class AppState: ObservableObject {
     private var clientToken: String?
     /// start() 幂等守卫（窗口重建时可能被重复调用）。
     private var hasStarted = false
+    /// shutdown() 幂等守卫（applicationShouldTerminate 可能被重复触发）。
+    private var hasShutDown = false
     /// 记录「上次快照的 relay 状态」，用于只在状态切换时写日志。
     private var lastRelayState: RelayState?
 
@@ -267,8 +269,43 @@ public final class AppState: ObservableObject {
     }
 
     /// 退出应用。
+    /// 走 NSApplication.terminate：AppDelegate.applicationShouldTerminate 会先
+    /// 执行 shutdown()（有活动工作时），再允许进程退出。
     public func quit() {
         NSApplication.shared.terminate(nil)
+    }
+
+    // MARK: - 退出收尾
+
+    /// 是否有需要收尾的活动工作：会话进程正在启动/运行，或 relay 监控在运行。
+    /// AppDelegate 据此决定退出是立即完成（.terminateNow）还是先异步收尾。
+    public var hasActiveWork: Bool {
+        switch chatController.state {
+        case .starting, .running:
+            return true
+        case .idle, .stopped, .failed:
+            break
+        }
+        return monitor != nil
+    }
+
+    /// 退出前收尾（幂等、有界）：停止 claude 子进程与 relay 监控。
+    ///
+    /// 由 AppDelegate 在 `.terminateLater` 期间调用并等待完成后再回复系统。
+    /// 会话进程的 stop 内部为有界轮询（关 stdin → SIGTERM → SIGKILL，最长约
+    /// 7 秒）；监控停止是取消消费任务 + 异步关闭连接，不阻塞退出。
+    /// 重复调用（多次 ⌘Q）直接返回，绝不重复收尾。
+    public func shutdown() async {
+        guard !hasShutDown else { return }
+        hasShutDown = true
+        // 先撤掉权限流订阅，避免退出过程中再弹出权限 sheet。
+        permissionTask?.cancel()
+        permissionTask = nil
+        // 停止 claude 子进程：否则「退出」后它（连同 ada-mcp 与第二条 relay
+        // 连接）仍会跑完当前轮次，长时间远端工具调用可能持续数分钟。
+        await chatController.shutdown()
+        stopMonitor()
+        log(.info, "应用", "退出收尾完成：会话进程与 relay 监控已停止")
     }
 
     // MARK: - 权限

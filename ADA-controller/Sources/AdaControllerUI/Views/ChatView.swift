@@ -37,6 +37,15 @@ struct ChatView: View {
                 .padding(.top, 12)
             }
 
+            // 操作失败提示（中断/模型/权限模式未获 CLI 确认）：内联横幅，不阻塞输入。
+            if let notice = chat.actionNotice {
+                InlineBanner(kind: .warning, text: notice) {
+                    chat.dismissActionNotice()
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+            }
+
             transcript
 
             Divider()
