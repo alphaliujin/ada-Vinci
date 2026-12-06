@@ -27,7 +27,7 @@ func TestViewModelShowsHeaderStatusAndTraffic(t *testing.T) {
 	m.status = agent.Status{State: agent.StateConnected, AttachedCount: 1, BytesIn: 2048, BytesOut: 1024}
 	m.width, m.height = 100, 20
 	out := m.View()
-	for _, want := range []string{"agent-linux dev — box", "配置: /tmp/agent-linux.json",
+	for _, want := range []string{"agent-linux " + agent.Version + " — box", "配置: /tmp/agent-linux.json",
 		"中转连接: 已连接", "本地接入: 已接入（1）", "↑1.0 KiB", "↓2.0 KiB"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("缺少 %q:\n%s", want, out)

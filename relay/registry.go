@@ -36,7 +36,7 @@ func newMachineEntry(name string, sess *proto.Session, connID, remoteAddr string
 	return &machineEntry{
 		name:         name,
 		hostname:     ev.Hostname,
-		identity:     buildMachineID(remoteAddr, ev.PrivateIP, ev.Hostname),
+		identity:     buildMachineID(ev.PrivateIP, ev.Hostname),
 		osName:       ev.OS,
 		arch:         ev.Arch,
 		agentVersion: ev.AgentVersion,

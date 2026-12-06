@@ -68,7 +68,7 @@ relay 对通道做桥接（盲转发字节），仅解析 OPEN 的路由字段�
 - `machineName`：机器唯一名（默认主机名；`-name` 覆盖；relay 按 token 表校验归属）
 - `privateIP`：可选，agent/client 均可上报；本机私网 IPv4，relay 用于生成展示标识，不参与鉴权与路由
 - relay 为每条 client 连接生成展示标识 `client-<公网IP>-<主机名>[-<私网IP>]`，并发重名时追加 `-2`、`-3`…
-- relay 为每台 agent 生成展示标识 `<公网IP>-<主机名>（<私网IP>）`（私网 IP 未上报时省略括号段）；`machineName` 仍是路由键
+- relay 为每台 agent 生成展示标识 `<主机名>（<私网IP>）`（私网 IP 未上报时省略括号段）；`machineName` 仍是路由键
 - relay 成功 → 回 `{"type":"registered","protoVersion":1,"machineName":"web-server","attached":false}`
   （agent 重连后由 `attached` 恢复在场状态，§8）
 - 版本不兼容 → 回 `{"type":"error","code":"VERSION_MISMATCH","supported":[1]}` 并断开
