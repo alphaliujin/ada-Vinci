@@ -8,13 +8,29 @@ import (
 func TestRegisterEventJSON(t *testing.T) {
 	r := NewRegisterEvent("agent", "web-server")
 	r.Hostname, r.OS, r.Arch, r.AgentVersion = "web-01", "linux", "amd64", "0.1.0"
+	r.PrivateIP = "192.168.1.23"
 	b, err := json.Marshal(r)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"type":"register","protoVersion":1,"role":"agent","machineName":"web-server","hostname":"web-01","os":"linux","arch":"amd64","agentVersion":"0.1.0"}`
+	want := `{"type":"register","protoVersion":1,"role":"agent","machineName":"web-server","hostname":"web-01","os":"linux","arch":"amd64","agentVersion":"0.1.0","privateIP":"192.168.1.23"}`
 	if string(b) != want {
 		t.Fatalf("got  %s\nwant %s", b, want)
+	}
+}
+
+func TestRegisterEventOmitsEmptyPrivateIP(t *testing.T) {
+	r := NewRegisterEvent("client", "")
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m["privateIP"]; ok {
+		t.Fatalf("空 privateIP 不应出现在 JSON: %s", b)
 	}
 }
 

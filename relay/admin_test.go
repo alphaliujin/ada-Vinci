@@ -166,11 +166,8 @@ func TestAdminMachinesAndClients(t *testing.T) {
 	if err := json.Unmarshal(body, &cresp); err != nil {
 		t.Fatalf("clients JSON: %v（%s）", err, body)
 	}
-	if len(cresp.Clients) != 1 || !strings.HasPrefix(cresp.Clients[0].ID, "client-") {
+	if len(cresp.Clients) != 1 || cresp.Clients[0].ID != "client-127.0.0.1-unknown-host" {
 		t.Fatalf("clients = %+v", cresp.Clients)
-	}
-	if got := len(cresp.Clients[0].ID); got != len("client-")+16 {
-		t.Fatalf("client ID 长度 = %d, want %d", got, len("client-")+16)
 	}
 }
 

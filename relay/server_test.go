@@ -36,8 +36,25 @@ func TestClientRegister(t *testing.T) {
 	dialClient(t, r)
 
 	_, clients := r.srv.reg.Snapshot()
-	if len(clients) != 1 || !strings.HasPrefix(clients[0].ID, "client-") {
+	if len(clients) != 1 || clients[0].ID != "client-127.0.0.1-unknown-host" {
 		t.Fatalf("client 快照异常: %+v", clients)
+	}
+}
+
+func TestClientRegisterIdentity(t *testing.T) {
+	r := startRelay(t, nil)
+	sess := dialRaw(t, r, "/client", testClientToken, proto.RoleInitiator)
+	ev := proto.NewRegisterEvent(roleClient, "")
+	ev.Hostname = "alpha-macbook.local"
+	ev.PrivateIP = "192.168.1.23"
+	sendEvent(t, sess, ev)
+	if got := waitEvent(t, sess); got["type"] != "registered" {
+		t.Fatalf("期望 registered，得到 %v", got)
+	}
+	_, clients := r.srv.reg.Snapshot()
+	want := "client-127.0.0.1-alpha-macbook.local-192.168.1.23"
+	if len(clients) != 1 || clients[0].ID != want {
+		t.Fatalf("clients = %+v, want ID %q", clients, want)
 	}
 }
 

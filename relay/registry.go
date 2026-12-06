@@ -2,6 +2,7 @@ package main
 
 import (
 	"sort"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -211,10 +212,22 @@ func (r *Registry) Machine(name string) *machineEntry {
 	return r.machines[name]
 }
 
-func (r *Registry) AddClient(c *clientEntry) {
+// AddClient 登记客户端连接；基础标识已被占用时依次追加 -2、-3… 后缀。
+// 返回最终分配的 ID，并写回 c.id。
+func (r *Registry) AddClient(c *clientEntry) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.clients[c.id] = c
+	base := c.id
+	id := base
+	for n := 2; ; n++ {
+		if _, exists := r.clients[id]; !exists {
+			break
+		}
+		id = base + "-" + strconv.Itoa(n)
+	}
+	c.id = id
+	r.clients[id] = c
+	return id
 }
 
 func (r *Registry) RemoveClient(id string) {

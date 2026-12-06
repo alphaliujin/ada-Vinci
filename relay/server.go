@@ -308,7 +308,7 @@ func (s *Server) awaitRegister(sess *proto.Session, role, tokenMachine, connID, 
 			}
 		}()
 	} else {
-		entry := newClientEntry("client-"+randomID(), sess, remoteAddr)
+		entry := newClientEntry(buildClientID(remoteAddr, ev.Hostname, ev.PrivateIP), sess, remoteAddr)
 		s.reg.AddClient(entry)
 		cs.entry = entry
 		s.notifyState()

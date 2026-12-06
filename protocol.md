@@ -66,6 +66,8 @@ relay 对通道做桥接（盲转发字节），仅解析 OPEN 的路由字段�
 
 - `role`：`"agent"` 或 `"client"`（client 的其余字段可省略）
 - `machineName`：机器唯一名（默认主机名；`-name` 覆盖；relay 按 token 表校验归属）
+- `privateIP`：可选，仅 client；本机私网 IPv4，relay 用于生成客户端展示标识，不参与鉴权与路由
+- relay 为每条 client 连接生成展示标识 `client-<公网IP>-<主机名>[-<私网IP>]`，并发重名时追加 `-2`、`-3`…
 - relay 成功 → 回 `{"type":"registered","protoVersion":1,"machineName":"web-server","attached":false}`
   （agent 重连后由 `attached` 恢复在场状态，§8）
 - 版本不兼容 → 回 `{"type":"error","code":"VERSION_MISMATCH","supported":[1]}` 并断开
@@ -114,10 +116,11 @@ client → relay 方向（relay 消费 `target` 后转发其余字段给 agent�
 relay → agent，channel 0 EVENT：
 
 ```json
-{"type":"attach","client":"client-7f3a","channels":1}
-{"type":"detach","client":"client-7f3a"}
+{"type":"attach","client":"client-203.0.113.5-alpha-macbook.local-192.168.1.23","channels":1}
+{"type":"detach","client":"client-203.0.113.5-alpha-macbook.local-192.168.1.23"}
 ```
 
+- `client`：relay 生成的客户端展示标识（格式见 §5）
 - 该机器**第一条**桥接通道建立 → attach；**最后一条**桥接通道关闭 → detach
 - `attached`/`attach`/`detach` 三者共同定义 agent UI 的「本地已接入」状态
 

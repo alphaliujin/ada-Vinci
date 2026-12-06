@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -175,5 +176,42 @@ func TestRegistryConcurrentAttachDetach(t *testing.T) {
 	wg.Wait()
 	if s := m.snapshot(); s.Channels != 0 {
 		t.Fatalf("计数未归零: %d", s.Channels)
+	}
+}
+
+func TestAddClientAssignsUniqueIDs(t *testing.T) {
+	r := NewRegistry()
+	base := "client-203.0.113.5-mac-192.168.1.23"
+	if got := r.AddClient(newClientEntry(base, nil, "203.0.113.5:1")); got != base {
+		t.Fatalf("第一个 ID = %q, want %q", got, base)
+	}
+	c2 := newClientEntry(base, nil, "203.0.113.5:2")
+	if got := r.AddClient(c2); got != base+"-2" {
+		t.Fatalf("第二个 ID = %q, want %q", got, base+"-2")
+	}
+	if c2.id != base+"-2" {
+		t.Fatalf("条目 ID 未写回: %q", c2.id)
+	}
+	r.RemoveClient(base)
+	if got := r.AddClient(newClientEntry(base, nil, "203.0.113.5:3")); got != base {
+		t.Fatalf("重连应恢复基础 ID，得到 %q", got)
+	}
+}
+
+func TestAddClientConcurrentIDsAreUnique(t *testing.T) {
+	r := NewRegistry()
+	base := "client-203.0.113.5-mac"
+	const n = 3
+	ids := make(chan string, n)
+	for i := 0; i < n; i++ {
+		go func() { ids <- r.AddClient(newClientEntry(base, nil, "x")) }()
+	}
+	seen := map[string]bool{}
+	for i := 0; i < n; i++ {
+		seen[<-ids] = true
+	}
+	want := map[string]bool{base: true, base + "-2": true, base + "-3": true}
+	if !reflect.DeepEqual(seen, want) {
+		t.Fatalf("并发 ID = %v, want %v", seen, want)
 	}
 }
