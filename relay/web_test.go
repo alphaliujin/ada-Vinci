@@ -18,7 +18,7 @@ func TestDashboardServed(t *testing.T) {
 	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
 		t.Fatalf("Content-Type = %q", ct)
 	}
-	for _, want := range []string{"EventSource", "/api/events", "/api/machines", "m.identity"} {
+	for _, want := range []string{"EventSource", "/api/events", "/api/machines", "m.identity", "被控（agents）", "控制端（Controller）"} {
 		if !bytes.Contains(body, []byte(want)) {
 			t.Errorf("页面缺少 %q", want)
 		}
