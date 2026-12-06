@@ -23,6 +23,9 @@ func TestDashboardServed(t *testing.T) {
 			t.Errorf("页面缺少 %q", want)
 		}
 	}
+	if !bytes.Contains(body, []byte("isLoopback")) {
+		t.Error("页面缺少公网踢人按钮显隐逻辑")
+	}
 
 	// 未知路径 404（{$} 精确匹配 "/"）
 	resp, _ = adminReq(t, r, http.MethodGet, "/nope", "", nil, "")

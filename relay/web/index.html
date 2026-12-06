@@ -43,6 +43,7 @@ button.danger:hover { background: #4a2626; border-color: #7a3a3a; }
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
+const isLoopback = ["127.0.0.1", "localhost", "::1", "[::1]"].includes(location.hostname);
 let es = null;
 
 function esc(s) {
@@ -62,7 +63,8 @@ function secs(n) {
 
 function renderMachines(ms) {
   if (!ms.length) { $("machines").innerHTML = '<div class="empty">无机器在线</div>'; return; }
-  let h = "<table><tr><th>名称</th><th>系统</th><th>版本</th><th>地址</th><th>已连</th><th>心跳</th><th>入/出</th><th>通道</th><th></th></tr>";
+  let h = "<table><tr><th>名称</th><th>系统</th><th>版本</th><th>地址</th><th>已连</th><th>心跳</th><th>入/出</th><th>通道</th>"
+    + (isLoopback ? "<th></th>" : "") + "</tr>";
   for (const m of ms) {
     h += "<tr>"
       + "<td>" + esc(m.name) + "</td>"
@@ -73,7 +75,7 @@ function renderMachines(ms) {
       + "<td>" + secs(m.lastPongAgoSec) + "前</td>"
       + "<td>" + fmtBytes(m.bytesToAgent) + " / " + fmtBytes(m.bytesToClient) + "</td>"
       + "<td>" + m.channels + "</td>"
-      + '<td><button class="danger" data-kick="' + esc(m.name) + '">踢下线</button></td>'
+      + (isLoopback ? '<td><button class="danger" data-kick="' + esc(m.name) + '">踢下线</button></td>' : "")
       + "</tr>";
   }
   $("machines").innerHTML = h + "</table>";
