@@ -39,6 +39,17 @@ fail() {
   exit 1
 }
 
+# 断言最终分发的 Mach-O 已启用硬化运行时（公证的硬性前提）。
+assert_runtime() {
+  local label="$1" binary="$2" info
+  [[ -f "$binary" ]] || fail "$label 不存在：$binary"
+  info="$(codesign -d --verbose=4 "$binary" 2>&1 || true)"
+  if ! grep -q 'flags=.*runtime' <<<"$info"; then
+    fail "$label 未启用 hardened runtime（发布/公证要求 --options runtime）：$binary"
+  fi
+  echo "    $label：hardened runtime 已启用"
+}
+
 echo "==> 检查工具链"
 command -v xcodegen >/dev/null 2>&1 || fail "需要 xcodegen（brew install xcodegen）"
 command -v xcodebuild >/dev/null 2>&1 || fail "需要 xcodebuild（安装 Xcode 并运行 xcode-select）"
@@ -111,6 +122,15 @@ EOF
     -exportOptionsPlist "$EXPORT_OPTIONS"
   EXPORTED_APP="$EXPORT_DIR/ADA-controller.app"
   [[ -d "$EXPORTED_APP" ]] || fail "导出后未找到 App：$EXPORTED_APP"
+
+  # exportArchive 会按 target 的签名设置重新签名导出产物。Release 已启用
+  # ENABLE_HARDENED_RUNTIME，但为防止导出环节覆盖归档中的签名选项，这里对
+  # 导出产物再按 helper → App 顺序重签一次，确保最终分发物带硬化运行时。
+  EXPORTED_HELPER="$EXPORTED_APP/Contents/Helpers/ada-mcp"
+  [[ -f "$EXPORTED_HELPER" ]] || fail "导出产物缺少 ada-mcp helper：$EXPORTED_HELPER"
+  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID" "$EXPORTED_HELPER"
+  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID" "$EXPORTED_APP"
+
   ditto "$EXPORTED_APP" "$APP"
   [[ -d "$APP" ]] || fail "复制导出产物失败：$APP"
 else
@@ -141,6 +161,12 @@ APP_BINARY="$APP/Contents/MacOS/ADA-controller"
 APP_HELPER="$APP/Contents/Helpers/ada-mcp"
 check_archs "ADA-controller" "$APP_BINARY"
 check_archs "ada-mcp" "$APP_HELPER"
+
+if [[ -n "${DEVELOPER_ID:-}" ]]; then
+  echo "==> 校验 hardened runtime（Developer ID 发布要求）"
+  assert_runtime "ADA-controller" "$APP_BINARY"
+  assert_runtime "ada-mcp" "$APP_HELPER"
+fi
 
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \
   "$APP/Contents/Info.plist")"

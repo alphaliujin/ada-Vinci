@@ -100,6 +100,21 @@ check_archs() {
 check_archs "主程序" "$MAIN_BINARY"
 check_archs "ada-mcp helper" "$HELPER"
 
+# 硬化运行时检查（Developer ID 签名时执行；ad-hoc 自构建不要求）。
+check_runtime() {
+  local label="$1" binary="$2" info
+  if [[ ! -f "$binary" ]]; then
+    bad "$label 二进制不存在，无法检查 hardened runtime"
+    return
+  fi
+  info="$(codesign -d --verbose=4 "$binary" 2>&1 || true)"
+  if grep -q 'flags=.*runtime' <<<"$info"; then
+    ok "$label hardened runtime 已启用"
+  else
+    bad "$label 未启用 hardened runtime（公证产物要求 runtime）"
+  fi
+}
+
 # 3. Info.plist 关键字段
 if [[ -f "$INFO_PLIST" ]]; then
   BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \
@@ -139,13 +154,15 @@ fi
 
 if grep -q 'Authority=Developer ID Application' <<<"$CODESIGN_INFO"; then
   ok "签名类型：Developer ID Application"
+  check_runtime "主程序" "$MAIN_BINARY"
+  check_runtime "ada-mcp helper" "$HELPER"
   if SPCTL_OUT="$(spctl --assess -vv "$APP" 2>&1)"; then
     ok "Gatekeeper 评估通过：$(tr '\n' ' ' <<<"$SPCTL_OUT")"
   else
     bad "Gatekeeper 评估失败（可能未公证）：$(tr '\n' ' ' <<<"$SPCTL_OUT")"
   fi
 else
-  echo "  [--]   签名类型：ad-hoc (not notarized)，跳过 spctl 评估"
+  echo "  [--]   签名类型：ad-hoc (not notarized)，跳过 spctl 与 hardened runtime 检查"
 fi
 
 # 5. 汇总

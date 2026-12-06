@@ -67,6 +67,10 @@ targets:
     settings:
       base:
         PRODUCT_NAME: ada-mcp
+        ENABLE_HARDENED_RUNTIME: NO
+      configs:
+        Release:
+          ENABLE_HARDENED_RUNTIME: YES
   # 应用主目标。helper 以「不链接、仅拷贝」的方式嵌入 Contents/Helpers。
   AdaControllerApp:
     type: application
@@ -101,6 +105,9 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_APP_SANDBOX: NO
         ENABLE_HARDENED_RUNTIME: NO
+      configs:
+        Release:
+          ENABLE_HARDENED_RUNTIME: YES
   # 核心层单元测试。骨架阶段仅覆盖版本常量，后续任务补充完整测试。
   AdaControllerCoreTests:
     type: bundle.unit-test

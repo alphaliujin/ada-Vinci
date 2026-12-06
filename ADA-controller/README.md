@@ -192,7 +192,8 @@ cd ADA-controller
    - 设置 `DEVELOPER_ID`（钥匙串中的 Developer ID Application 身份，例如
      `"Developer ID Application: Your Name (TEAMID)"`）：先用同一身份、硬化运行时
      （`--options runtime`）与时间戳重签嵌套的 `ada-mcp`，再重签 App，然后用
-     `ExportOptions.plist`（`method=developer-id`）导出；
+     `ExportOptions.plist`（`method=developer-id`）导出；导出产物会再次按
+     helper → App 顺序重签并断言 runtime，避免导出环节丢失签名选项；
 4. 输出：
    - `../dist/ADA-controller.app`
    - `../dist/ADA-controller-<version>-universal.zip`
@@ -216,9 +217,9 @@ Developer ID 路径要求钥匙串中已安装对应证书，并且能访问 App
 
 `verify-app.sh` 检查：包与主可执行文件、helper 存在且可执行、App/helper 双架构、
 `CFBundleIdentifier` 为 `com.ada-vinci.ADA-controller`、`LSMinimumSystemVersion`
-以 `14.` 开头、`codesign --verify --deep --strict`，并在签名来自 Developer ID 时
-运行 `spctl --assess -vv`；ad-hoc 产物会明确报告 `ad-hoc (not notarized)`。
-任一检查失败则退出码为 1。
+以 `14.` 开头、`codesign --verify --deep --strict`；签名来自 Developer ID 时还会
+检查主程序与 helper 的 hardened runtime 并运行 `spctl --assess -vv`；ad-hoc 产物
+会明确报告 `ad-hoc (not notarized)`。任一检查失败则退出码为 1。
 
 ## 公证（Notarization）
 
