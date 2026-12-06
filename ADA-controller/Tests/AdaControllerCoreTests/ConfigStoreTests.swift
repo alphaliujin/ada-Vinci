@@ -76,7 +76,9 @@ final class ConfigStoreTests: XCTestCase {
                 effort: "high",
                 permissionMode: .acceptEdits,
                 remoteToolsRequireApproval: true,
-                environment: ["ANTHROPIC_BASE_URL": "https://gateway.example"],
+                // 环境变量的「值」不落盘（设计文档 §6.8），往返只比较键；
+                // 值的持久化语义见 testEnvironmentValuesNotPersistedOnlyKeys。
+                environment: ["ANTHROPIC_BASE_URL": ""],
                 customSystemPrompt: "只回答与设备管理相关的问题。",
                 inheritUserSettings: false,
                 workspacePath: "/tmp/ada-workspace"
@@ -90,6 +92,37 @@ final class ConfigStoreTests: XCTestCase {
 
             let loaded = try store.load()
             XCTAssertEqual(loaded, config)
+        }
+    }
+
+    func testEnvironmentValuesNotPersistedOnlyKeys() throws {
+        try withTempSupport { _ in
+            let store = ConfigStore(url: AppPaths.configURL)
+            let config = AppConfig(environment: [
+                "ANTHROPIC_AUTH_TOKEN": "super-secret-value",
+                "ANTHROPIC_BASE_URL": "https://gateway.example",
+            ])
+            try store.save(config)
+
+            // 设计文档 §6.8：键名存 config，值绝不写入 config.json。
+            let fileText = try String(contentsOf: AppPaths.configURL, encoding: .utf8)
+            XCTAssertFalse(fileText.contains("super-secret-value"),
+                           "环境变量的值绝不能出现在 config.json 中")
+            XCTAssertFalse(fileText.contains("gateway.example"),
+                           "环境变量的值绝不能出现在 config.json 中")
+
+            let object = try JSONSerialization.jsonObject(with: Data(fileText.utf8))
+            let json = try XCTUnwrap(object as? [String: Any],
+                                     "config.json 应为 JSON 对象")
+            XCTAssertEqual(json["environmentKeys"] as? [String],
+                           ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"],
+                           "应只写入排序后的 environmentKeys 键名")
+            XCTAssertNil(json["environment"], "不得写入 environment 对象或任何值")
+
+            // 重新加载时保留键名，值一律为空串，运行期再由 Keychain 注入。
+            let loaded = try store.load()
+            XCTAssertEqual(loaded.environment,
+                           ["ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_BASE_URL": ""])
         }
     }
 

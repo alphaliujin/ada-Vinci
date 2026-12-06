@@ -7,7 +7,8 @@
 // 设计要点：
 // - init(from:) 对每个字段使用 decodeIfPresent，字段缺失时回落到文档化
 //   默认值，因此旧版本或手写的部分 JSON 可以直接加载；
-// - 编码使用编译器合成的 Encodable 实现（全部字段都会写出）；
+// - 编解码显式实现：环境变量只持久化键名（environmentKeys，排序后），
+//   值绝不写入 config.json（设计文档 §6.8），运行期由 Keychain 注入；
 // - 纯值类型：无 I/O、无 UI；校验规则见 ConfigStore.validate(_:)。
 
 import Foundation
@@ -41,7 +42,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var permissionMode: PermissionMode
     /// 远程 MCP 工具是否逐次要求确认；默认 false（自动放行）。
     public var remoteToolsRequireApproval: Bool
-    /// 传给 claude 的额外环境变量（键与值）。
+    /// 传给 claude 的额外环境变量（运行期字典）。
+    /// 持久化时只写键名（environmentKeys），值只从 Keychain 读取，绝不落盘。
     public var environment: [String: String]
     /// 追加到系统提示末尾的自定义内容。
     public var customSystemPrompt: String?
@@ -77,11 +79,16 @@ public struct AppConfig: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case relayURL, machines, claudeBinaryPath, model, effort, permissionMode
-        case remoteToolsRequireApproval, environment, customSystemPrompt
+        case remoteToolsRequireApproval
+        /// 仅键名；环境变量的值不写入配置文件（设计文档 §6.8）。
+        case environmentKeys
+        case customSystemPrompt
         case inheritUserSettings, workspacePath
     }
 
     /// 自定义解码：字段缺失时使用文档化默认值，兼容部分/旧版 JSON。
+    /// 环境变量只读取键名，值一律置为空串，运行期再由 Keychain 注入；
+    /// 不兼容旧的 environment 对象（值从不来自磁盘）。
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         relayURL = try container.decodeIfPresent(String.self, forKey: .relayURL)
@@ -94,12 +101,34 @@ public struct AppConfig: Codable, Equatable, Sendable {
                                                        forKey: .permissionMode) ?? .ask
         remoteToolsRequireApproval = try container.decodeIfPresent(
             Bool.self, forKey: .remoteToolsRequireApproval) ?? false
-        environment = try container.decodeIfPresent([String: String].self,
-                                                    forKey: .environment) ?? [:]
+        let environmentKeys = try container.decodeIfPresent([String].self,
+                                                            forKey: .environmentKeys) ?? []
+        // 用 reduce 而不是 Dictionary(uniqueKeysWithValues:)，避免手写配置中
+        // 重复键导致运行时崩溃。
+        environment = environmentKeys.reduce(into: [:]) { result, key in
+            result[key] = ""
+        }
         customSystemPrompt = try container.decodeIfPresent(String.self,
                                                            forKey: .customSystemPrompt)
         inheritUserSettings = try container.decodeIfPresent(Bool.self,
                                                             forKey: .inheritUserSettings) ?? true
         workspacePath = try container.decodeIfPresent(String.self, forKey: .workspacePath)
+    }
+
+    /// 自定义编码：环境变量只写排序后的键名（environmentKeys），
+    /// 绝不写出 environment 对象或任何值（设计文档 §6.8）。
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(relayURL, forKey: .relayURL)
+        try container.encode(machines, forKey: .machines)
+        try container.encodeIfPresent(claudeBinaryPath, forKey: .claudeBinaryPath)
+        try container.encodeIfPresent(model, forKey: .model)
+        try container.encodeIfPresent(effort, forKey: .effort)
+        try container.encode(permissionMode, forKey: .permissionMode)
+        try container.encode(remoteToolsRequireApproval, forKey: .remoteToolsRequireApproval)
+        try container.encode(environment.keys.sorted(), forKey: .environmentKeys)
+        try container.encodeIfPresent(customSystemPrompt, forKey: .customSystemPrompt)
+        try container.encode(inheritUserSettings, forKey: .inheritUserSettings)
+        try container.encodeIfPresent(workspacePath, forKey: .workspacePath)
     }
 }
