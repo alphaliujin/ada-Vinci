@@ -1,9 +1,12 @@
 package main
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -220,5 +223,42 @@ func TestAdminKick(t *testing.T) {
 	resp, _ = adminReq(t, r, http.MethodPost, "/api/machines/nope/kick", testAdminToken, nil, "")
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("未知机器 kick = %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestLoginCookieSecureOnlyUnderTLS(t *testing.T) {
+	cfg := testConfig()
+	cfg.applyDefaults()
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	tlsState := tls.ConnectionState{}
+
+	login := func(overTLS bool) *http.Cookie {
+		req := httptest.NewRequest(http.MethodPost, "/api/login",
+			strings.NewReader(`{"token":"`+testAdminToken+`"}`))
+		if overTLS {
+			req.TLS = &tlsState
+		}
+		rec := httptest.NewRecorder()
+		srv.handleLogin(rec, req)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("登录状态码 = %d, want 204", rec.Code)
+		}
+		for _, c := range rec.Result().Cookies() {
+			if c.Name == adminCookieName {
+				return c
+			}
+		}
+		t.Fatal("登录响应未携带 cookie")
+		return nil
+	}
+
+	if c := login(true); !c.Secure {
+		t.Fatal("TLS 下 cookie 应带 Secure")
+	}
+	if c := login(false); c.Secure {
+		t.Fatal("非 TLS 下 cookie 不应带 Secure")
 	}
 }
