@@ -2,14 +2,20 @@
 // 输入区：多行编辑器 + 发送/停止按钮 + 模型/effort/关注机器工具条（设计文档 §7.2）。
 //
 // 交互约定：
-// - TextEditor 高度随行数在 1–8 行之间增长（按换行与近似折行估算）；
-// - ⌘↩ 发送（按钮 keyboardShortcut），进程运行中额外显示停止按钮（interrupt）；
+// - 编辑器高度随行数在 1–8 行之间增长（按换行与近似折行估算）；
+// - 回车直接发送，⇧回车插入换行；输入法组字期间回车先确认候选词；
+// - 进程运行中额外显示停止按钮（interrupt）；
 // - 模型菜单：会话内即时切换（控制通道 set_model）；
 // - effort 菜单：标注「下一会话」，写入配置、下次启动生效；
 // - 关注机器：从 config.machines 选择，随用户消息写入 CLI；
 // - 进程非 running 时编辑器与发送禁用，下方以文案解释原因（不弹阻塞 alert）。
+//
+// 编辑器为何不用 SwiftUI TextEditor：TextEditor 把裸 Return 直接交给底层
+// NSTextView 的按键绑定，`.onKeyPress` 无法稳定拦截；包装 NSTextView 后可在
+// keyDown 阶段先于文本系统处理 Return，行为确定且不影响输入法组字。
 
 import SwiftUI
+import AppKit
 import AdaControllerCore
 
 /// 聊天输入区。
@@ -17,8 +23,6 @@ struct ComposerView: View {
     @ObservedObject var chat: ChatController
     @EnvironmentObject private var appState: AppState
     @Binding var draft: String
-
-    @FocusState private var isFocused: Bool
 
     /// 可选模型（与 CLI 常见模型别名一致）。
     private let modelOptions = ["sonnet", "opus", "haiku", "fable"]
@@ -68,7 +72,7 @@ struct ComposerView: View {
         }
         switch chat.state {
         case .running:
-            return "输入消息，⌘↩ 发送"
+            return "输入消息，回车发送；⇧回车换行"
         case .starting:
             return "正在启动 Claude…"
         case .failed, .stopped, .idle:
@@ -78,12 +82,10 @@ struct ComposerView: View {
 
     private var editor: some View {
         ZStack(alignment: .topLeading) {
-            TextEditor(text: $draft)
-                .font(.body)
-                .scrollContentBackground(.hidden)
-                .focused($isFocused)
+            ComposerTextEditor(text: $draft,
+                               isEditable: canType,
+                               onSubmit: handleReturnKey)
                 .frame(height: editorHeight)
-                .disabled(!canType)
             if draft.isEmpty {
                 Text(placeholder)
                     .font(.body)
@@ -116,7 +118,7 @@ struct ComposerView: View {
             .buttonStyle(.borderless)
             .keyboardShortcut(.return, modifiers: .command)
             .disabled(!canSend)
-            .help("发送（⌘↩）")
+            .help("发送（回车；⇧回车换行）")
 
             if chat.state.isRunning {
                 Button {
@@ -139,6 +141,15 @@ struct ComposerView: View {
         if appState.send(draft) {
             draft = ""
         }
+    }
+
+    /// 裸回车：能发送就发送并吞掉按键；草稿为空时也吞掉，避免插入空行。
+    /// 带修饰键的回车（⇧/⌥/⌘/⌃）不会走到这里，由文本系统保留默认换行语义。
+    private func handleReturnKey() -> Bool {
+        if canSend {
+            send()
+        }
+        return true
     }
 
     // MARK: - 工具条
@@ -244,6 +255,123 @@ struct ComposerView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+        }
+    }
+}
+
+// MARK: - 输入区编辑器
+
+/// 包装 NSTextView 的多行编辑器：裸回车发送，⇧回车换行。
+///
+/// - keyDown 先于文本系统拿到 Return：无修饰键且不在输入法组字中
+///   （hasMarkedText）时调用 onSubmit，返回 true 即吞掉按键，不再插入换行；
+/// - 带修饰键的 Return 与组字中的 Return 全部交回文本系统，保留原生语义；
+/// - 滚动视图在 layout 中把文本视图宽度对齐可见区、高度至少铺满可见区，
+///   点击编辑框任意位置都能聚焦（与 SwiftUI TextEditor 的行为一致）。
+private struct ComposerTextEditor: NSViewRepresentable {
+    @Binding var text: String
+    /// 进程非 running 时设为 false（不可编辑）。
+    var isEditable: Bool
+    /// 返回 true 表示按键已处理，不再插入换行。
+    var onSubmit: @MainActor () -> Bool
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(text: $text)
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let textView = SubmitOnReturnTextView(frame: .zero)
+        textView.delegate = context.coordinator
+        textView.font = .preferredFont(forTextStyle: .body)
+        textView.textColor = .textColor
+        textView.insertionPointColor = .textColor
+        textView.drawsBackground = false
+        textView.isRichText = false
+        textView.allowsUndo = true
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.focusRingType = .none
+        textView.textContainerInset = NSSize(width: 0, height: 6)
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainer?.containerSize = NSSize(width: 0,
+                                                       height: CGFloat.greatestFiniteMagnitude)
+        textView.setAccessibilityLabel("消息输入框")
+        textView.onSubmit = onSubmit
+
+        let scrollView = ComposerScrollView(frame: .zero)
+        scrollView.documentView = textView
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.drawsBackground = false
+        scrollView.borderType = .noBorder
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        guard let textView = scrollView.documentView as? SubmitOnReturnTextView else { return }
+        context.coordinator.text = $text
+        textView.onSubmit = onSubmit
+        textView.isEditable = isEditable
+        // 只在外部改动草稿（发送清空、示例填入）时回写，避免打断正在输入的光标。
+        if textView.string != text {
+            textView.string = text
+            textView.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var text: Binding<String>
+
+        init(text: Binding<String>) {
+            self.text = text
+        }
+
+        func textDidChange(_ notification: Notification) {
+            guard let textView = notification.object as? NSTextView else { return }
+            text.wrappedValue = textView.string
+        }
+    }
+
+    /// 在按键绑定之前截获裸 Return；其余情况保持 NSTextView 的原生行为。
+    final class SubmitOnReturnTextView: NSTextView {
+        var onSubmit: (@MainActor () -> Bool)?
+
+        override func keyDown(with event: NSEvent) {
+            let isReturn = event.keyCode == 36 || event.keyCode == 76
+            let modifiers: NSEvent.ModifierFlags = [.shift, .option, .command, .control]
+            if isReturn,
+               event.modifierFlags.intersection(modifiers).isEmpty,
+               !hasMarkedText(),
+               onSubmit?() == true {
+                return
+            }
+            super.keyDown(with: event)
+        }
+    }
+
+    /// 让文本视图随滚动视图布局：宽度跟随可见区，高度不小于可见区。
+    final class ComposerScrollView: NSScrollView {
+        override func layout() {
+            super.layout()
+            guard let textView = documentView else { return }
+            let visibleSize = contentSize
+            var frame = textView.frame
+            var changed = false
+            if abs(frame.width - visibleSize.width) > 0.5 {
+                frame.size.width = visibleSize.width
+                changed = true
+            }
+            if frame.height < visibleSize.height {
+                frame.size.height = visibleSize.height
+                changed = true
+            }
+            if changed {
+                textView.frame = frame
+            }
+            (textView as? NSTextView)?.minSize = NSSize(width: 0, height: visibleSize.height)
         }
     }
 }
