@@ -9,6 +9,8 @@ Universal 二进制）。它通过 ada-relay 监控被控机器状态，并在�
 - 连接：App 自己维持一条 relay client 连接（状态监控与机器探活）。
 - 会话：`claude` 子进程使用 `--print --input-format stream-json
   --output-format stream-json` 常驻，stdin 写入用户轮次，stdout 逐行读取事件。
+- 会话管理：历史会话可随时打开并 `--resume` 恢复；侧栏右键或聊天页工具栏可删除
+  会话（二次确认后删除转录文件与该会话的 MCP 配置，不可恢复）。
 - 远程工具：随包 helper `Contents/Helpers/ada-mcp` 是 stdio MCP server，
   Claude 通过 `--mcp-config` 加载；helper 自己再维持一条独立的 relay 连接执行工具调用。
 - 权限：Claude 的 `can_use_tool` 请求经 stdio 控制通道回到 App，弹原生确认框；

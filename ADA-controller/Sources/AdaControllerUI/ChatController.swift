@@ -80,6 +80,12 @@ public final class ChatController: ObservableObject {
     private var saveTask: Task<Void, Never>?
     /// 会话代际：每次 begin 递增，旧会话的迟到事件据此丢弃。
     private var generation = 0
+    /// 最近一次 begin 请求的目标会话 id（在首个 await 之前同步写入）。
+    /// AppState 删除会话时据此判断控制器是否正为被删会话启动，
+    /// 避免误伤「正在切换到另一个会话」的在途 begin。
+    public private(set) var requestedSessionID: UUID?
+    /// 已请求删除的会话 id：其迟到的 persistNow 被丢弃，避免删除后的文件被写回。
+    private var deletionSuppressedIDs: Set<UUID> = []
     /// 进程事件桥的写入端：service 线程同步 yield，消费者在主线程顺序应用，
     /// 保证 reducer 收到的事件严格按 CLI 输出顺序（避免多 Task 乱序）。
     private var eventContinuation: AsyncStream<ClaudeProcessEvent>.Continuation?
@@ -121,6 +127,7 @@ public final class ChatController: ObservableObject {
         // 0. 先递增代际：此后旧进程的任何迟到事件都会被本轮 begin 丢弃。
         generation += 1
         let currentGeneration = generation
+        requestedSessionID = session.id
 
         // 关闭旧事件桥（旧 service 的后续输出直接丢弃，不再触达 UI）。
         eventContinuation?.finish()
@@ -413,10 +420,53 @@ public final class ChatController: ObservableObject {
         }
     }
 
+    /// 删除会话前的同步准备。
+    ///
+    /// 总是压制该会话的后续落盘（删除后任何迟到的保存都不能把文件写回）；
+    /// 仅当控制器当前目标就是该会话时才递增代际，使仍在准备阶段的 begin 作废。
+    /// 若另有 begin 正在切换到别的会话，代际保持不变，不打断这次切换。
+    public func prepareForDeletion(of id: UUID) {
+        deletionSuppressedIDs.insert(id)
+        if requestedSessionID == id {
+            generation += 1
+        }
+    }
+
+    /// 删除失败时恢复落盘（进程已停止，会话仍可重新打开或重试删除）。
+    public func cancelPreparedDeletion(of id: UUID) {
+        deletionSuppressedIDs.remove(id)
+    }
+
+    /// 清空当前会话的全部发布状态（删除会话成功后由 AppState 调用）。
+    /// 不写盘：转录文件此时已删除，任何迟到的保存都不应再把它写回。
+    public func reset() {
+        generation += 1
+        saveTask?.cancel()
+        saveTask = nil
+        eventContinuation?.finish()
+        eventContinuation = nil
+        eventTask?.cancel()
+        eventTask = nil
+        activeSession = nil
+        requestedSessionID = nil
+        messages = []
+        streamingText = ""
+        streamingThinking = ""
+        toolProgress = [:]
+        rawEvents = []
+        focusMachine = nil
+        actionableError = nil
+        actionNotice = nil
+        model = nil
+        reducer = ChatEventReducer()
+        state = .idle
+    }
+
     /// 立即把当前会话写入 TranscriptStore，并通知 AppState。
     /// 会话文件 = 最新消息 + updatedAt + CLI session id + 最近一次 result 汇总。
     public func persistNow() {
-        guard var session = activeSession else { return }
+        guard var session = activeSession,
+              !deletionSuppressedIDs.contains(session.id) else { return }
         session.messages = messages
         session.updatedAt = Date()
         if let result = reducer.lastResult {

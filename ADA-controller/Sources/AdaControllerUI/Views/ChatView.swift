@@ -62,6 +62,16 @@ struct ChatView: View {
                 .help("查看 claude 原始事件（最近 500 条）")
                 .disabled(chat.rawEvents.isEmpty)
             }
+
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    appState.sessionPendingDeletion = appState.activeSession
+                } label: {
+                    Label("删除会话", systemImage: "trash")
+                }
+                .help("删除当前会话（聊天记录将从本机删除，无法恢复）")
+                .disabled(appState.activeSession == nil)
+            }
         }
         .sheet(isPresented: $showRawEvents) {
             RawEventsView(lines: chat.rawEvents)

@@ -37,6 +37,9 @@ public final class AppState: ObservableObject {
     /// 待用户确认的权限请求（sheet 数据源）；由 PermissionCoordinator 的
     /// updates() 流驱动。声明为可写以支持 `.sheet(item:)` 的展示生命周期绑定。
     @Published public var permissionRequest: PermissionRequest?
+    /// 待用户确认删除的会话；侧栏右键与聊天页工具栏都写入它，
+    /// 主窗口据此呈现唯一的确认 alert（避免两处视图各挂一份）。
+    @Published public var sessionPendingDeletion: ChatSession?
     /// 启动级错误（缺 token、配置损坏等）：主窗口顶部常驻横幅，不阻塞浏览。
     @Published public private(set) var fatalError: String?
     /// 内存中的结构化日志（LogsSheet 展示）。
@@ -69,6 +72,8 @@ public final class AppState: ObservableObject {
     private var hasShutDown = false
     /// 记录「上次快照的 relay 状态」，用于只在状态切换时写日志。
     private var lastRelayState: RelayState?
+    /// 正在删除中的会话 id：阻止删除等待期间再次打开/发送到该会话。
+    private var deletingSessionIDs: Set<UUID> = []
 
     /// 缺少 token 时的固定提示；导入/保存后据此清除同一条横幅。
     private static let missingTokenMessage =
@@ -181,6 +186,7 @@ public final class AppState: ObservableObject {
     /// 作为失败后的直接重试入口（例如缺 token/CLI 启动失败、补齐后在侧栏点回原会话）。
     /// 会话消息随传入的 session 原样带回归约器，resumeID 路径保持不变。
     public func open(_ session: ChatSession) {
+        guard !deletingSessionIDs.contains(session.id) else { return }
         let isSameSession = chatController.sessionID == session.id
         let isActiveOrStarting = chatController.state == .running
             || chatController.state == .starting
@@ -213,6 +219,8 @@ public final class AppState: ObservableObject {
     public func send(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, var session = activeSession else { return false }
+        // 删除等待期间不再接受新消息：进程马上会被停止，文件也会被删除。
+        guard !deletingSessionIDs.contains(session.id) else { return false }
 
         // 目标校验：会话正在切换时，控制器里的进程属于旧会话，不能发送。
         guard chatController.sessionID == session.id, chatController.state == .running else {
@@ -266,6 +274,58 @@ public final class AppState: ObservableObject {
     /// 停止当前轮次（interrupt，不结束会话）。
     public func stopTurn() {
         chatController.interrupt()
+    }
+
+    /// 删除会话（不可恢复）：停止其进程 → 删除转录文件 → 清理会话级 MCP 配置 →
+    /// 从侧栏移除。调用方必须先经用户确认（sessionPendingDeletion + 主窗口 alert）。
+    ///
+    /// 顺序很重要：shutdown() 会先把当前会话落盘再停止进程；若先删文件，
+    /// 这一步会把文件写回来。因此先做进程收尾与落盘压制，再删文件。
+    /// 删除失败时保留列表与当前会话（进程已停止，可重试或重新打开）。
+    public func deleteSession(_ session: ChatSession) async {
+        let id = session.id
+        guard !deletingSessionIDs.contains(id) else { return }
+        deletingSessionIDs.insert(id)
+        defer { deletingSessionIDs.remove(id) }
+
+        // 压制该会话的迟到落盘；仅当控制器当前目标就是它时才作废进行中的启动。
+        chatController.prepareForDeletion(of: id)
+        if chatController.requestedSessionID == id {
+            await chatController.shutdown()
+            await coordinator.cancelAll()
+        }
+
+        do {
+            try transcriptStore.delete(id: id)
+        } catch {
+            chatController.cancelPreparedDeletion(of: id)
+            fatalError = "删除会话失败：\(error.localizedDescription)"
+            log(.error, "会话", fatalError ?? "删除会话失败")
+            return
+        }
+        removeSessionSupportFiles(id)
+
+        // 等待期间用户可能已新建/切换到别的会话：只清理仍指向被删会话的界面状态。
+        if chatController.requestedSessionID == id {
+            chatController.reset()
+        }
+        if activeSession?.id == id {
+            activeSession = nil
+        }
+        sessions.removeAll { $0.id == id }
+        log(.info, "会话", "已删除会话：\(session.title)")
+    }
+
+    /// 清理会话级 MCP/helper 配置目录（内含 client token 副本）；失败只记日志。
+    private func removeSessionSupportFiles(_ id: UUID) {
+        let directory = AppPaths.mcpDirectory
+            .appendingPathComponent(id.uuidString.lowercased(), isDirectory: true)
+        guard FileManager.default.fileExists(atPath: directory.path) else { return }
+        do {
+            try FileManager.default.removeItem(at: directory)
+        } catch {
+            log(.warn, "会话", "清理会话配置目录失败：\(directory.path)：\(error.localizedDescription)")
+        }
     }
 
     /// 退出应用。

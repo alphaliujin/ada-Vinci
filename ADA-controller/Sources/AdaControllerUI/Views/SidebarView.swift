@@ -212,6 +212,11 @@ struct SidebarView: View {
                 : Color.clear
         )
         .help(session.title)
+        .contextMenu {
+            Button("删除会话…", role: .destructive) {
+                appState.sessionPendingDeletion = session
+            }
+        }
     }
 
     // MARK: - 导入

@@ -39,5 +39,20 @@ public struct MainWindowView: View {
                 appState.resolvePermission(choice)
             }
         }
+        // 删除会话确认：侧栏右键与聊天页工具栏共享同一数据源，只在此处呈现。
+        .alert("删除会话？",
+               isPresented: Binding(
+                   get: { appState.sessionPendingDeletion != nil },
+                   set: { presented in
+                       if !presented { appState.sessionPendingDeletion = nil }
+                   }),
+               presenting: appState.sessionPendingDeletion) { session in
+            Button("删除", role: .destructive) {
+                Task { await appState.deleteSession(session) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { session in
+            Text("「\(session.title)」的聊天记录将从此 Mac 删除，无法恢复。")
+        }
     }
 }
