@@ -125,11 +125,11 @@ public enum ConfigImporter {
 
     /// 从 ada-vinci 的 relay-credentials.txt 导入 client token。
     ///
-    /// 文件格式为每行 `key: value`：
-    /// - 真实文件首行是不含冒号的机器标识行，直接忽略；空行同样跳过；
-    /// - 只按第一个冒号切分，value 中允许再出现冒号；
+    /// 文件格式为每行 `key: value` 或 `key = value`（真实部署文件使用等号）：
+    /// - 以 `#` 开头的注释行与空行直接跳过；
+    /// - 只按第一个分隔符（冒号或等号）切分，value 中允许再出现分隔符；
     /// - 键去除首尾空白后精确匹配（区分大小写）client_token；
-    ///   admin_token 与 <机器>_token 等其余键一律忽略（最小权限，
+    ///   admin_token 与 <机器> token 等其余键一律忽略（最小权限，
     ///   控制端只需要 client token）；
     /// - 返回的 machines 为空、relayURL 为 nil（该文件不提供这两项）。
     public static func fromCredentials(url: URL = defaultCredentialsURL) throws -> ImportedConfig {
@@ -142,12 +142,16 @@ public enum ConfigImporter {
         for rawLine in text.split(whereSeparator: \.isNewline) {
             let line = String(rawLine).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !line.isEmpty else { continue }
-            // 无冒号的行（如首行机器标识）不是键值对，静默忽略。
-            guard let colon = line.firstIndex(of: ":") else { continue }
-            let key = String(line[..<colon]).trimmingCharacters(in: .whitespacesAndNewlines)
+            // 注释行（真实文件首行形如 "# ada-relay @ ..."）不是键值对。
+            guard !line.hasPrefix("#") else { continue }
+            // 兼容两种分隔符：早期文档写冒号，实际部署文件用等号。
+            guard let separator = line.firstIndex(where: { $0 == ":" || $0 == "=" }) else {
+                continue
+            }
+            let key = String(line[..<separator]).trimmingCharacters(in: .whitespacesAndNewlines)
             guard key == "client_token" else { continue }
-            // 只在第一个冒号处切分：token 本身可能包含冒号。
-            clientToken = String(line[line.index(after: colon)...])
+            // 只在第一个分隔符处切分：token 本身可能包含冒号或等号。
+            clientToken = String(line[line.index(after: separator)...])
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return ImportedConfig(relayURL: nil, machines: [], clientToken: clientToken)

@@ -135,6 +135,25 @@ final class ConfigImporterTests: XCTestCase {
         }
     }
 
+    func testImportCredentialsAcceptsEqualsSeparatorAndComments() throws {
+        // 真实的 ~/.config/ada-vinci/relay-credentials.txt 使用 `key = value`
+        // 并以 `#` 注释行开头；导入器必须兼容这种写法，否则整份文件会被忽略。
+        let fixture = """
+        # ada-relay @ relay.zaowu.team (47.111.119.210)
+        client_token = dummy-token==
+        admin_token = dummy-admin-token
+        win-pc = dummy-machine-token
+        """
+        try withTempFile(contents: fixture) { url in
+            let imported = try ConfigImporter.fromCredentials(url: url)
+            // 只按第一个等号切分，值末尾的 `==` 属于 token 本身。
+            XCTAssertEqual(imported.clientToken, "dummy-token==",
+                           "等号分隔的真实凭据文件必须能导入 client_token")
+            XCTAssertNil(imported.relayURL)
+            XCTAssertEqual(imported.machines, [])
+        }
+    }
+
     func testImportCredentialsNonUTF8ThrowsInvalid() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
