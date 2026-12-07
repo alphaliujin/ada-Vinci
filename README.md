@@ -3,13 +3,252 @@
 网络通道平台：本地 macOS 的 AI 工具（Claude Code / Codex / Hermes）经公网中继
 操作远端计算机（Windows / macOS / Linux），远端零入站暴露。
 
-- 设计文档：`docs/superpowers/specs/2026-10-16-ada-vinci-design.md`
-- 线上协议：`protocol.md`（Go/Swift 双实现的契约）
-- 进度：P0 ✓、P1 ✓（已部署 relay.zaowu.team）、P2 Windows ✓（①-⑨ 真机）/ Linux 待独立远端复验、P3 ✓、P4/P5 ✓（验收）、P6 进行中（macOS + Windows 已过；Linux 待独立远端复验；Windows `go test` 待 Go 工具链）
+- 线上协议：`protocol.md` —— Go 与 Swift 双实现的冻结契约（v1）
+- 设计/计划文档：`docs/superpowers/specs/`、`docs/superpowers/plans/`
+- 最新发布：**v0.1.0**（https://github.com/alphaliujin/ada-Vinci/releases/tag/v0.1.0）
 
-## 发布包
+## 架构
 
-最新版本 **v0.1.0**（源码 `5347aa7`）：https://github.com/alphaliujin/ada-Vinci/releases/tag/v0.1.0
+三个角色：**client**（本地 macOS 控制端）、**relay**（公网中转）、**agent**（远端被控机）。
+client 与 agent 都只对 relay 发起出站 WebSocket 连接；relay 对通道做盲桥接，
+仅消费 OPEN 的路由字段与控制事件。
+
+```mermaid
+flowchart LR
+    AI["AI 工具<br/>Claude Code / Codex / Hermes"]
+    subgraph MAC["本地 macOS"]
+        LOCAL["AdaLocal.app<br/>MCP stdio 桥 · 端口转发"]
+        CTRL["ADA-controller.app<br/>原生聊天界面"]
+    end
+    subgraph VPS["ada-relay · 公网 VPS"]
+        WSC["/client 端点"]
+        WSA["/agent 端点"]
+        CORE["注册表 · 盲桥接 · 管理面/仪表盘"]
+        WSC --- CORE
+        WSA --- CORE
+    end
+    subgraph REMOTE["远端计算机 · 零入站"]
+        AGENT["agent-win / agent-linux / agent-mac"]
+        TARGET["本地服务<br/>127.0.0.1:port"]
+    end
+    AI -->|"MCP stdio"| LOCAL
+    LOCAL -->|"wss + client token"| WSC
+    CTRL -->|"wss + client token"| WSC
+    AGENT -->|"wss + 机器 token"| WSA
+    AGENT --> TARGET
+```
+
+| 角色 | 实现 | 产物 |
+|---|---|---|
+| relay | Go，单二进制，内嵌 Web 仪表盘 | `ada-relay`（Linux VPS） |
+| agent | Windows：Go + Win32 原生窗口；Linux：Go + Bubble Tea TUI；macOS：Swift + SwiftUI | `agent-win.exe` / `agent-linux` / `agent-mac.app` |
+| client | AdaLocal.app（Swift，MCP 桥 + 端口转发）；ADA-controller.app（Swift，Claude Code 图形控制端） | macOS 应用 |
+
+## 仓库结构
+
+```
+ada-vinci/
+├── protocol.md                  # 线上协议规范 v1（冻结契约，双实现以此为准）
+├── go.mod / go.sum              # Go module：github.com/alpha/ada-vinci
+├── relay.example.yaml           # ada-relay 配置样例
+├── ada-vinci.xcworkspace        # macOS Xcode 工作区（agent/mac + local）
+│
+├── internal/                    # Go 共享核心（relay 与 Go agent 共用）
+│   ├── proto/                   #   帧编解码、通道/会话、流控、控制事件（零第三方依赖）
+│   ├── transport/               #   WebSocket 适配器、应用层心跳
+│   ├── execengine/              #   MCP NDJSON JSON-RPC 执行引擎：exec / 文件 / 进程 / 系统信息
+│   └── agent/                   #   Go agent 通用层：配置、握手、退避重连、TCP 转发、状态/流量
+│
+├── relay/                       # ada-relay：公网中继（Go 单二进制）
+│   ├── main.go                  #   入口：TLS 三模式（autocert / files / off）双监听
+│   ├── server.go                #   /client、/agent 端点、token 鉴权、注册握手
+│   ├── bridge.go                #   通道盲桥接（ID 映射、WINDOW 透传、attach/detach）
+│   ├── registry.go              #   机器注册表（在线状态、心跳、流量）
+│   ├── identity.go              #   展示标识：主机名（私网IP）
+│   ├── admin.go / sse.go        #   管理 API（仅回环）与 SSE 事件流
+│   ├── web.go + web/index.html  #   内嵌 Web 仪表盘（go:embed，公网只读挂载）
+│   ├── config.go                #   YAML 配置加载与校验（权限过宽拒绝启动）
+│   └── *_test.go                #   单元/集成测试；swift_interop_test.go 为 Go↔Swift e2e
+│
+├── agent/
+│   ├── win/                     # Windows agent：Go + Win32 原生窗口（无控制台）
+│   ├── linux/                   # Linux agent：Go + Bubble Tea TUI（状态栏 + 日志视口）
+│   └── mac/                     # macOS agent 外壳：SwiftUI MenuBarExtra，复用 AdaCore
+│
+├── AdaCore/                     # Swift Package（macOS 14+）
+│   ├── Sources/AdaProtocol/     #   帧/通道/会话/流控（与 Go 端同契约）
+│   ├── Sources/AdaTransport/    #   URLSessionWebSocketTask、握手、心跳、退避、流量计数
+│   ├── Sources/AgentMac/        #   macOS agent 核心：MCP server、工具集、exec、TCP 转发
+│   ├── Sources/AdaClient/       #   relay 客户端库
+│   └── Sources/agent-mac-cli/   #   agent 命令行入口
+│
+├── local/                       # AdaLocal.app：本地 macOS 客户端
+│   ├── Sources/AdaLocalCore/    #   daemon/CLI、MCP server（10 工具 + machine 路由）、
+│   │                            #   端口转发（NWListener，仅 127.0.0.1）、unix socket、重连
+│   ├── Sources/AdaLocalUI/      #   菜单栏 UI
+│   └── Sources/AdaLocalApp/     #   应用入口（GUI 内嵌 daemon；另有 CLI 子命令与 mcp stdio shim）
+│
+├── ADA-controller/              # ADA-controller.app：macOS 原生 AI 控制端（详见其 README）
+│   ├── Sources/AdaControllerCore/   # 模型、relay 监控、Claude 子进程、控制通道、
+│   │                                # 权限协调、配置/密钥/转录/日志、MCP server
+│   ├── Sources/AdaControllerUI/     # 聊天界面、侧栏、设置、权限 sheet
+│   ├── Sources/AdaControllerApp/    # 应用入口 / 菜单 / Asset Catalog
+│   ├── Sources/ada-mcp/             # 随包 stdio MCP helper（独立 relay 连接）
+│   ├── Tests/                       # 核心层单元测试
+│   └── scripts/                     # 构建、发布、公证、产物校验
+│
+├── docs/
+│   ├── architecture-overview.mmd    # 架构总览图（源码）
+│   ├── architecture-overview.html
+│   └── superpowers/
+│       ├── specs/                   # 各阶段设计文档（P0…P6、agent 重命名、终端 UI、
+│       │                            # 客户端/机器标识、公网仪表盘、ADA-controller）
+│       └── plans/                   # 与 specs 对应的 TDD 实施计划
+│
+└── scripts/
+    ├── build-agent-mac.sh       # 构建 agent-mac.app（xcodegen + xcodebuild Release）
+    ├── build-macos-local.sh     # 构建 AdaLocal.app
+    ├── interop.sh               # 互操作测试入口
+    └── manual-probe/main.go     # 手工验收用 MCP 探针（exec/file 等单工具调用）
+```
+
+生成产物不入库（见 `.gitignore`）：根目录 `build/`（本地构建）、`dist/`（发布包）、
+各 Xcode 工程的 `*.xcodeproj`/`build/`、`AdaCore/.build/`。
+
+## 模块说明
+
+### internal/ —— Go 共享核心
+
+| 包 | 职责 |
+|---|---|
+| `proto` | 契约实现：6 字节帧头（kind + flags + channelID）、通道生命周期、256 KiB 初始窗口的流控、应用层 PING/PONG、注册/控制事件。零第三方依赖，带 fuzz/roundtrip 测试。 |
+| `transport` | 把 `coder/websocket` 适配为 `proto.Transport`；应用层 Keepalive（30 s PING / 90 s 超时）。 |
+| `execengine` | exec 通道的 NDJSON JSON-RPC 引擎：`exec`（流式 `ada/stdout`/`ada/stderr`、超时杀进程树、16 MiB 截断、Windows GBK→UTF-8）、文件六工具（base64 + 分页）、进程/系统信息工具。 |
+| `agent` | Go agent 通用层：配置文件解析与命令行覆盖、连接握手（401/403 探测）、指数退避重连、TCP 拨号转发、状态日志与流量计数、本机私网 IP 选路。 |
+
+### relay/ —— ada-relay
+
+- 端点：`/agent`（机器 token）、`/client`（client token），均 `Authorization: Bearer`。
+- 注册表按 `machineName` 路由；display identity 为「主机名（私网IP）」，重名追加 `-2/-3`。
+- 桥接层剥离 OPEN 的 `target`，在目标连接上重新分配通道 ID，双向泵字节并透传 WINDOW。
+- 管理面 `admin_listen`（默认 `127.0.0.1:8080`）提供列表/kick + SSE；公网 443 上复用同一套只读 API 与仪表盘（登录 cookie 会话）。
+
+### agent/ —— 远端 agent
+
+三种平台外壳共享同一套协议与执行引擎（macOS 外壳复用 `AdaCore`）：
+
+| 平台 | 入口 | UI | 说明 |
+|---|---|---|---|
+| Windows | `agent/win` | Win32 原生窗口（`-H=windowsgui` 无控制台） | 日志同时落盘 `agent-win.log`；关窗即退出 |
+| Linux | `agent/linux` | Bubble Tea TUI | 固定状态栏 + 可滚动日志视口；SSH 掉线即退出（建议 tmux/systemd） |
+| macOS | `agent/mac` | SwiftUI MenuBarExtra | `agent-mac.app`，显示中转/本地接入状态、流量、日志 |
+
+### AdaCore/ —— Swift Package
+
+| Target | 职责 |
+|---|---|
+| `AdaProtocol` | 帧/通道/会话/流控的 Swift 实现（与 `internal/proto` 同契约）。 |
+| `AdaTransport` | URLSessionWebSocketTask 传输、注册握手（含 401/403 探测）、Keepalive、退避、流量统计。 |
+| `AgentMac` | macOS agent 核心：MCP server（NDJSON JSON-RPC）、exec/文件/进程/系统工具、TCP 转发。 |
+| `AdaClient` | relay 客户端库（供 AdaLocal 复用）。 |
+| `agent-mac-cli` | agent 的命令行可执行入口。 |
+
+### local/ —— AdaLocal.app
+
+一个二进制：GUI（内嵌常驻 daemon）、CLI 子命令（`machines` / `status` / `forward`）、
+`mcp` stdio shim：
+
+- `AdaLocalCore`：常驻 daemon 维持 relay 连接；本地 MCP server 暴露 10 个工具，
+  必填 `machine` 参数做跨机器路由；`ForwardManager` 用 NWListener 只在
+  `127.0.0.1:<port>` 监听并拨号到远端；unix socket 连接 daemon 与 shim。
+- `AdaLocalUI`：菜单栏状态面板（中继/机器/转发/日志）。
+- 配置：`~/Library/Application Support/AdaLocal/config.json`（600）。
+
+### ADA-controller/ —— 原生 AI 控制端
+
+macOS 14+ SwiftUI 应用：原生聊天界面内嵌 Claude Code CLI（stream-json + stdio 控制协议），
+随包 `ada-mcp` helper 以独立 relay 连接执行 10 个远程工具；本机工具权限经原生 sheet
+fail-closed 把关；密钥只进 Keychain。细节（安全模型、构建/公证、验收清单）见
+[`ADA-controller/README.md`](ADA-controller/README.md)。
+
+## 协议速览（完整见 `protocol.md`）
+
+- 一条 WebSocket = 一个 `Session`；其上多路复用多条 `Channel`（channel 0 为控制通道）。
+- 帧头 6 字节：`kind(1) + flags(1) + channelID(4)`，大端；payload ≤ 32 KiB，更大流分帧重组。
+- 帧类型：`OPEN 0x01`、`DATA 0x02`、`CLOSE 0x03`、`PING 0x04`、`PONG 0x05`、`WINDOW 0x06`、`EVENT 0x07`。
+- 流控：每通道每方向独立滑动窗口，初始信用 256 KiB；消费后回 WINDOW 归还。
+- exec 通道 = NDJSON 承载的 MCP（JSON-RPC 2.0）；文件内容与输出块一律 base64。
+- 工具集（10 个）：`exec`（流式）/ `file_read` / `file_write` / `file_edit` / `file_list` /
+  `file_stat` / `file_delete` / `process_list` / `process_kill` / `system_info`。
+- 版本协商：注册时带 `protoVersion`，不兼容回 `VERSION_MISMATCH`；加字段兼容，改语义需递增版本。
+
+## 构建与测试
+
+Go（relay + Win/Linux agent）：
+
+```bash
+go build ./...
+go test -race ./...
+go vet ./...
+```
+
+Swift 核心（macOS，Swift 6 工具链）：
+
+```bash
+cd AdaCore && swift test
+```
+
+Go ↔ Swift 互操作 e2e（真 Go relay + 真 Swift agent）：
+
+```bash
+go test -tags interop ./relay -run TestSwiftInterop -v
+```
+
+macOS 三个 Xcode 工程（均用 XcodeGen，`project.yml` 为源）：
+
+```bash
+./scripts/build-agent-mac.sh     # agent-mac.app
+./scripts/build-macos-local.sh   # AdaLocal.app
+cd ADA-controller && ./scripts/build.sh   # ADA-controller.app（测试/发布见其 README）
+```
+
+## 快速上手
+
+### 1. 启动 relay
+
+```bash
+cp relay.example.yaml relay.yaml   # 改 token 与域名
+chmod 600 relay.yaml               # 配置含全部 token，权限过宽会拒绝启动
+go run ./relay -config relay.yaml
+```
+
+token 用 `openssl rand -hex 32` 生成，每台机器一个独立 token 登记在 `auth.machines`。
+
+### 2. 配置并启动 agent
+
+- **Windows / Linux**：exe 同目录 `agent-win.json` / `agent-linux.json`（旧名 `ada-agent.json` 自动兼容）：
+
+  ```json
+  {"relayURL": "https://your-relay.example.com", "token": "机器token", "name": "web-server"}
+  ```
+
+  命令行可覆盖：`-config <path>` `-relay <url>` `-token <tok>` `-name <n>`。
+
+- **macOS**：`~/Library/Application Support/agent-mac/config.json`（600），字段同上。
+
+### 3. 接入客户端
+
+AdaLocal（AI 工具经 MCP 使用）：
+
+```json
+"mcpServers": {
+  "ada": {"command": "/Applications/AdaLocal.app/Contents/MacOS/AdaLocal", "args": ["mcp"]}
+}
+```
+
+ADA-controller：打开 App，在设置中填入 relay 地址与 client token，添加机器路由名即可对话。
+
+## 发布包（v0.1.0）
 
 | 平台 | 资产 |
 |---|---|
@@ -18,133 +257,13 @@
 | Linux arm64 | `agent-linux-5347aa7-arm64.tar.gz` |
 | macOS（universal） | `agent-mac-5347aa7-universal.zip` |
 
-包内配置为 `agent-*.json.example` / `config.example.json` 占位符：复制为正式配置文件，填入 relay 地址、机器 token 与机器名（各平台路径见下文）。**发布包不含任何 token。**
+包内配置为 `*.json.example` 占位符：复制为正式配置文件后填入 relay 地址、机器 token
+与机器名。**发布包不含任何 token。** 当前 agent 最新版本号为 `V0.9.0.1`。
 
-## Agent（Windows / Linux）
+## 项目状态
 
-### 配置
-
-exe 同目录 `agent-win.json` / `agent-linux.json`（旧名 `ada-agent.json` 自动兼容）：
-
-```json
-{"relayURL": "https://your-relay.example.com", "token": "机器token", "name": "web-server"}
-```
-
-命令行覆盖：`-config <path>` `-relay <url>` `-token <tok>` `-name <n>`。
-
-### 构建
-
-Windows（无控制台窗口）：
-
-```bash
-GOOS=windows GOARCH=amd64 go build -ldflags "-H=windowsgui -X github.com/alpha/ada-vinci/internal/agent.Version=$(git describe --tags --always)" -o agent-win.exe ./agent/win
-```
-
-Linux：
-
-```bash
-GOOS=linux GOARCH=amd64 go build -ldflags "-X github.com/alpha/ada-vinci/internal/agent.Version=$(git describe --tags --always)" -o agent-linux ./agent/linux
-```
-
-### 运行
-
-- Windows：双击或命令行启动；日志见窗口与同目录 `agent-win.log`
-- Linux：`./agent-linux`；SSH 会话掉线即退出，持久运行建议 `tmux` 或 `systemd --user`
-
-### 升级与迁移
-
-- Windows/Linux：直接替换二进制即可；新版本优先读 `agent-win.json` / `agent-linux.json`，找不到会回退旧的 `ada-agent.json`。
-- macOS：先退出并移除旧 `AdaAgent.app`（同名机器会互相顶替），再放入 `agent-mac.app`；首次启动自动把旧配置复制到 `Application Support/agent-mac/` 并保持 0600。
-- 仓库外的 systemd unit、Windows 快捷方式、tmux 启动命令里的 `ada-agent` / `ada-agent.log` 需人工改为新名。
-
-### MCP 工具
-
-exec（流式）/ file_read / file_write / file_edit / file_list / file_stat / file_delete / process_list / process_kill / system_info——契约见 protocol.md §10.1。
-
-## 开发
-
-    go build ./...
-    go test -race ./...
-    go vet ./...
-
-运行中继（配置见 `relay.example.yaml`）：
-
-    cp relay.example.yaml relay.yaml   # 改 token 与域名
-    chmod 600 relay.yaml               # 配置含全部 token，权限过宽会拒绝启动
-    go run ./relay -config relay.yaml
-
-模糊测试（示例）：
-
-    go test ./internal/proto/ -fuzz FuzzDecodeEncodeRoundtrip -fuzztime 30s
-
-### Swift 核心（AdaCore）
-
-    cd AdaCore && swift test
-    swift build --product agent-mac-cli
-
-互操作测试（macOS，需 Swift 6 工具链）：
-
-    go test -tags interop ./relay -run TestSwiftInterop -v
-
-### macOS Agent（agent-mac.app）
-
-配置：`~/Library/Application Support/agent-mac/config.json`（600）：
-
-```bash
-mkdir -p "$HOME/Library/Application Support/agent-mac"
-# 创建 config.json 后收紧权限
-chmod 600 "$HOME/Library/Application Support/agent-mac/config.json"
-```
-
-```json
-{"relayURL":"https://relay.zaowu.team","token":"<机器 token>","name":"win-pc"}
-```
-
-构建（需要 Xcode 27 + xcodegen）：
-
-    ./scripts/build-agent-mac.sh
-    open build/agent-mac/Build/Products/Release/agent-mac.app
-
-从旧版 `AdaAgent.app` 升级时，先退出并移除旧应用（同名机器会互相顶替）；首次启动会把 `Application Support/AdaAgent/config.json` 复制到 `agent-mac/` 并保持 0600。
-
-手工验收（另开终端，需 client token）：
-
-    ADA_CLIENT_TOKEN=<client token> go run ./scripts/manual-probe -machine win-pc \
-      -tool exec -args '{"command":"uname","args":["-a"]}'
-
-### 本地客户端（AdaLocal.app）
-
-配置：`~/Library/Application Support/AdaLocal/config.json`（600）：
-
-```bash
-mkdir -p "$HOME/Library/Application Support/AdaLocal"
-# 创建 config.json 后收紧权限
-chmod 600 "$HOME/Library/Application Support/AdaLocal/config.json"
-```
-
-```json
-{"relayURL":"https://relay.zaowu.team","clientToken":"<client token>","machines":["win-pc","linux-server"],"forwards":[{"listenPort":3000,"machine":"win-pc","dialAddr":"127.0.0.1:3000"}]}
-```
-
-构建并启动：
-
-    ./scripts/build-macos-local.sh
-    open build/macos-local/Build/Products/Release/AdaLocal.app
-
-AI 工具接入（Claude Code 示例）：
-
-```json
-"mcpServers": {
-  "ada": {"command": "/Applications/AdaLocal.app/Contents/MacOS/AdaLocal", "args": ["mcp"]}
-}
-```
-
-CLI：
-
-    build/macos-local/Build/Products/Release/AdaLocal.app/Contents/MacOS/AdaLocal machines
-    .../AdaLocal forward add 3000 win-pc:3000
-    .../AdaLocal forward list
-    .../AdaLocal forward remove 3000
-    .../AdaLocal status
-
-说明：协议 v1 没有机器列表事件；machines 状态由配置名单 + 主动探测得出（探测会短暂打开 exec 通道）。
+- relay 已部署生产（`wss://relay.zaowu.team`），公网只读仪表盘 + 本机管理面在线。
+- P0–P5 完成：协议、relay、Win/Linux agent、AdaCore 互操作、agent-mac.app、AdaLocal.app。
+- P6 验收：macOS 与 Windows 真机已通过；Linux 独立远端复验待硬件。
+- ADA-controller v0.1.0 完成（179 个单测），真实 GUI/relay 往返与公证待人工验收。
+- 已知限制：v1 不含 PTY/会话迁移/端到端加密；远程 exec 输出一次性返回（无逐行实时 UI）。
