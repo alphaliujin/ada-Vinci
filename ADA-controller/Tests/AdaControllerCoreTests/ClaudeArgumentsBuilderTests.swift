@@ -45,6 +45,7 @@ final class ClaudeArgumentsBuilderTests: XCTestCase {
                              inheritUserSettings: Bool = true,
                              model: String? = "opus",
                              effort: String? = "high",
+                             agent: String? = nil,
                              sessionID: String? = ClaudeArgumentsBuilderTests.sessionID,
                              resumeID: String? = nil,
                              machines: [String] = ["win-pc", "mac-mini"],
@@ -56,6 +57,7 @@ final class ClaudeArgumentsBuilderTests: XCTestCase {
                             inheritUserSettings: inheritUserSettings,
                             model: model,
                             effort: effort,
+                            agent: agent,
                             sessionID: sessionID,
                             resumeID: resumeID,
                             machines: machines,
@@ -172,6 +174,21 @@ final class ClaudeArgumentsBuilderTests: XCTestCase {
         XCTAssertEqual(ClaudeArgumentsBuilder.arguments(for: options), expected)
     }
 
+    /// agent：非空时追加 --agent（去首尾空白）；nil/空白时不传该参数。
+    func testAgentFlagIsTrimmedAndBlankOmitted() {
+        let withAgent = makeOptions(model: nil, effort: nil,
+                                    agent: "  reviewer  ", sessionID: nil)
+        let arguments = ClaudeArgumentsBuilder.arguments(for: withAgent)
+        guard let index = arguments.firstIndex(of: "--agent") else {
+            return XCTFail("配置了 agent 时应包含 --agent 参数")
+        }
+        XCTAssertEqual(arguments[index + 1], "reviewer",
+                       "agent 名称应去首尾空白后原样传入")
+
+        let blank = ClaudeArgumentsBuilder.arguments(for: makeOptions(agent: "   "))
+        XCTAssertFalse(blank.contains("--agent"), "空白 agent 不应传给 CLI")
+    }
+
     /// resumeID 优先于 sessionID：两者同时存在时用 --resume，且不出现 --session-id。
     func testResumeTakesPrecedenceOverSessionID() {
         let options = makeOptions(model: nil, effort: nil,
@@ -246,6 +263,10 @@ final class ClaudeArgumentsBuilderTests: XCTestCase {
         XCTAssertTrue(prompt.contains("machine"), "应要求传入 machine 参数：\(prompt)")
         XCTAssertTrue(prompt.contains("- win-pc"), "应列出机器 win-pc：\(prompt)")
         XCTAssertTrue(prompt.contains("- mac-mini"), "应列出机器 mac-mini：\(prompt)")
+        XCTAssertTrue(prompt.contains("只能操作以下机器"),
+                      "应说明只允许操作绑定列表：\(prompt)")
+        XCTAssertTrue(prompt.contains("绑定列表之外的机器"),
+                      "应明确禁止未绑定机器：\(prompt)")
 
         let winRange = try XCTUnwrap(prompt.range(of: "win-pc"))
         let macRange = try XCTUnwrap(prompt.range(of: "mac-mini"))
@@ -256,12 +277,31 @@ final class ClaudeArgumentsBuilderTests: XCTestCase {
                       "自定义提示应另起一行追加在末尾：\(prompt)")
     }
 
-    /// 机器清单为空时给出「尚未配置被控机器」提示，而不是空列表。
+    /// 本机会话：不传 --allowedTools，系统提示明确禁止远程操作。
+    func testLocalSessionOmitsAllowedToolsAndDeclaresLocalOnly() {
+        let options = makeOptions(machines: [])
+        let arguments = ClaudeArgumentsBuilder.arguments(for: options)
+        XCTAssertFalse(arguments.contains("--allowedTools"),
+                       "本机会话没有 ada MCP，不应全局放行远端工具")
+        XCTAssertTrue(Set(arguments).isDisjoint(with: Self.toolNames))
+
+        let prompt = ClaudeArgumentsBuilder.systemPrompt(for: options)
+        XCTAssertTrue(prompt.contains("本机会话"), "应明确说明这是本机会话：\(prompt)")
+        XCTAssertTrue(prompt.contains("不要尝试远程操作"),
+                      "本机会话应禁止远程操作：\(prompt)")
+        XCTAssertFalse(prompt.contains("- win-pc"))
+    }
+
+    /// 机器清单为空时给出「本机会话」提示，而不是空列表或远端工具说明。
     func testSystemPromptWithNoMachines() {
         let options = makeOptions(machines: [], customSystemPrompt: nil)
         let prompt = ClaudeArgumentsBuilder.systemPrompt(for: options)
-        XCTAssertTrue(prompt.contains("尚未配置被控机器"),
-                      "空机器清单应给出明确提示：\(prompt)")
+        XCTAssertTrue(prompt.contains("本机会话"),
+                      "空机器清单应明确为本机会话：\(prompt)")
+        XCTAssertTrue(prompt.contains("不要调用任何 ada 远端工具"),
+                      "应说明本会话没有远端工具：\(prompt)")
+        XCTAssertFalse(prompt.contains("尚未配置被控机器"),
+                      "本机会话是主动选择，不应提示去配置机器")
         XCTAssertFalse(prompt.contains("- win-pc"))
         XCTAssertFalse(prompt.hasSuffix("\n"), "无自定义提示时不应有结尾空行")
     }

@@ -11,6 +11,7 @@
 //   协议（bypass 无需回调）；远程工具默认以 --allowedTools 显式放行，
 //   需要逐次确认时不传该参数，交由控制通道询问；
 // - 恢复会话时 --resume 优先于 --session-id；
+// - 指定自定义 agent 时追加 --agent（覆盖用户设置里的 agent）；
 // - 空白可选值一律省略，避免向 CLI 传空参数。
 //
 // binary 只是进程可执行文件，不进入参数数组。
@@ -33,6 +34,8 @@ public struct ClaudeLaunchOptions: Equatable, Sendable {
     public let model: String?
     /// 思考强度（low/medium/high/xhigh/max）；nil/空白表示使用 CLI 默认。
     public let effort: String?
+    /// 自定义 agent 名称（--agent）；nil/空白表示使用 CLI 默认或用户设置。
+    public let agent: String?
     /// 新会话的 session id；与 resumeID 同时存在时被忽略。
     public let sessionID: String?
     /// 恢复既有会话的 id；非空时优先于 sessionID。
@@ -50,6 +53,7 @@ public struct ClaudeLaunchOptions: Equatable, Sendable {
                 inheritUserSettings: Bool = true,
                 model: String? = nil,
                 effort: String? = nil,
+                agent: String? = nil,
                 sessionID: String? = nil,
                 resumeID: String? = nil,
                 machines: [String] = [],
@@ -61,6 +65,7 @@ public struct ClaudeLaunchOptions: Equatable, Sendable {
         self.inheritUserSettings = inheritUserSettings
         self.model = model
         self.effort = effort
+        self.agent = agent
         self.sessionID = sessionID
         self.resumeID = resumeID
         self.machines = machines
@@ -95,7 +100,9 @@ public enum ClaudeArgumentsBuilder {
             arguments += ["--permission-prompt-tool", "stdio"]
         }
         // 远程工具默认自动放行；需要逐次确认时省略，由控制通道询问用户。
-        if !options.remoteToolsRequireApproval {
+        // 本机会话不加载 ada MCP，也就不传这些工具名（避免无意义的全局放行）。
+        if !options.remoteToolsRequireApproval
+            && !MachineNames.normalized(options.machines).isEmpty {
             arguments.append("--allowedTools")
             arguments.append(contentsOf: remoteToolNames)
         }
@@ -109,6 +116,9 @@ public enum ClaudeArgumentsBuilder {
         if let effort = nonEmpty(options.effort) {
             arguments += ["--effort", effort]
         }
+        if let agent = nonEmpty(options.agent) {
+            arguments += ["--agent", agent]
+        }
         // 恢复既有会话时 --resume 优先于 --session-id。
         if let resume = nonEmpty(options.resumeID) {
             arguments += ["--resume", resume]
@@ -118,23 +128,30 @@ public enum ClaudeArgumentsBuilder {
         return arguments
     }
 
-    /// 追加到 CLI 的系统提示：控制端角色、远程工具使用要求、机器清单，
+    /// 追加到 CLI 的系统提示：控制端角色、会话绑定范围、远程工具使用要求，
     /// 以及用户自定义提示。绝不包含 token 等敏感值。
+    ///
+    /// 本机会话（绑定列表为空）会明确告知模型没有远端工具：这是提示词层的
+    /// 第二道约束，真正的硬约束是空 MCP 配置与 helper 的允许列表。
     public static func systemPrompt(for options: ClaudeLaunchOptions) -> String {
-        var lines = [
-            "你是 ADA 控制端的 AI 助手，负责帮助用户安全地远程操作被控机器。",
-            "所有远程操作必须使用 ada 的 MCP 工具（mcp__ada__*，例如 mcp__ada__exec、"
-                + "mcp__ada__file_read），并在参数中显式提供 machine 指定目标机器；"
-                + "不要假设本机就是目标机器。",
-        ]
-        let machines = options.machines
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+        let machines = MachineNames.normalized(options.machines)
+        var lines: [String]
         if machines.isEmpty {
-            lines.append("当前尚未配置被控机器；如需远程操作，请提示用户在设置中添加机器。")
+            lines = [
+                "你是 ADA 控制端的本地 AI 助手。",
+                "本会话未绑定任何被控机器（本机会话）：只能使用本机工具完成任务，"
+                    + "不要尝试远程操作，也不要调用任何 ada 远端工具（本会话未提供这些工具）。",
+            ]
         } else {
-            lines.append("当前可用的被控机器：")
+            lines = [
+                "你是 ADA 控制端的 AI 助手，负责帮助用户安全地远程操作被控机器。",
+                "所有远程操作必须使用 ada 的 MCP 工具（mcp__ada__*，例如 mcp__ada__exec、"
+                    + "mcp__ada__file_read），并在参数中显式提供 machine 指定目标机器；"
+                    + "不要假设本机就是目标机器。",
+                "本会话绑定的被控机器（只能操作以下机器）：",
+            ]
             lines.append(contentsOf: machines.map { "- \($0)" })
+            lines.append("不要尝试操作绑定列表之外的机器；这些机器对本会话不可用。")
         }
         if let custom = nonEmpty(options.customSystemPrompt) {
             lines.append(custom)

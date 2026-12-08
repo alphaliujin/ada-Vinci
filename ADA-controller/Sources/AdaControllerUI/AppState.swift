@@ -40,6 +40,10 @@ public final class AppState: ObservableObject {
     /// 待用户确认删除的会话；侧栏右键与聊天页工具栏都写入它，
     /// 主窗口据此呈现唯一的确认 alert（避免两处视图各挂一份）。
     @Published public var sessionPendingDeletion: ChatSession?
+    /// 新建会话的主机选择 sheet 是否可见（已配置机器时由 requestNewChat 置位）。
+    @Published public var isNewChatPickerPresented = false
+    /// 新建会话后一次性填入输入框的示例文本；ChatView 消费后置空。
+    @Published public var pendingComposerPrefill: String?
     /// 启动级错误（缺 token、配置损坏等）：主窗口顶部常驻横幅，不阻塞浏览。
     @Published public private(set) var fatalError: String?
     /// 内存中的结构化日志（LogsSheet 展示）。
@@ -161,13 +165,38 @@ public final class AppState: ObservableObject {
 
     // MARK: - 会话操作
 
-    /// 新建会话：创建「新会话」记录并立即启动 CLI，输入区随即可用。
-    public func newChat() {
+    /// 发起新建会话：已配置机器时先让用户选择绑定主机；未配置机器时直接创建本机会话。
+    /// - Parameter prefill: 新建后一次性填入输入框的文本（空态示例使用）。
+    public func requestNewChat(prefill: String? = nil) {
+        if config.machines.isEmpty {
+            pendingComposerPrefill = prefill
+            createNewChat(boundMachines: [])
+        } else {
+            // 先置位选择框，再发布 prefill，确保 ChatView 不会在弹窗期间消费草稿。
+            isNewChatPickerPresented = true
+            pendingComposerPrefill = prefill
+        }
+    }
+
+    /// 取消新建会话选择，并丢弃待填入的示例文本。
+    public func cancelNewChat() {
+        isNewChatPickerPresented = false
+        pendingComposerPrefill = nil
+    }
+
+    /// 创建并立即启动一个会话；boundMachines 为空表示本机会话。
+    ///
+    /// 绑定列表只来自选择界面（配置中的机器）；这里仍做规范化与去重，
+    /// 防止调用方传入空白项。绑定写入转录，之后的恢复沿用同一列表。
+    public func createNewChat(boundMachines: [String]) {
+        isNewChatPickerPresented = false
+        let bound = MachineNames.normalized(boundMachines)
         let now = Date()
         let session = ChatSession(title: "新会话",
                                   createdAt: now,
                                   updatedAt: now,
-                                  messages: [])
+                                  messages: [],
+                                  boundMachines: bound)
         do {
             try transcriptStore.save(session)
         } catch {
@@ -176,7 +205,9 @@ public final class AppState: ObservableObject {
         upsertSession(session)
         activeSession = session
         beginChat(session)
-        log(.info, "会话", "新建会话 \(session.id.uuidString.lowercased())")
+        let binding = bound.isEmpty ? "本机会话" : "绑定 " + bound.joined(separator: "、")
+        log(.info, "会话",
+            "新建会话 \(session.id.uuidString.lowercased())（\(binding)）")
     }
 
     /// 打开历史会话：以 --resume 语义启动新进程（设计文档 §6.9）。

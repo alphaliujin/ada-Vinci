@@ -61,7 +61,9 @@ struct AdaMCPMain {
         let router = MachineRouter(relay: relay, idleTimeout: .seconds(600))
         let relayTask = Task { await relay.run() }
 
-        let server = MCPServer(router: router, write: { data in
+        let server = MCPServer(router: router,
+                               allowedMachines: Set(config.machines),
+                               write: { data in
             // stdout 只允许写 MCP 应答（NDJSON）。写失败向上抛给 MCPServer，
             // 不在本闭包里打印任何内容，避免污染协议通道。
             try FileHandle.standardOutput.write(contentsOf: data)

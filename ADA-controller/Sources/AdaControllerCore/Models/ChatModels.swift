@@ -81,6 +81,11 @@ public struct UsageSummary: Codable, Equatable, Sendable {
 ///
 /// claudeSessionID 用于 CLI 的 --session-id / --resume；title 由首条用户输入
 /// 或手动重命名确定；usage 为最近一次 result 的汇总（可选）。
+///
+/// boundMachines 是会话创建时选定的被控主机允许列表：空数组表示本机会话，
+/// 不加载 ada MCP、不能操作远端主机；非空时 helper 只接受列表内的 machine。
+/// 绑定在会话生命周期内固定，不随全局机器清单变化；旧版本转录没有该字段，
+/// 解码时按空数组处理（升级后视为本机会话，fail closed）。
 public struct ChatSession: Identifiable, Codable, Equatable, Sendable {
     /// App 侧会话 id。
     public var id: UUID
@@ -96,6 +101,11 @@ public struct ChatSession: Identifiable, Codable, Equatable, Sendable {
     public var messages: [ChatMessage]
     /// 最近一次 result 的成本/耗时汇总。
     public var usage: UsageSummary?
+    /// 本会话允许操作的主机；空数组表示本机会话（不能操作远端主机）。
+    public var boundMachines: [String]
+
+    /// 是否为不绑定任何被控主机的本机会话。
+    public var isLocalSession: Bool { boundMachines.isEmpty }
 
     /// 逐字段构造；id 缺省自动生成，便于新建会话。
     public init(id: UUID = UUID(),
@@ -104,7 +114,8 @@ public struct ChatSession: Identifiable, Codable, Equatable, Sendable {
                 createdAt: Date,
                 updatedAt: Date,
                 messages: [ChatMessage],
-                usage: UsageSummary? = nil) {
+                usage: UsageSummary? = nil,
+                boundMachines: [String] = []) {
         self.id = id
         self.claudeSessionID = claudeSessionID
         self.title = title
@@ -112,6 +123,48 @@ public struct ChatSession: Identifiable, Codable, Equatable, Sendable {
         self.updatedAt = updatedAt
         self.messages = messages
         self.usage = usage
+        // 绑定列表在模型层即规范化：空白项/重复项不会影响“是否本机”的判断。
+        self.boundMachines = MachineNames.normalized(boundMachines)
+    }
+
+    // MARK: - Codable
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case claudeSessionID
+        case title
+        case createdAt
+        case updatedAt
+        case messages
+        case usage
+        case boundMachines
+    }
+
+    /// 解码：boundMachines 使用 decodeIfPresent，保证旧转录（无该字段）
+    /// 仍可加载，并按本机会话（空列表）处理；其余字段维持原有的必填语义。
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        claudeSessionID = try container.decodeIfPresent(String.self, forKey: .claudeSessionID)
+        title = try container.decode(String.self, forKey: .title)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        messages = try container.decode([ChatMessage].self, forKey: .messages)
+        usage = try container.decodeIfPresent(UsageSummary.self, forKey: .usage)
+        let decodedMachines = try container.decodeIfPresent([String].self, forKey: .boundMachines) ?? []
+        boundMachines = MachineNames.normalized(decodedMachines)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encodeIfPresent(claudeSessionID, forKey: .claudeSessionID)
+        try container.encode(title, forKey: .title)
+        try container.encode(createdAt, forKey: .createdAt)
+        try container.encode(updatedAt, forKey: .updatedAt)
+        try container.encode(messages, forKey: .messages)
+        try container.encodeIfPresent(usage, forKey: .usage)
+        try container.encode(boundMachines, forKey: .boundMachines)
     }
 }
 

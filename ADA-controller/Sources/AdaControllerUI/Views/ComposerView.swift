@@ -7,7 +7,8 @@
 // - 进程运行中额外显示停止按钮（interrupt）；
 // - 模型菜单：会话内即时切换（控制通道 set_model）；
 // - effort 菜单：标注「下一会话」，写入配置、下次启动生效；
-// - 关注机器：从 config.machines 选择，随用户消息写入 CLI；
+// - 关注机器：从当前会话的绑定列表选择，随用户消息写入 CLI；
+//   本机会话不显示可选主机，也不能指定远端机器；
 // - 进程非 running 时编辑器与发送禁用，下方以文案解释原因（不弹阻塞 alert）。
 //
 // 编辑器为何不用 SwiftUI TextEditor：TextEditor 把裸 Return 直接交给底层
@@ -198,16 +199,23 @@ struct ComposerView: View {
         .help("思考强度仅对下一会话生效")
     }
 
+    @ViewBuilder
     private var focusMenu: some View {
-        Menu {
-            Button {
-                chat.setFocusMachine(nil)
-            } label: {
-                Label("自动判断", systemImage: chat.focusMachine == nil ? "checkmark" : "circle")
-            }
-            if !appState.config.machines.isEmpty {
+        let machines = MachineNames.normalized(appState.activeSession?.boundMachines ?? [])
+        if machines.isEmpty {
+            Label("本机会话", systemImage: "laptopcomputer")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .help("本会话未绑定被控机器，不能操作远端主机")
+        } else {
+            Menu {
+                Button {
+                    chat.setFocusMachine(nil)
+                } label: {
+                    Label("自动判断", systemImage: chat.focusMachine == nil ? "checkmark" : "circle")
+                }
                 Divider()
-                ForEach(appState.config.machines, id: \.self) { machine in
+                ForEach(machines, id: \.self) { machine in
                     Button {
                         chat.setFocusMachine(machine)
                     } label: {
@@ -215,14 +223,14 @@ struct ComposerView: View {
                               systemImage: chat.focusMachine == machine ? "checkmark" : "circle")
                     }
                 }
+            } label: {
+                Label("关注机器：\(chat.focusMachine ?? "自动")", systemImage: "desktopcomputer")
+                    .font(.caption)
             }
-        } label: {
-            Label("关注机器：\(chat.focusMachine ?? "自动")", systemImage: "desktopcomputer")
-                .font(.caption)
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("在当前消息里提示 Claude 关注的目标机器（仅限已绑定的主机）")
         }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .help("在当前消息里提示 Claude 关注的目标机器")
     }
 
     /// 进程不可发送时的解释文案（running 时留空）。

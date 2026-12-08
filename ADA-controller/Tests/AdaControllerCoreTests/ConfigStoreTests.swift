@@ -54,6 +54,7 @@ final class ConfigStoreTests: XCTestCase {
             XCTAssertNil(config.claudeBinaryPath)
             XCTAssertNil(config.model)
             XCTAssertNil(config.effort)
+            XCTAssertNil(config.agent)
             XCTAssertEqual(config.permissionMode, .ask)
             XCTAssertFalse(config.remoteToolsRequireApproval)
             XCTAssertEqual(config.environment, [:])
@@ -74,6 +75,7 @@ final class ConfigStoreTests: XCTestCase {
                 claudeBinaryPath: "/usr/local/bin/claude",
                 model: "sonnet",
                 effort: "high",
+                agent: "codebase-memory",
                 permissionMode: .acceptEdits,
                 remoteToolsRequireApproval: true,
                 // 环境变量的「值」不落盘（设计文档 §6.8），往返只比较键；
@@ -165,6 +167,7 @@ final class ConfigStoreTests: XCTestCase {
             XCTAssertNil(config.claudeBinaryPath)
             XCTAssertNil(config.model)
             XCTAssertNil(config.effort)
+            XCTAssertNil(config.agent)
             XCTAssertEqual(config.permissionMode, .ask)
             XCTAssertFalse(config.remoteToolsRequireApproval)
             XCTAssertEqual(config.environment, [:])

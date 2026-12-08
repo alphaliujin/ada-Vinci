@@ -19,7 +19,7 @@ public struct AppCommands: Commands {
     public var body: some Commands {
         CommandGroup(replacing: .newItem) {
             Button("新建对话") {
-                appState.newChat()
+                appState.requestNewChat()
             }
             .keyboardShortcut("n", modifiers: .command)
         }

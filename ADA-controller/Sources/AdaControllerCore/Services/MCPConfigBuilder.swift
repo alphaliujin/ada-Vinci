@@ -70,9 +70,23 @@ public enum MCPConfigBuilder {
         try write(data, to: url)
     }
 
+    /// 本机会话的 `--mcp-config` 内容：声明零个 MCP server。
+    ///
+    /// 与 `--strict-mcp-config` 配合时，Claude 不会加载任何用户 MCP，
+    /// 也不会启动 ada helper；本机会话因此没有远程工具可用。
+    public static func emptyMCPConfig() throws -> Data {
+        try encode(MCPConfigPayload(mcpServers: [:]))
+    }
+
+    /// 写入空 MCP 配置（本机会话用），权限与普通配置一致。
+    public static func writeEmptyMCPConfig(to url: URL) throws {
+        try write(try emptyMCPConfig(), to: url)
+    }
+
     /// ada-mcp helper 的启动配置（键名与 MCPHelperConfig 一致）。
     ///
-    /// 空机器清单合法：用户尚未配置被控机器时 helper 仍应能启动。
+    /// 空机器清单可生成但会拒绝所有远端调用；App 只在绑定会话中启动 helper，
+    /// 因此正常流程不会传入空列表。
     public static func helperConfig(relayURL: String,
                                     clientToken: String,
                                     machines: [String]) throws -> Data {

@@ -76,6 +76,27 @@ struct ChatView: View {
         .sheet(isPresented: $showRawEvents) {
             RawEventsView(lines: chat.rawEvents)
         }
+        // 空态示例：requestNewChat 先把文本放进 pendingComposerPrefill，
+        // 这里消费一次并清空，避免后续会话重复填入。
+        .onAppear { consumePendingPrefill() }
+        .onChange(of: appState.pendingComposerPrefill) { _, _ in
+            consumePendingPrefill()
+        }
+        .onChange(of: appState.activeSession?.id) { _, _ in
+            consumePendingPrefill()
+        }
+    }
+
+    /// 把待填入文本转成输入区草稿（一次性）。
+    ///
+    /// 只在选择框已关闭且已有活动会话时消费：新建会话弹出主机选择时，
+    /// 文本先留在 pending 中；取消选择会由 AppState 清空，不留下“幽灵草稿”。
+    private func consumePendingPrefill() {
+        guard !appState.isNewChatPickerPresented,
+              appState.activeSession != nil,
+              let text = appState.pendingComposerPrefill else { return }
+        draft = text
+        appState.pendingComposerPrefill = nil
     }
 
     // MARK: - 消息流
@@ -87,8 +108,7 @@ struct ChatView: View {
                     LazyVStack(alignment: .leading, spacing: 14) {
                         if appState.activeSession == nil {
                             EmptyStateView(machineStatuses: machineStatuses) { example in
-                                appState.newChat()
-                                draft = example
+                                appState.requestNewChat(prefill: example)
                             }
                             .frame(maxWidth: .infinity)
                         } else if chat.messages.isEmpty && chat.streamingText.isEmpty {

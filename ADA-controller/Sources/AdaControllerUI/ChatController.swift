@@ -120,8 +120,9 @@ public final class ChatController: ObservableObject {
     /// 启动（或恢复）一个会话。
     ///
     /// 流程：停掉旧会话 → 载入历史消息并重置发布状态 → 定位 claude CLI →
-    /// 校验随包 helper → 写会话级 MCP/helper 配置（0600）→ 组装环境与参数 →
+    /// （绑定会话）校验随包 helper → 写会话级 MCP 配置（0600）→ 组装环境与参数 →
     /// 启动子进程并把事件桥接回主线程。
+    /// 本机会话写空 MCP 配置且不启动 helper；绑定会话的 helper 只接受会话绑定列表。
     /// 任一准备步骤失败都以 `.failed(可操作文案)` 收尾，不启动进程、不崩溃。
     public func begin(session: ChatSession, config: AppConfig, token: String) async {
         // 0. 先递增代际：此后旧进程的任何迟到事件都会被本轮 begin 丢弃。
@@ -152,13 +153,21 @@ public final class ChatController: ObservableObject {
         rawEvents = []
         actionableError = nil
         actionNotice = nil
+        focusMachine = nil
         model = config.model
         state = .starting
 
-        // 3. relay token 是 helper 的必需参数：缺失时给出可操作提示。
+        // 会话绑定在本轮启动时固定：空列表是本机会话（不加载 ada MCP），
+        // 非空时 helper 只接受这些 machine。绑定来源是会话本身，而不是
+        // 当前全局机器清单，避免会话运行期间改设置导致权限漂移。
+        let boundMachines = MachineNames.normalized(session.boundMachines)
+        let isLocalSession = boundMachines.isEmpty
+
+        // 3. relay token 是绑定会话 helper 的必需参数；本机会话不需要。
         let clientToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clientToken.isEmpty else {
-            fail("尚未配置 relay client token：请打开设置填写，或使用侧栏「导入」读取既有配置后重试。")
+        if !isLocalSession, clientToken.isEmpty {
+            fail("本会话绑定了被控机器，但尚未配置 relay client token："
+                 + "请打开设置填写，或使用侧栏「导入」读取既有配置后重试。")
             return
         }
 
@@ -171,16 +180,20 @@ public final class ChatController: ObservableObject {
             return
         }
 
-        // 5. 随包 helper：由 XcodeGen 拷贝到 Contents/Helpers/ada-mcp。
+        // 5. 随包 helper：只有绑定会话需要；本机会话完全不加载 ada MCP。
+        //    由 XcodeGen 拷贝到 Contents/Helpers/ada-mcp。
         let helperURL = Bundle.main.bundleURL
             .appendingPathComponent("Contents/Helpers/ada-mcp", isDirectory: false)
-        guard FileManager.default.isExecutableFile(atPath: helperURL.path) else {
+        if !isLocalSession,
+           !FileManager.default.isExecutableFile(atPath: helperURL.path) {
             fail("未找到随包的 ada-mcp helper（Contents/Helpers/ada-mcp）："
                  + "请重新构建或安装完整的 ADA-controller.app。")
             return
         }
 
-        // 6. 会话级 MCP 与 helper 配置：目录 0700，文件 0600（含 client token）。
+        // 6. 会话级 MCP 配置：目录 0700，文件 0600。
+        //    - 绑定会话：写 helper 配置（含 client token）与指向 helper 的 MCP 声明；
+        //    - 本机会话：写空 MCP 声明，并清掉可能遗留的 helper 配置（含 token）。
         let sessionDirectory = AppPaths.mcpDirectory
             .appendingPathComponent(session.id.uuidString.lowercased(), isDirectory: true)
         let helperConfigURL = sessionDirectory.appendingPathComponent("helper-config.json")
@@ -190,13 +203,25 @@ public final class ChatController: ObservableObject {
                 at: sessionDirectory,
                 withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700])
-            try MCPConfigBuilder.writeHelperConfig(to: helperConfigURL,
-                                                  relayURL: config.relayURL,
-                                                  clientToken: clientToken,
-                                                  machines: config.machines)
-            try MCPConfigBuilder.writeMCPConfig(to: mcpConfigURL,
-                                               helperPath: helperURL.path,
-                                               helperConfigPath: helperConfigURL.path)
+            if isLocalSession {
+                try MCPConfigBuilder.writeEmptyMCPConfig(to: mcpConfigURL)
+                if FileManager.default.fileExists(atPath: helperConfigURL.path) {
+                    do {
+                        try FileManager.default.removeItem(at: helperConfigURL)
+                    } catch {
+                        // 本会话不会读取该文件；失败只记日志，不阻塞启动。
+                        log(.warn, "会话", "清理旧 helper 配置失败：\(error.localizedDescription)")
+                    }
+                }
+            } else {
+                try MCPConfigBuilder.writeHelperConfig(to: helperConfigURL,
+                                                      relayURL: config.relayURL,
+                                                      clientToken: clientToken,
+                                                      machines: boundMachines)
+                try MCPConfigBuilder.writeMCPConfig(to: mcpConfigURL,
+                                                   helperPath: helperURL.path,
+                                                   helperConfigPath: helperConfigURL.path)
+            }
         } catch {
             fail("生成 MCP 配置失败：\(error.localizedDescription)")
             return
@@ -247,18 +272,22 @@ public final class ChatController: ObservableObject {
             inheritUserSettings: config.inheritUserSettings,
             model: config.model,
             effort: config.effort,
+            agent: config.agent,
             sessionID: UUID().uuidString.lowercased(),
             resumeID: session.claudeSessionID,
-            machines: config.machines,
+            machines: boundMachines,
             customSystemPrompt: config.customSystemPrompt)
         let spec = LaunchSpec(executable: binary,
                               arguments: ClaudeArgumentsBuilder.arguments(for: options),
                               environment: environment,
                               currentDirectory: workspaceURL)
 
+        let bindingText = isLocalSession
+            ? "本机会话"
+            : "绑定 " + boundMachines.joined(separator: "、")
         log(.info, "claude",
             "启动会话 \(session.id.uuidString.lowercased())：\(binary.path)"
-            + "（权限模式 \(config.permissionMode.rawValue)，"
+            + "（权限模式 \(config.permissionMode.rawValue)，\(bindingText)，"
             + (session.claudeSessionID == nil ? "新会话" : "恢复会话") + "）")
 
         // 10. 建立事件桥并启动进程。
@@ -363,13 +392,16 @@ public final class ChatController: ObservableObject {
     }
 
     /// 设置关注机器；空白视为「不指定」。
+    /// 只接受当前会话绑定列表内的机器：本机会话或未绑定机器一律回落为 nil，
+    /// 避免界面/消息里出现会话无权操作的机器名。
     public func setFocusMachine(_ machine: String?) {
         let trimmed = machine?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let trimmed, !trimmed.isEmpty {
-            focusMachine = trimmed
-        } else {
+        guard let trimmed, !trimmed.isEmpty else {
             focusMachine = nil
+            return
         }
+        let boundMachines = MachineNames.normalized(activeSession?.boundMachines ?? [])
+        focusMachine = boundMachines.contains(trimmed) ? trimmed : nil
     }
 
     /// 关闭可操作错误横幅。

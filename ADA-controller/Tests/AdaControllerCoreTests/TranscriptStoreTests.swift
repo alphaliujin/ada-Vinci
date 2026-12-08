@@ -37,14 +37,16 @@ final class TranscriptStoreTests: XCTestCase {
                              updatedAt: Date,
                              messages: [ChatMessage] = [],
                              claudeSessionID: String? = nil,
-                             usage: UsageSummary? = nil) -> ChatSession {
+                             usage: UsageSummary? = nil,
+                             boundMachines: [String] = []) -> ChatSession {
         ChatSession(id: id,
                     claudeSessionID: claudeSessionID,
                     title: title,
                     createdAt: createdAt,
                     updatedAt: updatedAt,
                     messages: messages,
-                    usage: usage)
+                    usage: usage,
+                    boundMachines: boundMachines)
     }
 
     /// 在临时目录内的 sessions/ 子目录创建 store 并执行测试主体；
@@ -87,7 +89,8 @@ final class TranscriptStoreTests: XCTestCase {
                                       updatedAt: t.addingTimeInterval(60),
                                       messages: messages,
                                       claudeSessionID: "claude-sess-1",
-                                      usage: usage)
+                                      usage: usage,
+                                      boundMachines: [" win-pc ", "mac-mini", "win-pc"])
             try store.save(session)
 
             // 目录 0700；文件名为小写 UUID、权限 0600。
@@ -103,9 +106,37 @@ final class TranscriptStoreTests: XCTestCase {
             // 无损往返：save 不改写 updatedAt，加载结果与保存值完全相等。
             let loaded = try store.load(id: session.id)
             XCTAssertEqual(loaded, session)
+            XCTAssertEqual(loaded.boundMachines, ["win-pc", "mac-mini"],
+                           "会话绑定主机应无损往返")
+            XCTAssertFalse(loaded.isLocalSession)
             XCTAssertEqual(loaded.updatedAt, session.updatedAt,
                            "save 不得修改调用方设置的 updatedAt")
             XCTAssertEqual(store.list(), [session])
+        }
+    }
+
+    /// 旧版本转录没有 boundMachines 字段：仍可解码，并 fail closed 为本机会话。
+    func testLegacySessionWithoutBoundMachinesDecodesAsLocal() throws {
+        try withTempStore { dir, store in
+            let id = UUID()
+            let iso = ISO8601DateFormatter()
+            let created = iso.string(from: baseTime)
+            let updated = iso.string(from: baseTime.addingTimeInterval(30))
+            let json = """
+            {"id":"\(id.uuidString)","title":"旧会话","createdAt":"\(created)",\
+            "updatedAt":"\(updated)","messages":[]}
+            """
+            let fileURL = dir.appendingPathComponent(
+                "\(id.uuidString.lowercased()).json")
+            try Data(json.utf8).write(to: fileURL)
+
+            let loaded = try store.load(id: id)
+            XCTAssertEqual(loaded.title, "旧会话")
+            XCTAssertEqual(loaded.messages, [])
+            XCTAssertEqual(loaded.boundMachines, [],
+                           "缺少 boundMachines 的旧转录应默认本机会话")
+            XCTAssertTrue(loaded.isLocalSession,
+                          "旧转录升级后不得默认获得远端操作能力")
         }
     }
 

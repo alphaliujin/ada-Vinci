@@ -12,11 +12,22 @@ struct EmptyStateView: View {
     /// 点击示例：把示例文本填入输入框（ChatView 负责新建会话）。
     let onExample: (String) -> Void
 
-    private let examples = [
-        "列出 win-pc 的进程",
-        "读取远端日志",
-        "检查磁盘占用",
-    ]
+    /// 示例随可用机器切换：没有配置机器时展示本机任务，避免引导用户
+    /// 在本机会话里发起无法执行的远端操作。
+    private var examples: [String] {
+        if let firstMachine = machineStatuses.first?.name {
+            return [
+                "列出 \(firstMachine) 的进程",
+                "读取远端日志",
+                "检查磁盘占用",
+            ]
+        }
+        return [
+            "总结当前工作区",
+            "解释项目结构",
+            "检查本机磁盘占用",
+        ]
+    }
 
     var body: some View {
         VStack(spacing: 18) {

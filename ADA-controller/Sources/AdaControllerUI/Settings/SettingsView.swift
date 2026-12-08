@@ -66,6 +66,8 @@ struct SettingsDraft: Equatable {
     var claudeBinaryPath: String
     var model: String?
     var effort: String?
+    /// 后台 Claude 会话使用的自定义 agent（config.agent，CLI --agent）。
+    var agent: String?
     var permissionMode: PermissionMode
     var inheritUserSettings: Bool
     var workspacePath: String
@@ -89,6 +91,7 @@ struct SettingsDraft: Equatable {
         self.claudeBinaryPath = config.claudeBinaryPath ?? ""
         self.model = config.model
         self.effort = config.effort
+        self.agent = config.agent
         self.permissionMode = config.permissionMode
         self.inheritUserSettings = config.inheritUserSettings
         self.workspacePath = config.workspacePath ?? ""
@@ -204,6 +207,7 @@ struct SettingsDraft: Equatable {
             claudeBinaryPath: Self.nonEmpty(claudeBinaryPath),
             model: model,
             effort: effort,
+            agent: Self.nonEmpty(agent),
             permissionMode: permissionMode,
             remoteToolsRequireApproval: remoteToolsRequireApproval,
             environment: environment,
@@ -226,6 +230,7 @@ struct SettingsDraft: Equatable {
         if tokenSaved { tokenPresent = true }
         claudeBinaryPath = Self.nonEmpty(claudeBinaryPath) ?? ""
         workspacePath = Self.nonEmpty(workspacePath) ?? ""
+        agent = Self.nonEmpty(agent)
     }
 
     /// 去首尾空白；nil 或空白返回 nil（供建配置时省略空字段）。
@@ -265,6 +270,8 @@ public struct SettingsView: View {
                     .tabItem { Label("一般", systemImage: "gearshape") }
                 MachinesSettingsTab(draft: $draft)
                     .tabItem { Label("机器", systemImage: "desktopcomputer") }
+                AgentSettingsTab(draft: $draft)
+                    .tabItem { Label("智能体", systemImage: "brain") }
                 AdvancedSettingsTab(draft: $draft)
                     .tabItem { Label("高级", systemImage: "slider.horizontal.3") }
             }

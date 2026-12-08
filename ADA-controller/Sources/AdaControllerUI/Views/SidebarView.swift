@@ -5,7 +5,7 @@
 // - List(.sidebar) 三个 Section：
 //   1) relay 状态卡（材质卡片 + 状态点 + 地址，点击弹出 RelayStatusView）；
 //   2) 被控机器（状态点 + 机器名 + 通道数，分区标题带刷新按钮）；
-//   3) 会话（标题 + 相对时间，分区标题带新建对话按钮）；
+//   3) 会话（标题 + 相对时间 + 本机/绑定主机，分区标题带新建对话按钮）；
 // - 底部 safeAreaInset：日志入口（打开本文件内的 LogsSheet）与导入菜单；
 // - 导入结果用本地 alert 呈现（不污染 AppState 的发布状态）。
 //
@@ -69,7 +69,7 @@ struct SidebarView: View {
                     Text("会话")
                     Spacer()
                     Button {
-                        appState.newChat()
+                        appState.requestNewChat()
                     } label: {
                         Image(systemName: "plus")
                     }
@@ -192,15 +192,26 @@ struct SidebarView: View {
     // MARK: - 会话
 
     private func sessionRow(_ session: ChatSession) -> some View {
-        Button {
+        let bindingHelp = session.isLocalSession
+            ? "本机会话"
+            : "绑定主机：" + session.boundMachines.joined(separator: "、")
+        return Button {
             appState.open(session)
         } label: {
             VStack(alignment: .leading, spacing: 2) {
                 Text(session.title)
                     .lineLimit(1)
-                Text(Formatters.relativeTime(session.updatedAt))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 4) {
+                    Text(Formatters.relativeTime(session.updatedAt))
+                    Text("·")
+                    Text(session.isLocalSession
+                         ? "本机"
+                         : session.boundMachines.joined(separator: "、"))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
@@ -211,7 +222,7 @@ struct SidebarView: View {
                 ? Color.accentColor.opacity(0.18)
                 : Color.clear
         )
-        .help(session.title)
+        .help("\(session.title) · \(bindingHelp)")
         .contextMenu {
             Button("删除会话…", role: .destructive) {
                 appState.sessionPendingDeletion = session

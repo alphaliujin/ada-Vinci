@@ -68,6 +68,30 @@ final class MCPConfigBuilderTests: XCTestCase {
         XCTAssertEqual(ada["args"] as? [String], ["--config", helperConfigPath])
     }
 
+    // MARK: - 本机会话的空配置
+
+    /// 本机会话声明零个 MCP server；配合 --strict-mcp-config 时不加载任何 MCP。
+    func testEmptyMCPConfigDeclaresNoServers() throws {
+        let data = try MCPConfigBuilder.emptyMCPConfig()
+        let root = try jsonObject(data)
+        XCTAssertEqual(Set(root.keys), ["mcpServers"])
+        let servers = try XCTUnwrap(root["mcpServers"] as? [String: Any])
+        XCTAssertTrue(servers.isEmpty, "本机会话的 MCP 配置不得声明任何 server")
+    }
+
+    /// 空配置落盘同样收紧权限，且内容与 emptyMCPConfig 一致。
+    func testWriteEmptyMCPConfigCreatesSecureFile() throws {
+        try withTempDir { dir in
+            let fileURL = dir.appendingPathComponent("nested/session.json")
+            try MCPConfigBuilder.writeEmptyMCPConfig(to: fileURL)
+
+            XCTAssertEqual(try posixMode(of: fileURL), 0o600)
+            XCTAssertEqual(try posixMode(of: fileURL.deletingLastPathComponent()), 0o700)
+            XCTAssertEqual(try canonicalJSON(Data(contentsOf: fileURL)),
+                           try canonicalJSON(MCPConfigBuilder.emptyMCPConfig()))
+        }
+    }
+
     // MARK: - helperConfig JSON 形状
 
     /// helperConfig 的键名恰为 relayURL/clientToken/machines，
@@ -95,7 +119,7 @@ final class MCPConfigBuilderTests: XCTestCase {
             XCTAssertEqual(loaded.clientToken, token)
             XCTAssertEqual(loaded.machines, machines)
 
-            // 空机器清单合法（用户尚未配置被控机器时仍可生成配置）。
+            // 空机器清单可生成；运行时 helper 会拒绝所有远端调用。
             let emptyMachines = try MCPConfigBuilder.helperConfig(relayURL: relayURL,
                                                                   clientToken: token,
                                                                   machines: [])

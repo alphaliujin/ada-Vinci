@@ -17,6 +17,9 @@ public actor MCPServer {
 
     private let router: MachineRouting
     private let write: @Sendable (Data) async throws -> Void
+    /// 本会话允许操作的机器集合；nil 表示不做额外限制（仅嵌入/测试场景），
+    /// 空集合拒绝全部远端调用。helper 始终传入会话绑定列表。
+    private let allowedMachines: Set<String>?
     private var inFlight: [String: Task<Void, Never>] = [:]
     private var requestMachines: [String: String] = [:]
     /// 每次 tools/call 的调用身份：取消只作用于本客户端自己的这次调用。
@@ -42,8 +45,10 @@ public actor MCPServer {
     private var progressContinuation: AsyncStream<[String: Any]>.Continuation?
 
     public init(router: MachineRouting,
+                allowedMachines: Set<String>? = nil,
                 write: @escaping @Sendable (Data) async throws -> Void) {
         self.router = router
+        self.allowedMachines = allowedMachines
         self.write = write
     }
 
@@ -153,6 +158,13 @@ public actor MCPServer {
         var arguments = params["arguments"] as? [String: Any] ?? [:]
         guard let machine = arguments.removeValue(forKey: "machine") as? String, !machine.isEmpty else {
             await sendError(id: req.id ?? NSNull(), code: -32602, message: "machine 必填")
+            return nil
+        }
+        // 会话绑定是最外层的授权边界：即使模型构造了其他机器名，
+        // 未在允许列表中的调用也不会进入路由队列、不会到达任何被控主机。
+        if let allowedMachines, !allowedMachines.contains(machine) {
+            await sendError(id: req.id ?? NSNull(), code: -32602,
+                            message: "machine「\(machine)」不在本会话绑定的主机列表内，拒绝执行")
             return nil
         }
         let key = req.idKey

@@ -11,6 +11,9 @@ Universal 二进制）。它通过 ada-relay 监控被控机器状态，并在�
   --output-format stream-json` 常驻，stdin 写入用户轮次，stdout 逐行读取事件。
 - 会话管理：历史会话可随时打开并 `--resume` 恢复；侧栏右键或聊天页工具栏可删除
   会话（二次确认后删除转录文件与该会话的 MCP 配置，不可恢复）。
+- 会话绑定：新建会话可选择一个或多个被控主机；不选择或未配置机器时为本机会话。
+  绑定写入会话转录，侧栏与窗口副标题展示；本机会话不加载 ada MCP，绑定会话的
+  helper 只接受绑定列表内的 `machine`。
 - 远程工具：随包 helper `Contents/Helpers/ada-mcp` 是 stdio MCP server，
   Claude 通过 `--mcp-config` 加载；helper 自己再维持一条独立的 relay 连接执行工具调用。
 - 权限：Claude 的 `can_use_tool` 请求经 stdio 控制通道回到 App，弹原生确认框；
@@ -60,7 +63,7 @@ ADA-controller/
 │   │   ├── MCP/                 # MCPServer、ToolCatalog（10 个工具）、MCPHelperConfig
 │   │   └── Utilities/           # ProcessRunner、JSONLineCodec、路径、格式化、密钥掩码
 │   └── ada-mcp/                 # 随包 stdio MCP helper（嵌入 Contents/Helpers/ada-mcp）
-├── Tests/AdaControllerCoreTests/ # 核心层单元测试（177 个）
+├── Tests/AdaControllerCoreTests/ # 核心层单元测试（191 个）
 └── scripts/
     ├── make-icon.swift          # 生成占位 AppIcon PNG
     ├── build.sh                 # 本地 Debug 构建 + 签名校验
@@ -131,8 +134,29 @@ swift scripts/make-icon.swift
    「本次允许 / 本会话总是允许 / 拒绝」。远程 ada 工具默认自动放行（完整能力定位），
    可在设置里改为逐次确认；「完全放开」（bypass）需要显式选择，设置页会以警示色
    说明其风险。默认继承 `~/.claude` 用户配置，详见「安全模型」。
-7. **工作目录**：Claude 会话默认在
+7. **智能体**：设置 → 智能体 选择后台 Claude 使用的自定义 agent。列表扫描
+   `~/.claude/agents` 与工作区 `.claude/agents` 下的 `.md` 定义（只读取
+   frontmatter 的 name/description，同名时工作区优先）；保存后以
+   `--agent <name>` 用于之后的新会话，不指定时使用 CLI/用户配置的默认 agent。
+8. **工作目录**：Claude 会话默认在
    `~/Library/Application Support/ADA-controller/workspace` 下运行，可在设置中改。
+
+### 会话与被控主机绑定
+
+- **新建**：已配置机器时，⌘N 或侧栏「+」会先弹出主机选择框，可多选；不勾选任何
+  机器 = 本机会话。尚未配置机器时直接创建本机会话，不弹空选择框。
+- **固定**：绑定在创建时写入会话转录，之后打开/恢复该会话沿用原绑定；当前界面不
+  提供中途改绑。侧栏会话第二行显示「本机」或主机列表，窗口副标题显示同样信息。
+- **本机会话**：`--mcp-config` 只声明空 `mcpServers`，不启动 `ada-mcp`，也不传
+  `--allowedTools`；系统提示明确禁止远程操作。因此应用内的 ada 远端工具不存在。
+- **绑定会话**：helper 配置与系统提示只包含绑定主机；`MCPServer` 在 JSON-RPC
+  参数校验阶段拒绝列表外的 `machine`，调用不会到达 router 或被控主机；输入区的
+  「关注机器」菜单也只列出绑定主机。
+- **旧会话**：升级前转录没有 `boundMachines` 字段，解码时按本机会话处理，不会
+  因缺字段默认获得远端权限。
+- **边界说明**：以上约束针对应用的 ada 远程工具通道。Claude 仍保留本机工具能力
+  （例如本机 Bash），本机会话的「不能操作远端」不是网络级隔离；需要更强隔离时
+  应结合本机权限策略或沙箱。
 
 应用数据目录（首次启动自动创建，权限 0700；文件 0600）：
 
@@ -174,7 +198,7 @@ xcodebuild -project ADA-controller.xcodeproj -scheme AdaControllerApp \
   -configuration Debug -derivedDataPath ../build/ada-controller test
 ```
 
-当前核心层共 177 个单元测试（模型、配置/密钥、relay 监控与路由、进程生命周期、
+当前核心层共 191 个单元测试（模型、配置/密钥、relay 监控与路由、进程生命周期、
 控制通道与权限、事件归约、MCP server 与 helper、转录/日志、格式化等）。
 
 ## 发布（Universal Release）
@@ -300,6 +324,10 @@ Developer ID 签名 + 公证。
   hooks 与 allow 规则；认证需由环境变量或 CLI 登录提供）。设置页对两种模式均有说明。
 - **MCP 隔离**：`claude` 以 `--strict-mcp-config` 启动，只加载 App 生成的 `ada`
   server，不加载用户既有的 MCP 配置。
+- **会话级机器授权**：绑定列表随会话转录持久化；本机会话使用空 `mcpServers` 且
+  不启动 helper，绑定会话的 helper 在 `tools/call` 准入阶段拒绝列表外的
+  `machine`。绑定在创建时固定；之后增删全局机器清单都不会改变已建会话的范围，
+  要调整请新建会话。
 - **网络面**：App 与 helper 都不监听 TCP 端口；只有 stdio 与出站 relay 连接。
   权限控制通道是 `claude` 子进程的私有管道，本地其他进程无法注入。
 - **进程启动**：所有进程调用走 `ProcessRunner` 与参数数组（不拼接 shell 字符串），
@@ -336,25 +364,34 @@ Developer ID 签名 + 公证。
 ## 手动验收清单
 
 以下清单区分「本仓库自动化验证已覆盖」与「需要真机/真实凭据人工确认」。
-最近一次自动化验证环境：macOS 27.2.1、Xcode 27.2、XcodeGen 2.45.4，
-日期 2026-12-07。
+最近一次自动化验证环境：macOS 27.2.1、Xcode 27.2、XcodeGen 2.45.4；
+Debug 构建与测试于 2026-12-08 重跑；Release 检查来自 2026-12-07 的构建。
 
 自动化验证（已通过）：
 
 - [x] `xcodegen generate` 成功生成工程。
-- [x] `xcodebuild ... test`：177 个核心层测试全部通过（0 failures）。
+- [x] `xcodebuild ... test`：191 个核心层测试全部通过（0 failures）。
 - [x] `./scripts/build.sh`：Debug 构建成功，ad-hoc 签名校验通过。
 - [x] `./scripts/release.sh`：Release 归档成功，`ADA-controller` 与 `ada-mcp`
       均含 `x86_64 arm64`；输出 `dist/ADA-controller.app` 与
-      `dist/ADA-controller-0.1.0-universal.zip`。
+      `dist/ADA-controller-0.1.0-universal.zip`（2026-12-07 构建，本次改动未重新打包）。
 - [x] `./scripts/verify-app.sh ../dist/ADA-controller.app`：PASS（结构、helper、
       双架构、Info.plist、签名均通过；ad-hoc 未公证被如实标注）。
 - [x] helper 冒烟：无参数与配置缺失均以退出码 2 结束并输出用法/原因。
 
-人工验收（本次未执行，标记为未验证）：
+人工验收（部分执行；未执行的项保持未验证）：
 
-- [ ] 使用真实 client token 连接 `wss://relay.zaowu.team`，relay 状态显示已连接。
-      （未验证：本次环境无 relay 凭据，未做真实连接。）
+- [x] 本机会话启动参数不含 `--allowedTools`，`mcp-config.json` 为
+      `{"mcpServers":{}}`，且不生成 helper 配置。
+      （已验证：2026-12-08 Debug 实例检查真实进程参数与落盘文件。）
+- [x] 真实 `ada-mcp` helper 在配置绑定 `win-pc` 时，对 `imac` 的 `tools/call`
+      返回 `-32602` 并在准入阶段拒绝，不触达 relay/router。
+      （已验证：2026-12-08 直接向 Debug helper 发送 JSON-RPC 请求。）
+- [ ] 新建会话选择一台或多台主机后，侧栏/窗口副标题显示绑定，多选弹窗交互正常。
+      （未验证：GUI 自动化受辅助功能权限影响，未完成多选弹窗的交互验收；
+      绑定选择与展示逻辑已由核心层测试与实现自审覆盖。）
+- [x] 使用真实 client token 连接 `wss://relay.zaowu.team`，relay 状态显示已连接。
+      （已验证：2026-12-08 主实例日志显示「中继状态：已连接」。）
 - [ ] 机器 `win-pc` 显示在线（监控探活正常）。
       （未验证：依赖真实 relay 与在线 agent。）
 - [ ] 新建会话，输入「列出 win-pc 的进程」，`process_list` 工具卡片返回结果。

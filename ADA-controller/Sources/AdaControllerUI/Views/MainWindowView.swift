@@ -30,7 +30,14 @@ public struct MainWindowView: View {
                 ChatView(chat: appState.chatController)
             }
             .navigationTitle(appState.activeSession?.title ?? "ADA-controller")
+            .navigationSubtitle(bindingSubtitle)
             .frame(minWidth: 640, minHeight: 480)
+            // 新建会话的主机选择：挂在详情视图上，与权限 sheet 分属不同视图，
+            // 避免同一视图挂多个 sheet 时的呈现冲突。
+            .sheet(isPresented: $appState.isNewChatPickerPresented) {
+                NewChatSheet()
+                    .environmentObject(appState)
+            }
         }
         .frame(minWidth: 960, minHeight: 620)
         // 权限询问：同一时刻至多一个（PermissionCoordinator 串行发布）。
@@ -54,5 +61,12 @@ public struct MainWindowView: View {
         } message: { session in
             Text("「\(session.title)」的聊天记录将从此 Mac 删除，无法恢复。")
         }
+    }
+
+    /// 详情标题旁的会话绑定说明：本机 / 绑定主机列表。
+    private var bindingSubtitle: String {
+        guard let session = appState.activeSession else { return "" }
+        if session.isLocalSession { return "本机会话" }
+        return "绑定主机：" + session.boundMachines.joined(separator: "、")
     }
 }

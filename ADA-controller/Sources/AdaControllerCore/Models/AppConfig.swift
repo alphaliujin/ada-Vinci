@@ -52,6 +52,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var model: String?
     /// 思考强度：nil/low/medium/high/xhigh/max。
     public var effort: String?
+    /// 自定义 agent 名称（claude --agent）；nil 表示使用 CLI 默认或用户设置。
+    public var agent: String?
     /// 权限模式，默认 .ask。
     public var permissionMode: PermissionMode
     /// 远程 MCP 工具是否逐次要求确认；默认 false（自动放行）。
@@ -72,6 +74,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
                 claudeBinaryPath: String? = nil,
                 model: String? = nil,
                 effort: String? = nil,
+                agent: String? = nil,
                 permissionMode: PermissionMode = .ask,
                 remoteToolsRequireApproval: Bool = false,
                 environment: [String: String] = [:],
@@ -83,6 +86,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.claudeBinaryPath = claudeBinaryPath
         self.model = model
         self.effort = effort
+        self.agent = agent
         self.permissionMode = permissionMode
         self.remoteToolsRequireApproval = remoteToolsRequireApproval
         self.environment = environment
@@ -92,7 +96,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case relayURL, machines, claudeBinaryPath, model, effort, permissionMode
+        case relayURL, machines, claudeBinaryPath, model, effort, agent, permissionMode
         case remoteToolsRequireApproval
         /// 仅键名；环境变量的值不写入配置文件（设计文档 §6.8）。
         case environmentKeys
@@ -111,6 +115,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         claudeBinaryPath = try container.decodeIfPresent(String.self, forKey: .claudeBinaryPath)
         model = try container.decodeIfPresent(String.self, forKey: .model)
         effort = try container.decodeIfPresent(String.self, forKey: .effort)
+        agent = try container.decodeIfPresent(String.self, forKey: .agent)
         permissionMode = try container.decodeIfPresent(PermissionMode.self,
                                                        forKey: .permissionMode) ?? .ask
         remoteToolsRequireApproval = try container.decodeIfPresent(
@@ -138,6 +143,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         try container.encodeIfPresent(claudeBinaryPath, forKey: .claudeBinaryPath)
         try container.encodeIfPresent(model, forKey: .model)
         try container.encodeIfPresent(effort, forKey: .effort)
+        try container.encodeIfPresent(agent, forKey: .agent)
         try container.encode(permissionMode, forKey: .permissionMode)
         try container.encode(remoteToolsRequireApproval, forKey: .remoteToolsRequireApproval)
         try container.encode(environment.keys.sorted(), forKey: .environmentKeys)

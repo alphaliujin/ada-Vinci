@@ -195,6 +195,63 @@ final class MCPServerTests: XCTestCase {
         XCTAssertEqual(router.lastMachine, "")
     }
 
+    /// 绑定列表内的机器照常执行：允许列表只做过滤，不改变合法调用的路由。
+    func testAllowedMachineCallIsRouted() async throws {
+        let router = MCPFakeRouter()
+        let source = LineSource([
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"exec","arguments":{"machine":"m1","command":"echo"}}}"#,
+        ])
+        let sink = LineSink()
+        let server = MCPServer(router: router, allowedMachines: ["m1", "m2"]) { data in
+            await sink.add(data)
+        }
+        await server.run { await source.next() }
+
+        XCTAssertEqual(router.lastMachine, "m1")
+        XCTAssertEqual(router.machinesCalled, ["m1": 1])
+        let lines = await sink.objects
+        XCTAssertNil(lines[0]["error"])
+        XCTAssertNotNil(lines[0]["result"])
+    }
+
+    /// 绑定列表外的 machine 在准入阶段被拒绝：回 -32602，绝不触达 router。
+    func testUnboundMachineIsRejectedBeforeRouting() async throws {
+        let router = MCPFakeRouter()
+        let source = LineSource([
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"exec","arguments":{"machine":"other-host","command":"whoami"}}}"#,
+        ])
+        let sink = LineSink()
+        let server = MCPServer(router: router, allowedMachines: ["m1"]) { data in
+            await sink.add(data)
+        }
+        await server.run { await source.next() }
+
+        let lines = await sink.objects
+        XCTAssertEqual(((lines[0]["error"] as? [String: Any])?["code"]) as? Int, -32602)
+        let message = (lines[0]["error"] as? [String: Any])?["message"] as? String
+        XCTAssertTrue(message?.contains("不在本会话绑定") == true,
+                      "拒绝消息应说明会话绑定限制：\(message ?? "nil")")
+        XCTAssertEqual(router.lastMachine, "")
+        XCTAssertEqual(router.machinesCalled, [:])
+    }
+
+    /// 空允许列表（异常但应 fail closed）拒绝所有远端调用。
+    func testEmptyAllowedListRejectsAllMachines() async throws {
+        let router = MCPFakeRouter()
+        let source = LineSource([
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"exec","arguments":{"machine":"m1","command":"x"}}}"#,
+        ])
+        let sink = LineSink()
+        let server = MCPServer(router: router, allowedMachines: []) { data in
+            await sink.add(data)
+        }
+        await server.run { await source.next() }
+
+        let lines = await sink.objects
+        XCTAssertEqual(((lines[0]["error"] as? [String: Any])?["code"]) as? Int, -32602)
+        XCTAssertEqual(router.machinesCalled, [:])
+    }
+
     func testToolErrorBecomesIsErrorContent() async throws {
         let router = MCPFakeRouter()
         router.error = MachineSessionError.unknownMachine
