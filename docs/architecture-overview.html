@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ada Vinci · 整体架构</title>
+<title>ada Vinci · 完整结构图</title>
 <style>
   :root { color-scheme: light; }
   html, body { margin: 0; padding: 0; background: #eef1f5; }
@@ -14,18 +14,20 @@
     -webkit-font-smoothing: antialiased;
   }
   .card {
-    width: min(1520px, 100%); background: #fff; border-radius: 16px;
+    width: min(1760px, 100%); background: #fff; border-radius: 16px;
     box-shadow: 0 10px 30px rgba(15, 23, 42, .08); padding: 8px;
   }
   svg { display: block; width: 100%; height: auto; font-family: inherit; }
   .lane { fill: #fafbfc; stroke: #e4e7ec; }
-  .lane-title { font-size: 13px; font-weight: 600; fill: #5b6572; }
+  .lane-title { font-size: 13.5px; font-weight: 600; fill: #5b6572; }
+  .app { fill: #f4fbf5; stroke: #9ccc9f; }
+  .app-ctrl { fill: #f5f8ff; stroke: #a9c4ee; }
   .node { fill: #ffffff; stroke: #d5dbe3; }
   .node-blue { fill: #f1f6ff; stroke: #a9c4ee; }
   .node-blue-strong { fill: #e3efff; stroke: #5b8def; stroke-width: 1.5; }
   .node-green { fill: #e8f5e9; stroke: #2e7d32; }
   .node-neutral { fill: #f7f9fc; stroke: #cfd8e6; }
-  .title { font-size: 14.5px; font-weight: 600; fill: #1f2937; }
+  .title { font-size: 14px; font-weight: 600; fill: #1f2937; }
   .title-s { font-size: 13px; font-weight: 600; fill: #1f2937; }
   .sub { font-size: 11.5px; fill: #667085; }
   .tiny { font-size: 10.5px; fill: #98a2b3; }
@@ -39,8 +41,8 @@
 </head>
 <body>
 <div class="card">
-<svg viewBox="0 0 1460 920" xmlns="http://www.w3.org/2000/svg" role="img"
-     aria-label="ada Vinci 整体架构图：本地 macOS AI 工具经公网中继盲桥接到远端 agent">
+<svg viewBox="0 0 1720 1150" xmlns="http://www.w3.org/2000/svg" role="img"
+     aria-label="ada Vinci 完整结构图：本地 macOS 控制端经 ada-relay 盲桥接到远端 agent，含三端内部模块与数据流">
 
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5"
@@ -50,163 +52,273 @@
   </defs>
 
   <!-- 标题 -->
-  <text x="40" y="52" font-size="24" font-weight="700" fill="#111827">ada Vinci · 整体架构</text>
+  <text x="40" y="52" font-size="24" font-weight="700" fill="#111827">ada Vinci · 完整结构图</text>
   <text x="40" y="80" font-size="13.5" fill="#667085">
-    本地 macOS AI 工具 → 公网中继盲桥接 → 远端计算机；远端只做出站连接，零入站端口
+    本地 macOS 控制端 → ada-relay 公网盲桥接 → 远端计算机；agent 零入站，仅主动出站 wss
   </text>
 
   <!-- 三条泳道 -->
-  <rect class="lane" x="30" y="110" width="390" height="720" rx="14"/>
-  <rect class="lane" x="480" y="110" width="430" height="720" rx="14"/>
-  <rect class="lane" x="970" y="110" width="460" height="720" rx="14"/>
+  <rect class="lane" x="30" y="110" width="570" height="980" rx="14"/>
+  <rect class="lane" x="630" y="110" width="500" height="980" rx="14"/>
+  <rect class="lane" x="1160" y="110" width="530" height="980" rx="14"/>
 
-  <text class="lane-title" x="52" y="140">本地 macOS</text>
-  <text class="lane-title" x="502" y="140">ada-relay · 公网 VPS（已部署）</text>
-  <text class="lane-title" x="992" y="140">远端计算机（零入站端口）</text>
+  <text class="lane-title" x="52" y="140">本地 macOS · 控制端</text>
+  <text class="lane-title" x="652" y="140">ada-relay · 公网 VPS（relay/ + internal/）</text>
+  <text class="lane-title" x="1182" y="140">远端计算机 · 被控端（零入站）</text>
 
-  <!-- ========== 左：本地 ========== -->
-  <rect class="node" x="60" y="175" width="330" height="78" rx="10"/>
-  <text class="title" x="225" y="207" text-anchor="middle">AI 工具</text>
-  <text class="sub" x="225" y="229" text-anchor="middle">Claude Code · Codex · Hermes</text>
+  <!-- ==================== 左：本地 macOS ==================== -->
 
-  <rect class="node-green" x="50" y="295" width="350" height="490" rx="12"/>
-  <text class="title-s" x="70" y="322">AdaLocal.app（P5 ✓）</text>
+  <!-- AI 工具 -->
+  <rect class="node" x="65" y="160" width="500" height="68" rx="10"/>
+  <text class="title" x="315" y="188" text-anchor="middle">AI 工具</text>
+  <text class="sub" x="315" y="210" text-anchor="middle">Claude Code · Codex · Hermes</text>
 
-  <rect class="node" x="70" y="342" width="310" height="62" rx="9"/>
-  <text class="title" x="225" y="368" text-anchor="middle">mcp 子命令</text>
-  <text class="sub" x="225" y="388" text-anchor="middle">stdio ↔ unix socket</text>
+  <!-- AdaLocal.app -->
+  <rect class="app" x="55" y="250" width="520" height="400" rx="12"/>
+  <text class="title-s" x="75" y="277">AdaLocal.app · local/（本地 MCP 桥 / 端口转发）</text>
+  <rect class="pill-ok" x="482" y="263" width="58" height="20" rx="10"/>
+  <text class="pill-text-ok" x="511" y="277" text-anchor="middle">已实现</text>
 
-  <rect class="node" x="70" y="438" width="310" height="62" rx="9"/>
-  <text class="title" x="225" y="464" text-anchor="middle">常驻 daemon</text>
-  <text class="sub" x="225" y="484" text-anchor="middle">机器列表 · 通道管理</text>
+  <rect class="node" x="75" y="290" width="480" height="54" rx="9"/>
+  <text class="title" x="315" y="312" text-anchor="middle">mcp 子命令</text>
+  <text class="sub" x="315" y="332" text-anchor="middle">stdio JSON-RPC ⇄ unix socket · 自动拉起 daemon</text>
 
-  <rect class="node-blue" x="70" y="534" width="310" height="96" rx="9"/>
-  <text class="title" x="225" y="573" text-anchor="middle">帧协议 · 流控 · 多路复用</text>
-  <text class="sub" x="225" y="595" text-anchor="middle">exec / tcp-forward 通道 · 256 KiB 窗口</text>
+  <rect class="node" x="75" y="368" width="480" height="58" rx="9"/>
+  <text class="title" x="315" y="390" text-anchor="middle">常驻 daemon</text>
+  <text class="sub" x="315" y="410" text-anchor="middle">机器列表 · 会话路由 · 单实例 unix socket</text>
 
-  <rect class="node" x="70" y="666" width="310" height="62" rx="9"/>
-  <text class="title" x="225" y="692" text-anchor="middle">NWListener</text>
-  <text class="sub" x="225" y="712" text-anchor="middle">127.0.0.1:端口 · 仅回环</text>
+  <rect class="node-neutral" x="75" y="448" width="230" height="82" rx="9"/>
+  <text class="title-s" x="190" y="472" text-anchor="middle">本地 MCP server</text>
+  <text class="sub" x="190" y="492" text-anchor="middle">10 工具 · 必填 machine</text>
+  <text class="sub" x="190" y="510" text-anchor="middle">跨机器并发 4 槽</text>
 
-  <text class="tiny" x="225" y="758" text-anchor="middle">禁用 App Nap · 长连接不被系统节流</text>
+  <rect class="node-neutral" x="325" y="448" width="230" height="82" rx="9"/>
+  <text class="title-s" x="440" y="472" text-anchor="middle">ForwardManager</text>
+  <text class="sub" x="440" y="492" text-anchor="middle">NWListener 仅 127.0.0.1</text>
+  <text class="sub" x="440" y="510" text-anchor="middle">本地端口 → 远端端口</text>
+
+  <rect class="node-blue" x="75" y="552" width="480" height="60" rx="9"/>
+  <text class="title" x="315" y="574" text-anchor="middle">RelayConnection · 帧协议 / 流控 / 多路复用</text>
+  <text class="sub" x="315" y="594" text-anchor="middle">client token · 断线重连 · 禁用 App Nap</text>
+
+  <text class="tiny" x="315" y="636" text-anchor="middle">配置 ~/Library/Application Support/AdaLocal/config.json（600）</text>
+
+  <!-- ADA-controller.app -->
+  <rect class="app-ctrl" x="55" y="670" width="520" height="390" rx="12"/>
+  <text class="title-s" x="75" y="697">ADA-controller.app · ADA-controller/（原生 AI 控制端）</text>
+  <rect class="pill-ok" x="482" y="683" width="58" height="20" rx="10"/>
+  <text class="pill-text-ok" x="511" y="697" text-anchor="middle">已实现</text>
+
+  <rect class="node" x="75" y="712" width="220" height="64" rx="9"/>
+  <text class="title" x="185" y="736" text-anchor="middle">SwiftUI 聊天界面</text>
+  <text class="sub" x="185" y="756" text-anchor="middle">AppState · ChatController</text>
+
+  <rect class="node" x="325" y="712" width="230" height="64" rx="9"/>
+  <text class="title" x="440" y="736" text-anchor="middle">Claude Code CLI 子进程</text>
+  <text class="sub" x="440" y="756" text-anchor="middle">stream-json + stdio 控制协议</text>
+
+  <rect class="node" x="75" y="796" width="220" height="64" rx="9"/>
+  <text class="title" x="185" y="820" text-anchor="middle">权限协调</text>
+  <text class="sub" x="185" y="840" text-anchor="middle">原生 sheet · fail-closed</text>
+
+  <rect class="node" x="325" y="796" width="230" height="64" rx="9"/>
+  <text class="title" x="440" y="820" text-anchor="middle">SecretStore · Keychain</text>
+  <text class="sub" x="440" y="840" text-anchor="middle">config.json 只存键名</text>
+
+  <rect class="node-blue" x="75" y="880" width="220" height="64" rx="9"/>
+  <text class="title-s" x="185" y="904" text-anchor="middle">RelayMonitorService</text>
+  <text class="sub" x="185" y="924" text-anchor="middle">RelayConnection · 15s 探活</text>
+
+  <rect class="node-blue" x="325" y="880" width="230" height="64" rx="9"/>
+  <text class="title-s" x="440" y="904" text-anchor="middle">随包 ada-mcp helper</text>
+  <text class="sub" x="440" y="924" text-anchor="middle">独立 relay 连接 · 10 工具</text>
+
+  <text class="tiny" x="315" y="975" text-anchor="middle">两条 relay 连接刻意分离：监控不被长命令阻塞，helper 随 claude 进程生灭</text>
+  <text class="tiny" x="315" y="999" text-anchor="middle">会话可绑定 1..N 台被控机；未绑定即本机会话，不加载 ada MCP</text>
+  <text class="tiny" x="315" y="1023" text-anchor="middle">共享 AdaCore（Swift Package）：AdaProtocol · AdaTransport · AdaClient</text>
 
   <!-- 左内部连线 -->
-  <path class="edge" d="M225,253 V336" marker-end="url(#arrow)"/>
-  <text class="edge-label" x="237" y="283">MCP stdio · JSON-RPC 2.0</text>
+  <path class="edge" d="M315,228 V288" marker-end="url(#arrow)"/>
+  <text class="edge-label" x="327" y="252">MCP stdio · JSON-RPC 2.0</text>
 
-  <path class="edge" d="M225,404 V432" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
-  <text class="edge-label" x="237" y="425">unix socket</text>
+  <path class="edge" d="M315,344 V366" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text class="edge-label" x="327" y="362">unix socket</text>
 
-  <path class="edge" d="M225,500 V528" marker-end="url(#arrow)"/>
-  <path class="edge" d="M225,666 V636" marker-end="url(#arrow)"/>
+  <path class="edge" d="M315,426 V438 H190 V446" marker-end="url(#arrow)"/>
+  <path class="edge" d="M315,426 V438 H440 V446" marker-end="url(#arrow)"/>
+  <text class="edge-label" x="330" y="441">路由</text>
 
-  <!-- 本地 → 中继 -->
-  <path class="edge" d="M380,582 H448 V218 H505" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
-  <text class="edge-label" x="462" y="400" text-anchor="middle"
-        transform="rotate(-90 462 400)">wss /client · client token</text>
+  <path class="edge" d="M190,530 V550" marker-end="url(#arrow)"/>
+  <path class="edge" d="M440,530 V550" marker-end="url(#arrow)"/>
 
-  <!-- ========== 中：relay ========== -->
-  <rect class="node-blue" x="505" y="175" width="185" height="86" rx="10"/>
-  <text class="title" x="597" y="207" text-anchor="middle">/client 端点</text>
-  <text class="sub" x="597" y="228" text-anchor="middle">wss · client token</text>
-  <text class="sub" x="597" y="246" text-anchor="middle">机器列表 · 打开通道</text>
+  <path class="edge" d="M295,744 H325" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
 
-  <rect class="node-blue" x="700" y="175" width="185" height="86" rx="10"/>
-  <text class="title" x="792" y="207" text-anchor="middle">/agent 端点</text>
-  <text class="sub" x="792" y="228" text-anchor="middle">wss · 设备 token</text>
-  <text class="sub" x="792" y="246" text-anchor="middle">注册 · 心跳 · 重连</text>
+  <path class="edge-dash" d="M440,776 V786 H185 V794" marker-end="url(#arrow)"/>
+  <text class="edge-label" x="450" y="784">can_use_tool / interrupt</text>
 
-  <rect class="node-blue-strong" x="505" y="315" width="380" height="104" rx="10"/>
-  <text class="title" x="695" y="352" text-anchor="middle">盲桥接</text>
-  <text class="sub" x="695" y="376" text-anchor="middle">通道 ID 对侧重映射 · WINDOW 透传</text>
-  <text class="sub" x="695" y="396" text-anchor="middle">不解析 exec / tcp-forward 业务内容</text>
+  <path class="edge" d="M440,860 V878" marker-end="url(#arrow)"/>
+  <text class="edge-label" x="452" y="873">token</text>
 
-  <rect class="node-neutral" x="505" y="459" width="380" height="92" rx="10"/>
-  <text class="title" x="695" y="494" text-anchor="middle">机器注册表 · 控制通道</text>
-  <text class="sub" x="695" y="516" text-anchor="middle">在线状态 · 心跳 · 流量</text>
-  <text class="sub" x="695" y="535" text-anchor="middle">EVENT attach / detach</text>
+  <!-- 本地 → relay（AdaLocal） -->
+  <path class="edge" d="M555,582 H614 V190 H660" marker-end="url(#arrow)"/>
+  <text class="edge-label" x="596" y="420" text-anchor="middle"
+        transform="rotate(-90 596 420)">wss /client · client token</text>
 
-  <rect class="node-neutral" x="505" y="587" width="380" height="72" rx="10"/>
-  <text class="title" x="695" y="618" text-anchor="middle">管理 API · Web 仪表盘 · SSE</text>
-  <text class="sub" x="695" y="639" text-anchor="middle">仅 127.0.0.1 · admin token</text>
+  <!-- 本地 → relay（ADA-controller：监控 + helper 两条连接） -->
+  <path class="edge" d="M555,912 H622 V218 H660" marker-end="url(#arrow)"/>
+  <text class="edge-label" x="636" y="800" text-anchor="middle"
+        transform="rotate(-90 636 800)">wss /client ×2（监控 + 工具）</text>
 
-  <rect class="node" x="505" y="695" width="380" height="60" rx="10"/>
-  <text class="title-s" x="695" y="719" text-anchor="middle">运维入口</text>
-  <text class="sub" x="695" y="739" text-anchor="middle">浏览器 / curl · SSH 隧道到 127.0.0.1</text>
+  <!-- ==================== 中：ada-relay ==================== -->
 
-  <text class="tiny" x="695" y="805" text-anchor="middle">
-    内存注册表 · 单连接 256 通道 · 心跳 30s / 90s 判定断线
-  </text>
+  <rect class="node-blue" x="660" y="155" width="210" height="84" rx="10"/>
+  <text class="title" x="765" y="182" text-anchor="middle">wss /client</text>
+  <text class="sub" x="765" y="204" text-anchor="middle">client token · 鉴权</text>
+  <text class="sub" x="765" y="224" text-anchor="middle">控制端接入 · 机器发现</text>
 
-  <!-- 中内部连线 -->
-  <path class="edge" d="M597,261 V309" marker-end="url(#arrow)"/>
-  <path class="edge" d="M792,261 V309" marker-end="url(#arrow)"/>
-  <path class="edge" d="M695,419 V453" marker-end="url(#arrow)"/>
-  <path class="edge-dash" d="M695,551 V581" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
-  <text class="edge-label" x="707" y="573">查询 · 踢下线</text>
-  <path class="edge" d="M695,659 V689" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <rect class="node-blue" x="890" y="155" width="210" height="84" rx="10"/>
+  <text class="title" x="995" y="182" text-anchor="middle">wss /agent</text>
+  <text class="sub" x="995" y="204" text-anchor="middle">机器 token · 鉴权</text>
+  <text class="sub" x="995" y="224" text-anchor="middle">注册 · 心跳 · 重连</text>
 
-  <!-- 控制事件：relay → agent -->
-  <path class="edge-dash" d="M885,505 H900 V218 H885" marker-end="url(#arrow)"/>
+  <rect class="node-neutral" x="660" y="265" width="440" height="66" rx="10"/>
+  <text class="title" x="880" y="289" text-anchor="middle">注册握手 · 协议协商</text>
+  <text class="sub" x="880" y="309" text-anchor="middle">protoVersion 协商 · hostname / privateIP 上报</text>
+  <text class="sub" x="880" y="325" text-anchor="middle">展示标识：主机名（私网IP），重名追加 -2 / -3</text>
 
-  <!-- ========== 右：远端 ========== -->
-  <rect class="node" x="985" y="170" width="430" height="225" rx="12"/>
-  <text class="title-s" x="1005" y="193">agent-win / agent-linux / agent-mac</text>
-  <text class="tiny" x="1395" y="193" text-anchor="end">仅主动出站 wss</text>
+  <rect class="node-neutral" x="660" y="355" width="440" height="74" rx="10"/>
+  <text class="title" x="880" y="379" text-anchor="middle">机器注册表（内存）</text>
+  <text class="sub" x="880" y="399" text-anchor="middle">在线状态 · 心跳（30s PING / 90s 超时）· 流量</text>
+  <text class="sub" x="880" y="417" text-anchor="middle">路由名 → agent 会话 · 在线列表供仪表盘</text>
 
-  <rect class="node-green" x="1000" y="208" width="400" height="52" rx="9"/>
-  <text class="title-s" x="1016" y="231">Windows</text>
-  <text class="sub" x="1016" y="249">Go + Win32 原生窗口</text>
-  <rect class="pill-ok" x="1336" y="221" width="48" height="20" rx="10"/>
-  <text class="pill-text-ok" x="1360" y="234" text-anchor="middle">已实现</text>
+  <rect class="node-blue-strong" x="660" y="453" width="440" height="112" rx="10"/>
+  <text class="title" x="880" y="479" text-anchor="middle">通道盲桥接</text>
+  <text class="sub" x="880" y="501" text-anchor="middle">OPEN 剥离 target · 通道 ID 对侧重映射</text>
+  <text class="sub" x="880" y="521" text-anchor="middle">DATA / CLOSE / WINDOW 双向泵 · 不解析业务内容</text>
+  <text class="sub" x="880" y="541" text-anchor="middle">32 KiB/帧 · 初始窗口 256 KiB · 通道 ID 由发起端单调分配</text>
 
-  <rect class="node-green" x="1000" y="266" width="400" height="52" rx="9"/>
-  <text class="title-s" x="1016" y="289">Linux</text>
-  <text class="sub" x="1016" y="307">Go + Bubble Tea TUI</text>
-  <rect class="pill-ok" x="1336" y="279" width="48" height="20" rx="10"/>
-  <text class="pill-text-ok" x="1360" y="292" text-anchor="middle">已实现</text>
+  <rect class="node-neutral" x="660" y="589" width="440" height="64" rx="10"/>
+  <text class="title" x="880" y="613" text-anchor="middle">控制通道 · 通道生命周期</text>
+  <text class="sub" x="880" y="633" text-anchor="middle">EVENT attach / detach → agent</text>
 
-  <rect class="node-green" x="1000" y="324" width="400" height="52" rx="9"/>
-  <text class="title-s" x="1016" y="347">macOS</text>
-  <text class="sub" x="1016" y="365">Swift + SwiftUI（SwiftPM/Xcode）</text>
-  <rect class="pill-ok" x="1336" y="337" width="48" height="20" rx="10"/>
-  <text class="pill-text-ok" x="1360" y="350" text-anchor="middle">已实现</text>
+  <rect class="node-neutral" x="660" y="677" width="440" height="116" rx="10"/>
+  <text class="title" x="880" y="701" text-anchor="middle">管理 API · Web 仪表盘 · SSE</text>
+  <text class="sub" x="880" y="721" text-anchor="middle">公网 443：只读（登录 cookie · Secure）</text>
+  <text class="sub" x="880" y="739" text-anchor="middle">/api/machines · /api/clients · /api/events</text>
+  <text class="sub" x="880" y="757" text-anchor="middle">本机 127.0.0.1:8080：列表 / kick（admin token）</text>
+  <text class="sub" x="880" y="775" text-anchor="middle">分区：被控（agents）· 控制端（Controller）</text>
 
-  <rect class="node" x="1000" y="435" width="400" height="100" rx="10"/>
-  <text class="title" x="1200" y="476" text-anchor="middle">exec 引擎</text>
-  <text class="sub mono" x="1200" y="498" text-anchor="middle">exec · file_* · process_* · system_info</text>
+  <rect class="node" x="660" y="817" width="440" height="56" rx="10"/>
+  <text class="title-s" x="880" y="841" text-anchor="middle">浏览器 / curl · SSH 隧道</text>
+  <text class="sub" x="880" y="859" text-anchor="middle">公网只读 · 本机管理面可写</text>
 
-  <rect class="node" x="1000" y="590" width="400" height="64" rx="10"/>
-  <text class="title" x="1200" y="615" text-anchor="middle">TCP 拨号器</text>
-  <text class="sub" x="1200" y="635" text-anchor="middle">默认 127.0.0.1，可指定其他目标</text>
+  <rect class="node-neutral" x="660" y="897" width="440" height="56" rx="10"/>
+  <text class="title-s" x="880" y="921" text-anchor="middle">TLS 三模式 · go:embed 内嵌仪表盘</text>
+  <text class="sub" x="880" y="939" text-anchor="middle">autocert（ACME）/ files / off（反代终结）</text>
 
-  <rect class="node" x="1000" y="690" width="400" height="64" rx="10"/>
-  <text class="title" x="1200" y="715" text-anchor="middle">远端目标服务</text>
-  <text class="sub" x="1200" y="735" text-anchor="middle">端口转发目的地 · 如 Web / 数据库</text>
+  <text class="tiny" x="880" y="985" text-anchor="middle">契约 protocol.md v1：6 字节帧头 · 多路复用通道 · 双向流控</text>
+  <text class="tiny" x="880" y="1009" text-anchor="middle">工具调用：exec 通道内 NDJSON JSON-RPC 2.0（10 个工具）</text>
+  <text class="tiny" x="880" y="1033" text-anchor="middle">relay 重启后 agent 自动重连恢复；写操作仅回环</text>
 
-  <text class="tiny" x="1200" y="805" text-anchor="middle">断线重连：指数退避 1s → 60s（带抖动）</text>
+  <!-- relay 内部连线 -->
+  <path class="edge" d="M765,239 V263" marker-end="url(#arrow)"/>
+  <text class="edge-label" x="775" y="257">接入</text>
 
-  <!-- 中 → 右 -->
-  <path class="edge" d="M885,240 H945 V285 H985" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <path class="edge" d="M995,239 V263" marker-end="url(#arrow)"/>
+  <text class="edge-label" x="1005" y="257">注册</text>
+
+  <path class="edge" d="M880,331 V353" marker-end="url(#arrow)"/>
+
+  <path class="edge" d="M880,429 V451" marker-end="url(#arrow)"/>
+  <text class="edge-label" x="891" y="445">按 machineName 路由</text>
+
+  <path class="edge-dash" d="M880,565 V587" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text class="edge-label" x="891" y="580">生命周期</text>
+
+  <path class="edge-dash" d="M660,735 H644 V392 H660" marker-end="url(#arrow)"/>
+  <text class="edge-label" x="638" y="560" text-anchor="middle"
+        transform="rotate(-90 638 560)">查询 · kick · SSE</text>
+
+  <path class="edge" d="M880,817 V795" marker-end="url(#arrow)"/>
+  <text class="edge-label" x="891" y="809">HTTP / SSE</text>
+
+  <!-- relay → 远端 agent（控制事件） -->
+  <path class="edge-dash" d="M1100,621 H1146 V372 H1190" marker-end="url(#arrow)"/>
+  <text class="edge-label" x="1151" y="500" text-anchor="middle"
+        transform="rotate(-90 1151 500)">EVENT attach / detach</text>
+
+  <!-- ==================== 右：远端计算机 ==================== -->
+
+  <rect class="app" x="1190" y="155" width="470" height="260" rx="12"/>
+  <text class="title-s" x="1210" y="182">远端 agent（三平台外壳）</text>
+  <text class="tiny" x="1645" y="182" text-anchor="end">仅主动出站 wss</text>
+
+  <rect class="node-green" x="1205" y="195" width="440" height="56" rx="9"/>
+  <text class="title-s" x="1221" y="218">agent-win · agent/win + internal/</text>
+  <text class="sub" x="1221" y="237">Go + Win32 原生窗口 · 无控制台 · agent-win.log · 关窗退出</text>
+
+  <rect class="node-green" x="1205" y="262" width="440" height="56" rx="9"/>
+  <text class="title-s" x="1221" y="285">agent-linux · agent/linux + internal/</text>
+  <text class="sub" x="1221" y="304">Go + Bubble Tea TUI · 固定状态栏 + 日志视口 · 建议 tmux/systemd</text>
+
+  <rect class="node-green" x="1205" y="329" width="440" height="56" rx="9"/>
+  <text class="title-s" x="1221" y="352">agent-mac · agent/mac + AdaCore/</text>
+  <text class="sub" x="1221" y="371">Swift + SwiftUI MenuBarExtra · 中转/本地接入 · 流量 · 日志</text>
+
+  <rect class="node-neutral" x="1190" y="440" width="470" height="250" rx="12"/>
+  <text class="title-s" x="1210" y="467">共享内核（Go internal/* 与 Swift AdaCore/ 同契约）</text>
+
+  <rect class="node-blue" x="1205" y="480" width="440" height="60" rx="9"/>
+  <text class="title" x="1425" y="504" text-anchor="middle">transport · proto</text>
+  <text class="sub" x="1425" y="524" text-anchor="middle">wss · Keepalive 30s/90s · 帧/流控 · 退避重连 1s→60s</text>
+
+  <rect class="node" x="1205" y="557" width="215" height="96" rx="9"/>
+  <text class="title-s" x="1312" y="581" text-anchor="middle">exec 引擎</text>
+  <text class="sub" x="1312" y="601" text-anchor="middle">MCP over NDJSON</text>
+  <text class="sub" x="1312" y="619" text-anchor="middle">exec 流式 · file×6</text>
+  <text class="sub" x="1312" y="637" text-anchor="middle">process×2 · system_info</text>
+
+  <rect class="node" x="1430" y="557" width="215" height="96" rx="9"/>
+  <text class="title-s" x="1537" y="581" text-anchor="middle">TCP 转发</text>
+  <text class="sub" x="1537" y="601" text-anchor="middle">拨号目标 127.0.0.1:port</text>
+  <text class="sub" x="1537" y="619" text-anchor="middle">半关闭泵</text>
+  <text class="sub" x="1537" y="637" text-anchor="middle">本地入站仅回环</text>
+
+  <text class="tiny" x="1425" y="678" text-anchor="middle">Windows 输出 GBK→UTF-8 · exec 超时杀进程树 · 16 MiB 截断</text>
+
+  <rect class="node" x="1190" y="725" width="470" height="64" rx="10"/>
+  <text class="title" x="1425" y="749" text-anchor="middle">远端目标服务</text>
+  <text class="sub" x="1425" y="769" text-anchor="middle">Web / 数据库 / SSH 等 · 默认仅 127.0.0.1</text>
+
+  <text class="tiny" x="1425" y="830" text-anchor="middle">零入站：不监听任何端口，仅主动连接 relay /agent</text>
+  <text class="tiny" x="1425" y="855" text-anchor="middle">注册上报：路由名 · hostname · privateIP · 版本 V0.9.0.1 · 流量</text>
+  <text class="tiny" x="1425" y="880" text-anchor="middle">断线重连：指数退避 1s→60s（带抖动），relay 重启自动恢复</text>
 
   <!-- 右内部连线 -->
-  <path class="edge" d="M1100,395 V429" marker-end="url(#arrow)"/>
-  <text class="edge-label" x="1112" y="422">tools/call</text>
+  <path class="edge" d="M1425,415 V438" marker-end="url(#arrow)"/>
+  <text class="edge-label" x="1437" y="431">tools/call</text>
 
-  <path class="edge" d="M1400,395 H1412 V622 H1406" marker-end="url(#arrow)"/>
+  <path class="edge" d="M1425,540 V550 H1312 V555" marker-end="url(#arrow)"/>
+  <path class="edge" d="M1425,540 V550 H1537 V555" marker-end="url(#arrow)"/>
 
-  <path class="edge" d="M1200,654 V684" marker-end="url(#arrow)"/>
-  <text class="edge-label" x="1212" y="677">拨号</text>
+  <path class="edge" d="M1537,653 V723" marker-end="url(#arrow)"/>
+  <text class="edge-label" x="1549" y="700">拨号</text>
+
+  <!-- relay → 远端 agent（主连接） -->
+  <path class="edge" d="M1100,197 H1128 V288 H1190"
+        marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text class="edge-label" x="1139" y="240" text-anchor="middle"
+        transform="rotate(-90 1139 240)">wss · 机器 token</text>
 
   <!-- 图例 -->
-  <rect x="40" y="855" width="14" height="14" rx="3" fill="#e8f5e9" stroke="#2e7d32"/>
-  <text class="sub" x="62" y="866">已实现（P0–P5）</text>
+  <rect x="40" y="1105" width="14" height="14" rx="3" fill="#e8f5e9" stroke="#2e7d32"/>
+  <text class="sub" x="62" y="1116">已实现（P0–P6 / v0.1.0）</text>
 
-  <rect x="215" y="855" width="14" height="14" rx="3" fill="#e3efff" stroke="#5b8def"/>
-  <text class="sub" x="237" y="866">中继端点 / 桥接</text>
+  <rect x="260" y="1105" width="14" height="14" rx="3" fill="#e3efff" stroke="#5b8def"/>
+  <text class="sub" x="282" y="1116">中继端点 / 盲桥接 / 控制面</text>
 
-  <text class="sub" x="1420" y="866" text-anchor="end">
-    远端零入站：agent 仅主动出站 wss 到 /agent；relay 只做盲转发
+  <text class="sub" x="1680" y="1116" text-anchor="end">
+    协议：WebSocket + 6 字节帧头 · 多路复用通道 · 双向流控 · 工具走 NDJSON JSON-RPC
   </text>
 
 </svg>

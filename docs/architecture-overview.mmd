@@ -1,57 +1,89 @@
 flowchart LR
-    subgraph LOCAL["本地 macOS"]
+    subgraph LOCAL["本地 macOS · 控制端"]
         direction TB
         AI["AI 工具<br/>Claude Code / Codex / Hermes"]
-        subgraph APP["AdaLocal.app（P5 ✓）"]
+
+        subgraph ADALOCAL["AdaLocal.app · local/（已实现）"]
             direction TB
-            SHIM["mcp 子命令<br/>stdio ↔ unix socket"]
-            DAEMON["常驻 daemon<br/>机器列表 · 通道管理"]
-            LISTEN["NWListener<br/>127.0.0.1:端口"]
-            CP["帧协议 · 流控<br/>通道多路复用"]
+            SHIM["mcp 子命令<br/>stdio JSON-RPC ⇄ unix socket"]
+            DAEMON["常驻 daemon<br/>机器列表 · 会话路由"]
+            LMCP["本地 MCP server<br/>10 工具 · 必填 machine 参数"]
+            FWD["ForwardManager<br/>NWListener 仅 127.0.0.1"]
+            LRELAY["RelayConnection<br/>帧协议 / 流控 / 多路复用"]
+        end
+
+        subgraph CTRLAPP["ADA-controller.app · ADA-controller/（已实现）"]
+            direction TB
+            CUI["SwiftUI 聊天界面<br/>AppState / ChatController"]
+            CCLI["Claude Code CLI 子进程<br/>--print --input/output-format stream-json"]
+            PERM["权限协调<br/>原生 sheet · fail-closed"]
+            KC["SecretStore · Keychain<br/>config.json 只存键名"]
+            MON["RelayMonitorService<br/>RelayConnection · 15s 探活"]
+            HELPER["随包 ada-mcp helper<br/>独立 relay 连接 · 10 工具"]
         end
     end
 
-    subgraph RELAY["ada-relay · 公网 VPS（已部署）"]
+    subgraph RELAY["ada-relay · 公网 VPS（relay/ + internal/）"]
         direction TB
-        WSC["/client 端点<br/>client token 鉴权"]
-        WSA["/agent 端点<br/>设备 token 鉴权"]
-        REG["机器注册表<br/>在线状态 · 心跳 · 流量"]
-        BRIDGE["盲桥接<br/>通道 ID 映射 · WINDOW 透传"]
-        CTRL["控制通道<br/>EVENT attach / detach"]
-        ADMIN["管理 API · Web 仪表盘 · SSE<br/>仅 127.0.0.1 + admin token"]
+        WSC["wss /client<br/>client token"]
+        WSA["wss /agent<br/>机器 token"]
+        HS["注册握手 · 协议协商<br/>protoVersion · hostname / privateIP"]
+        REG["机器注册表（内存）<br/>在线 · 心跳 30s/90s · 流量 · 路由名"]
+        BRIDGE["通道盲桥接<br/>OPEN 剥离 target · 通道 ID 重映射<br/>DATA / CLOSE / WINDOW 双向泵"]
+        EVT["控制通道<br/>EVENT attach / detach"]
+        ADMIN["管理 API · Web 仪表盘 · SSE<br/>公网 443 只读 · 本机 8080 可 kick"]
+        TLS["TLS 三模式 autocert / files / off<br/>go:embed 内嵌仪表盘"]
     end
 
-    subgraph REMOTE["远端计算机（零入站端口）"]
+    subgraph REMOTE["远端计算机 · 被控端（零入站）"]
         direction TB
-        subgraph AGENTS["agent-win / agent-linux / agent-mac"]
-            direction TB
-            AGWIN["Windows ✓<br/>Go + Win32 窗口"]
-            AGLIN["Linux ✓<br/>Go + TUI"]
-            AGMAC["macOS ✓<br/>Swift + SwiftUI"]
-        end
-        ENGINE["exec 引擎<br/>exec · 文件 · 进程 · 系统信息"]
-        DIALER["TCP 拨号器"]
-        TARGET["远端目标服务<br/>默认 127.0.0.1:目标端口"]
+        AGWIN["agent-win · agent/win + internal/<br/>Go + Win32 原生窗口"]
+        AGLIN["agent-linux · agent/linux + internal/<br/>Go + Bubble Tea TUI"]
+        AGMAC["agent-mac · agent/mac + AdaCore/<br/>Swift + SwiftUI MenuBarExtra"]
+        TRANSPORT["transport · proto<br/>wss · Keepalive · 退避重连"]
+        ENGINE["exec 引擎（MCP over NDJSON）<br/>exec 流式 · file×6 · process×2 · system_info"]
+        DIALER["TCP 转发<br/>拨号 127.0.0.1:port"]
+        TARGET["远端目标服务<br/>Web / 数据库 / SSH"]
     end
 
-    OPS["浏览器 / curl<br/>SSH 隧道或本机"]
+    OPS["浏览器 / curl"]
 
-    AI -->|"MCP stdio<br/>JSON-RPC 2.0"| SHIM
+    AI -->|"MCP stdio"| SHIM
     SHIM <-->|"unix socket"| DAEMON
-    DAEMON --- CP
-    LISTEN -->|"本地入站连接"| CP
-    CP <-->|"wss /client<br/>Authorization: client token"| WSC
-    WSC <-->|"通道帧 OPEN / DATA / CLOSE / WINDOW<br/>初始窗口 256 KiB"| BRIDGE
-    WSA <-->|"wss /agent<br/>注册 · 心跳 · 指数退避重连"| AGENTS
-    WSA <--> BRIDGE
-    BRIDGE --- REG
-    BRIDGE --- CTRL
-    CTRL -.->|"EVENT attach / detach"| WSA
-    ADMIN --- REG
+    DAEMON --> LMCP
+    DAEMON --> FWD
+    LMCP --> LRELAY
+    FWD --> LRELAY
+    LRELAY <-->|"wss · client token"| WSC
+
+    CUI <-->|"用户轮次 / 流式事件"| CCLI
+    CCLI -.->|"can_use_tool / interrupt"| PERM
+    KC -->|"token"| HELPER
+    CCLI -->|"stdio MCP（--mcp-config）"| HELPER
+    MON <-->|"wss · client token"| WSC
+    HELPER <-->|"wss · client token（独立连接）"| WSC
+
+    WSC -->|"鉴权后接入"| HS
+    WSA -->|"鉴权后注册"| HS
+    HS --> REG
+    REG -->|"按 machineName 路由"| BRIDGE
+    BRIDGE <--> WSC
+    BRIDGE <--> WSA
+    BRIDGE -.->|"attach / detach"| EVT
+    ADMIN -->|"查询 · kick · SSE"| REG
     OPS --> ADMIN
-    AGENTS --> ENGINE
-    AGENTS --> DIALER
-    DIALER --> TARGET
+    TLS --- ADMIN
+
+    TRANSPORT <-->|"wss · 机器 token"| WSA
+    EVT -.->|"attach / detach"| TRANSPORT
+    TRANSPORT --> ENGINE
+    TRANSPORT --> DIALER
+    ENGINE -.->|"tools/call 结果"| TRANSPORT
+    DIALER -->|"拨号"| TARGET
 
     classDef done fill:#e8f5e9,stroke:#2e7d32
-    class AGWIN,AGLIN,AGMAC,APP done
+    classDef relay fill:#e3efff,stroke:#5b8def
+    classDef neutral fill:#f7f9fc,stroke:#cfd8e6
+    class AGWIN,AGLIN,AGMAC done
+    class WSC,WSA,HS,REG,BRIDGE,EVT relay
+    class ADMIN,TLS,TRANSPORT,ENGINE,DIALER neutral

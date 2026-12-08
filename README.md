@@ -44,6 +44,9 @@ flowchart LR
 | agent | Windows：Go + Win32 原生窗口；Linux：Go + Bubble Tea TUI；macOS：Swift + SwiftUI | `agent-win.exe` / `agent-linux` / `agent-mac.app` |
 | client | AdaLocal.app（Swift，MCP 桥 + 端口转发）；ADA-controller.app（Swift，Claude Code 图形控制端） | macOS 应用 |
 
+更完整的结构图（含三端内部模块、两条控制端 relay 连接与数据流）：
+`docs/architecture-overview.html`，Mermaid 源见 `docs/architecture-overview.mmd`。
+
 ## 仓库结构
 
 ```
