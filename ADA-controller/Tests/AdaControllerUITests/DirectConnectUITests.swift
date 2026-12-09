@@ -1,0 +1,178 @@
+// DirectConnectUITests.swift
+// 直连登录流程的 UI 验收：只使用 DEBUG 假验证器与隔离数据目录，不访问网络。
+
+import XCTest
+
+final class DirectConnectUITests: XCTestCase {
+    private var app: XCUIApplication!
+    private var supportDirectory: URL!
+
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+        supportDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ada-controller-uitest-\(UUID().uuidString)",
+                                    isDirectory: true)
+        try FileManager.default.createDirectory(at: supportDirectory,
+                                                withIntermediateDirectories: true)
+        app = XCUIApplication()
+        app.launchEnvironment["ADA_CONTROLLER_UITEST"] = "1"
+        app.launchEnvironment["ADA_CONTROLLER_SUPPORT"] = supportDirectory.path
+    }
+
+    override func tearDownWithError() throws {
+        app?.terminate()
+        if let supportDirectory {
+            try? FileManager.default.removeItem(at: supportDirectory)
+        }
+    }
+
+    // MARK: - 用例
+
+    func testSuccessfulLoginWithoutRelayAddsOneRow() throws {
+        launch(mode: "success")
+        openDirectConnectSheet()
+
+        let host = app.textFields["direct-host-field"]
+        XCTAssertTrue(host.waitForExistence(timeout: 5))
+        host.click()
+        host.typeText("ui-test-host")
+
+        let submit = app.buttons["direct-submit-button"]
+        XCTAssertTrue(submit.isEnabled, "填写主机后应可提交")
+        submit.click()
+
+        let row = element("machine-row-ui-test-host")
+        XCTAssertTrue(row.waitForExistence(timeout: 10),
+                      "验证成功后直连机器应出现在侧栏")
+        XCTAssertFalse(host.exists, "成功提交后登录表单应关闭")
+        XCTAssertEqual(machineRowCount(), 1, "只应新增一台机器")
+    }
+
+    func testFailureKeepsSheetAndCancelLeavesListEmpty() throws {
+        launch(mode: "failure")
+        openDirectConnectSheet()
+
+        let host = app.textFields["direct-host-field"]
+        XCTAssertTrue(host.waitForExistence(timeout: 5))
+        host.click()
+        host.typeText("ui-test-host")
+        app.buttons["direct-submit-button"].click()
+
+        let error = app.staticTexts["direct-error-text"]
+        XCTAssertTrue(error.waitForExistence(timeout: 10), "失败应就地展示错误")
+        XCTAssertTrue(host.exists, "失败后表单应保留")
+        XCTAssertEqual(machineRowCount(), 0, "失败不得新增机器")
+
+        app.buttons["direct-cancel-button"].click()
+        XCTAssertFalse(host.exists, "取消后表单应关闭")
+        XCTAssertEqual(machineRowCount(), 0, "取消后仍不得新增机器")
+    }
+
+    func testCancelDuringVerificationPersistsNothing() throws {
+        launch(mode: "slow")
+        openDirectConnectSheet()
+
+        let host = app.textFields["direct-host-field"]
+        XCTAssertTrue(host.waitForExistence(timeout: 5))
+        host.click()
+        host.typeText("ui-test-host")
+        app.buttons["direct-submit-button"].click()
+
+        // 验证尚未返回时取消：即使随后 SSH 成功也不得登记。
+        let cancel = app.buttons["direct-cancel-button"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 2))
+        cancel.click()
+        Thread.sleep(forTimeInterval: 3)
+
+        XCTAssertEqual(machineRowCount(), 0, "取消后不得出现机器")
+        XCTAssertEqual(persistedDirectMachineCount(), 0,
+                       "取消后 config.json 不得包含直连机器")
+    }
+
+    func testStaleSettingsSavePreservesDirectHosts() throws {
+        launch(mode: "success")
+        // 先打开设置窗口，形成「旧草稿」。
+        app.typeKey(",", modifierFlags: .command)
+        let saveButton = app.buttons["settings-save-button"]
+        XCTAssertTrue(saveButton.waitForExistence(timeout: 5), "设置窗口应出现")
+
+        openDirectConnectSheet()
+        let host = app.textFields["direct-host-field"]
+        XCTAssertTrue(host.waitForExistence(timeout: 5))
+        host.click()
+        host.typeText("ui-test-host")
+        app.buttons["direct-submit-button"].click()
+        XCTAssertTrue(element("machine-row-ui-test-host").waitForExistence(timeout: 10))
+
+        // 用打开设置时形成的草稿保存：再次按 ⌘, 把设置窗口置前（主窗口可能遮挡它）。
+        app.typeKey(",", modifierFlags: .command)
+        XCTAssertTrue(waitUntilHittable(saveButton, timeout: 10), "保存按钮应可点击")
+        saveButton.click()
+        XCTAssertTrue(app.staticTexts["settings-saved-label"].waitForExistence(timeout: 10),
+                      "保存应成功并显示「已保存」")
+        XCTAssertTrue(waitForPersistedDirectMachine("ui-test-host", timeout: 10),
+                      "保存旧设置草稿后 config.json 仍应包含直连机器")
+        XCTAssertTrue(element("machine-row-ui-test-host").waitForExistence(timeout: 5),
+                      "保存旧设置草稿后直连机器应保留")
+        XCTAssertEqual(machineRowCount(), 1)
+    }
+
+    // MARK: - 支撑
+
+    private func launch(mode: String) {
+        app.launchEnvironment["ADA_CONTROLLER_UITEST_SSH"] = mode
+        app.launch()
+        app.activate()
+    }
+
+    private func openDirectConnectSheet() {
+        let button = app.buttons["direct-connect-button"]
+        XCTAssertTrue(button.waitForExistence(timeout: 5), "侧栏应有直连按钮")
+        button.click()
+    }
+
+    private func element(_ identifier: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
+
+    private func waitUntilHittable(_ element: XCUIElement,
+                                   timeout: TimeInterval = 5) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if element.isHittable { return true }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        return element.isHittable
+    }
+
+    private func machineRowCount() -> Int {
+        app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "machine-row-"))
+            .count
+    }
+
+    private func persistedDirectMachineCount() -> Int {
+        let url = supportDirectory.appendingPathComponent("config.json")
+        guard let data = try? Data(contentsOf: url),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let machines = object["directMachines"] as? [Any] else { return 0 }
+        return machines.count
+    }
+
+    /// 轮询磁盘配置，确认保存结果保留直连机器。
+    private func waitForPersistedDirectMachine(_ name: String,
+                                               timeout: TimeInterval) -> Bool {
+        let url = supportDirectory.appendingPathComponent("config.json")
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if let data = try? Data(contentsOf: url),
+               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let machines = object["directMachines"] as? [[String: Any]],
+               machines.contains(where: { $0["name"] as? String == name }) {
+                return true
+            }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        return false
+    }
+}

@@ -56,6 +56,13 @@ final class SecretStoreTests: XCTestCase {
         XCTAssertEqual(SecretAccounts.claudeEnvironment, "claude-environment")
     }
 
+    func testDirectSSHPasswordAccountName() throws {
+        let id = try XCTUnwrap(UUID(uuidString: "01234567-89AB-CDEF-0123-456789ABCDEF"))
+        XCTAssertEqual(SecretAccounts.directSSHPassword(id: id),
+                       "direct-ssh-password.01234567-89ab-cdef-0123-456789abcdef",
+                       "密码账户名必须按小写 UUID 稳定生成")
+    }
+
     // MARK: - 环境变量密钥的 JSON 编解码
 
     func testEnvironmentSecretsRoundTrip() throws {

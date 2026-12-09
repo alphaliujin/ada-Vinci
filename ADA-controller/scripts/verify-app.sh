@@ -51,6 +51,7 @@ ok "App 包存在"
 INFO_PLIST="$APP/Contents/Info.plist"
 MAIN_BINARY="$APP/Contents/MacOS/ADA-controller"
 HELPER="$APP/Contents/Helpers/ada-mcp"
+ASKPASS_HELPER="$APP/Contents/Helpers/ada-ssh-askpass"
 
 if [[ -f "$INFO_PLIST" ]]; then
   ok "Contents/Info.plist 存在"
@@ -72,6 +73,12 @@ if [[ -f "$HELPER" ]]; then
   fi
 else
   bad "缺少随包 helper：Contents/Helpers/ada-mcp"
+fi
+
+if [[ -x "$ASKPASS_HELPER" ]]; then
+  ok "askpass helper 存在且可执行：Contents/Helpers/ada-ssh-askpass"
+else
+  bad "缺少或不可执行：Contents/Helpers/ada-ssh-askpass"
 fi
 
 # 2. 通用二进制架构
@@ -99,6 +106,7 @@ check_archs() {
 
 check_archs "主程序" "$MAIN_BINARY"
 check_archs "ada-mcp helper" "$HELPER"
+check_archs "ada-ssh-askpass helper" "$ASKPASS_HELPER"
 
 # 硬化运行时检查（Developer ID 签名时执行；ad-hoc 自构建不要求）。
 check_runtime() {
@@ -156,6 +164,7 @@ if grep -q 'Authority=Developer ID Application' <<<"$CODESIGN_INFO"; then
   ok "签名类型：Developer ID Application"
   check_runtime "主程序" "$MAIN_BINARY"
   check_runtime "ada-mcp helper" "$HELPER"
+  check_runtime "ada-ssh-askpass helper" "$ASKPASS_HELPER"
   if SPCTL_OUT="$(spctl --assess -vv "$APP" 2>&1)"; then
     ok "Gatekeeper 评估通过：$(tr '\n' ' ' <<<"$SPCTL_OUT")"
   else

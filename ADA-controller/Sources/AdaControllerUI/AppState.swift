@@ -30,6 +30,8 @@ public final class AppState: ObservableObject {
     @Published public private(set) var config: AppConfig
     /// 最近一次监控快照；监控未启动时为 nil。
     @Published public private(set) var snapshot: MonitorSnapshot?
+    /// 直连机器的最近一次状态（独立于 relay 监控）。
+    @Published public private(set) var directStatuses: [MachineStatus] = []
     /// 历史会话列表（按 updatedAt 降序）。
     @Published public private(set) var sessions: [ChatSession] = []
     /// 当前打开的会话；nil 表示尚未开始任何会话。
@@ -49,6 +51,24 @@ public final class AppState: ObservableObject {
     /// 内存中的结构化日志（LogsSheet 展示）。
     @Published public private(set) var logs: [LogEntry] = []
 
+    /// relay 与直连机器的合并状态：各自按配置顺序，relay 在前。
+    /// 尚无快照时按配置清单展示「未知」。
+    public var machines: [MachineStatus] {
+        let relay = snapshot?.machines ?? config.machines.map {
+            MachineStatus(name: $0, state: .unknown, channels: 0)
+        }
+        let direct = config.directMachines.map { machine in
+            directStatuses.first(where: { $0.name == machine.name })
+                ?? MachineStatus(name: machine.name, state: .unknown, channels: 0)
+        }
+        return relay + direct
+    }
+
+    /// 该机器名是否来自直连配置。
+    public func isDirectMachine(_ name: String) -> Bool {
+        config.directMachines.contains { $0.name == name }
+    }
+
     /// 会话控制器（视图直接观察它的 messages/streaming/state 等状态）。
     public let chatController: ChatController
 
@@ -59,6 +79,8 @@ public final class AppState: ObservableObject {
     private let transcriptStore: TranscriptStore
     private let logStore: LogStore
     private let coordinator: PermissionCoordinator
+    /// UI 测试/预览注入的验证器；nil 时使用真实系统 SSH。
+    private let directVerifierOverride: (any DirectSSHVerifying & DirectMachineChecking & DirectHostTrusting)?
 
     // MARK: - 内部状态
 
@@ -66,6 +88,9 @@ public final class AppState: ObservableObject {
     private var monitor: RelayMonitorService?
     /// 消费监控快照的任务。
     private var monitorTask: Task<Void, Never>?
+    /// 直连机器监控（完全独立于 relay）。
+    private var directMonitor: DirectMonitorService?
+    private var directMonitorTask: Task<Void, Never>?
     /// 消费权限请求流的任务。
     private var permissionTask: Task<Void, Never>?
     /// Keychain 中的 relay client token；nil 表示尚未配置。
@@ -87,23 +112,31 @@ public final class AppState: ObservableObject {
 
     /// 创建应用状态；全部依赖可注入（默认指向真实路径/钥匙串）。
     public init(configStore: ConfigStore = ConfigStore(url: AppPaths.configURL),
-                secretStore: any SecretStoring = KeychainSecretStore(),
+                secretStore: (any SecretStoring)? = nil,
                 transcriptStore: TranscriptStore = TranscriptStore(
                     directory: AppPaths.sessionsDirectory),
                 logStore: LogStore = LogStore(
                     capacity: 2000,
                     fileURL: AppPaths.supportDirectory.appendingPathComponent("logs.ndjson")),
-                coordinator: PermissionCoordinator = PermissionCoordinator()) {
+                coordinator: PermissionCoordinator = PermissionCoordinator(),
+                directVerifier: (any DirectSSHVerifying & DirectMachineChecking & DirectHostTrusting)? = nil) {
         self.configStore = configStore
-        self.secretStore = secretStore
+        let uitest: Bool
+        #if DEBUG
+        uitest = ProcessInfo.processInfo.environment["ADA_CONTROLLER_UITEST"] == "1"
+        #else
+        uitest = false
+        #endif
+        self.secretStore = secretStore ?? (uitest ? InMemorySecretStore() : KeychainSecretStore())
         self.transcriptStore = transcriptStore
         self.logStore = logStore
         self.coordinator = coordinator
+        self.directVerifierOverride = directVerifier ?? Self.uitestVerifier(enabled: uitest)
         self.config = AppConfig()
         let chat = ChatController(coordinator: coordinator,
                                   transcriptStore: transcriptStore,
                                   logStore: logStore,
-                                  secretStore: secretStore)
+                                  secretStore: self.secretStore)
         self.chatController = chat
         // 会话落盘后刷新侧栏（弱引用避免 AppState → ChatController → 闭包 → AppState 环）。
         chat.onSessionUpdate = { [weak self] session in
@@ -134,9 +167,15 @@ public final class AppState: ObservableObject {
 
         if let token = clientToken, !token.isEmpty {
             startMonitor(token: token)
-        } else {
-            fatalError = Self.missingTokenMessage
-            log(.warn, "应用", Self.missingTokenMessage)
+        }
+        startDirectMonitor()
+        if clientToken?.isEmpty != false {
+            if config.machines.isEmpty, !config.directMachines.isEmpty {
+                log(.info, "应用", "未配置 relay token：仅使用直连机器")
+            } else {
+                fatalError = Self.missingTokenMessage
+                log(.warn, "应用", Self.missingTokenMessage)
+            }
         }
         log(.info, "应用", "ADA-controller 已启动")
     }
@@ -168,7 +207,7 @@ public final class AppState: ObservableObject {
     /// 发起新建会话：已配置机器时先让用户选择绑定主机；未配置机器时直接创建本机会话。
     /// - Parameter prefill: 新建后一次性填入输入框的文本（空态示例使用）。
     public func requestNewChat(prefill: String? = nil) {
-        if config.machines.isEmpty {
+        if config.machines.isEmpty && config.directMachines.isEmpty {
             pendingComposerPrefill = prefill
             createNewChat(boundMachines: [])
         } else {
@@ -188,7 +227,8 @@ public final class AppState: ObservableObject {
     ///
     /// 绑定列表只来自选择界面（配置中的机器）；这里仍做规范化与去重，
     /// 防止调用方传入空白项。绑定写入转录，之后的恢复沿用同一列表。
-    public func createNewChat(boundMachines: [String]) {
+    public func createNewChat(boundMachines: [String],
+                              directBindings: [String: UUID] = [:]) {
         isNewChatPickerPresented = false
         let bound = MachineNames.normalized(boundMachines)
         let now = Date()
@@ -196,7 +236,8 @@ public final class AppState: ObservableObject {
                                   createdAt: now,
                                   updatedAt: now,
                                   messages: [],
-                                  boundMachines: bound)
+                                  boundMachines: bound,
+                                  directBindings: directBindings)
         do {
             try transcriptStore.save(session)
         } catch {
@@ -377,7 +418,7 @@ public final class AppState: ObservableObject {
         case .idle, .stopped, .failed:
             break
         }
-        return monitor != nil
+        return monitor != nil || directMonitor != nil
     }
 
     /// 退出前收尾（幂等、有界）：停止 claude 子进程与 relay 监控。
@@ -396,6 +437,7 @@ public final class AppState: ObservableObject {
         // 连接）仍会跑完当前轮次，长时间远端工具调用可能持续数分钟。
         await chatController.shutdown()
         stopMonitor()
+        stopDirectMonitor()
         log(.info, "应用", "退出收尾完成：会话进程与 relay 监控已停止")
     }
 
@@ -424,6 +466,147 @@ public final class AppState: ObservableObject {
             if !resolved {
                 log(.warn, "权限", "请求已失效（可能已超时或被 CLI 撤回）")
             }
+        }
+    }
+
+    // MARK: - 直连机器
+
+    /// 验证并登记一台直连机器。成功后更新内存配置与监控；失败不留下配置或密码。
+    /// 首次主机指纹确认在 Task 4 的登录表单中接入；未接入前按 fail closed 拒绝。
+    public func addDirectMachine(_ machine: DirectMachine, password: String?) async throws {
+        let registrar = DirectMachineRegistrar(configStore: configStore,
+                                               secretStore: secretStore,
+                                               verifier: makeDirectChecker())
+        let updated = try await registrar.add(machine, password: password, current: config)
+        config = updated
+        startDirectMonitor()
+        log(.info, "直连", "已添加直连机器 \(machine.name)（\(machine.host)）")
+    }
+
+    /// 返回未知主机的待确认指纹；已信任时为空数组。
+    public func pendingDirectHostIdentities(for machine: DirectMachine) async throws -> [HostIdentity] {
+        try await makeDirectChecker().pendingHostIdentities(machine)
+    }
+
+    /// 用户确认指纹后写入应用自有 known_hosts。
+    public func trustDirectHosts(_ identities: [HostIdentity]) throws {
+        try makeDirectChecker().trustHosts(identities)
+    }
+
+    /// 删除直连机器：使监控丢弃该 ID → 保存配置 → 删除 Keychain 密码。
+    /// 配置保存失败时不报告成功，并恢复监控；密码清理失败单独报告。
+    public func removeDirectMachine(id: UUID) async throws {
+        guard let machine = config.directMachines.first(where: { $0.id == id }) else { return }
+        await directMonitor?.invalidate(id: id)
+
+        var updated = config
+        updated.directMachines.removeAll { $0.id == id }
+        do {
+            try configStore.save(updated)
+        } catch {
+            startDirectMonitor()
+            throw error
+        }
+        config = updated
+        chatController.invalidateDirectMachine(id: id)
+        do {
+            try secretStore.set(nil,
+                                account: SecretAccounts.directSSHPassword(id: id))
+        } catch {
+            log(.error, "直连", "删除 \(machine.name) 的 SSH 密码失败：\(error.localizedDescription)")
+            startDirectMonitor()
+            throw DirectRegistrationError.cleanupFailed(
+                "机器已从列表删除，但清理钥匙串密码失败：\(error.localizedDescription)")
+        }
+        startDirectMonitor()
+        log(.info, "直连", "已删除直连机器 \(machine.name)")
+    }
+
+    /// 创建用于登录/后台检查的 SSH 验证器（askpass 来自 App 包内 helper）。
+    private func makeDirectChecker() -> any DirectSSHVerifying & DirectMachineChecking & DirectHostTrusting {
+        if let directVerifierOverride { return directVerifierOverride }
+        let askpass = Bundle.main.bundleURL
+            .appendingPathComponent("Contents/Helpers/ada-ssh-askpass", isDirectory: false)
+        return DirectLoginService(
+            executor: ProcessSSHExecutor(),
+            askpassURL: FileManager.default.isExecutableFile(atPath: askpass.path) ? askpass : nil,
+            hostKeyConfirmer: { _ in false })
+    }
+
+    /// DEBUG 构建下按环境变量启用假验证器；Release 恒为 nil。
+    private static func uitestVerifier(
+        enabled: Bool
+    ) -> (any DirectSSHVerifying & DirectMachineChecking & DirectHostTrusting)? {
+        #if DEBUG
+        guard enabled else { return nil }
+        let raw = ProcessInfo.processInfo.environment["ADA_CONTROLLER_UITEST_SSH"] ?? "success"
+        return UITestDirectVerifier(mode: UITestDirectVerifier.Mode(rawValue: raw) ?? .success)
+        #else
+        return nil
+        #endif
+    }
+
+    /// 设置页读取钥匙串状态（存在性与环境变量值），失败时返回错误文案。
+    public func secretSnapshot() -> (tokenPresent: Bool,
+                                     environmentValues: [String: String],
+                                     error: String?) {
+        var errors: [String] = []
+        var tokenPresent = false
+        var environmentValues: [String: String] = [:]
+        do {
+            tokenPresent = try secretStore.get(account: SecretAccounts.clientToken) != nil
+        } catch {
+            errors.append("读取钥匙串 token 失败：\(error.localizedDescription)")
+        }
+        do {
+            if let json = try secretStore.get(account: SecretAccounts.claudeEnvironment) {
+                environmentValues = try EnvironmentSecrets.decode(json)
+            }
+        } catch {
+            errors.append("读取钥匙串环境变量失败：\(error.localizedDescription)")
+        }
+        return (tokenPresent, environmentValues,
+                errors.isEmpty ? nil : errors.joined(separator: "\n"))
+    }
+
+    /// 按当前配置重建直连监控；密码只从 Keychain 读取到内存。
+    private func startDirectMonitor() {
+        stopDirectMonitor()
+        let entries: [DirectMonitorService.Entry] = config.directMachines.map { machine in
+            var password: String?
+            if machine.usesPassword {
+                password = try? secretStore.get(
+                    account: SecretAccounts.directSSHPassword(id: machine.id))
+            }
+            return DirectMonitorService.Entry(machine: machine, password: password)
+        }
+        guard !entries.isEmpty else {
+            directStatuses = []
+            return
+        }
+        let service = DirectMonitorService(
+            configuration: .init(entries: entries),
+            checker: makeDirectChecker())
+        directMonitor = service
+        directMonitorTask = Task { [weak self] in
+            let snapshots = service.snapshots()
+            let startTask = Task { await service.start() }
+            for await statuses in snapshots {
+                guard let self else { break }
+                self.directStatuses = statuses
+            }
+            startTask.cancel()
+            await service.stop()
+        }
+        log(.info, "直连", "开始检查 \(entries.count) 台直连机器")
+    }
+
+    private func stopDirectMonitor() {
+        directMonitorTask?.cancel()
+        directMonitorTask = nil
+        if let directMonitor {
+            Task { await directMonitor.stop() }
+            self.directMonitor = nil
         }
     }
 
@@ -509,7 +692,12 @@ public final class AppState: ObservableObject {
         } else {
             stopMonitor()
         }
+        startDirectMonitor()
         clearStaleBanners(hasToken: hasToken)
+        if !hasToken, config.machines.isEmpty, !config.directMachines.isEmpty,
+           fatalError == Self.missingTokenMessage {
+            fatalError = nil
+        }
         log(.info, "配置",
             "已保存配置（relay：\(persisted.relayURL)，机器："
             + (persisted.machines.isEmpty ? "无" : persisted.machines.joined(separator: ", "))
@@ -563,12 +751,15 @@ public final class AppState: ObservableObject {
 
     /// 刷新全部被控机器的在线状态。
     public func refreshMachines() {
-        guard let monitor else {
-            log(.warn, "机器", "监控服务未启动（缺少 token）")
+        guard monitor != nil || directMonitor != nil else {
+            log(.warn, "机器", "没有可刷新的机器")
             return
         }
         log(.info, "机器", "手动刷新机器状态")
-        Task { await monitor.refreshNow() }
+        Task {
+            await monitor?.refreshNow()
+            await directMonitor?.refreshNow()
+        }
     }
 
     /// 重新连接 relay：停止并重建监控服务（RelayMonitorService 的流不可复用）。

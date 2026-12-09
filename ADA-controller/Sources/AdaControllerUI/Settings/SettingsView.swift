@@ -193,27 +193,29 @@ struct SettingsDraft: Equatable {
         return values
     }
 
-    /// 构造待保存的 AppConfig：environment 只保留键名（值置空串），
-    /// 空白可选字段回落为 nil。
-    func makeConfig() -> AppConfig {
+    /// 构造待保存的 AppConfig：以保存瞬间的配置为底，只覆盖草稿管理的字段。
+    /// 直连机器等不在普通设置草稿中的字段必须原样保留，避免打开设置窗口后
+    /// 从侧栏新增/删除直连机器被旧草稿覆盖。
+    func makeConfig(preserving current: AppConfig) -> AppConfig {
         var environment: [String: String] = [:]
         for pair in environmentKeyValues {
             environment[pair.key] = ""
         }
         let customPrompt = customSystemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        return AppConfig(
-            relayURL: trimmedRelayURL,
-            machines: trimmedMachines.filter { !$0.isEmpty },
-            claudeBinaryPath: Self.nonEmpty(claudeBinaryPath),
-            model: model,
-            effort: effort,
-            agent: Self.nonEmpty(agent),
-            permissionMode: permissionMode,
-            remoteToolsRequireApproval: remoteToolsRequireApproval,
-            environment: environment,
-            customSystemPrompt: customPrompt.isEmpty ? nil : customSystemPrompt,
-            inheritUserSettings: inheritUserSettings,
-            workspacePath: Self.nonEmpty(workspacePath))
+        var config = current
+        config.relayURL = trimmedRelayURL
+        config.machines = trimmedMachines.filter { !$0.isEmpty }
+        config.claudeBinaryPath = Self.nonEmpty(claudeBinaryPath)
+        config.model = model
+        config.effort = effort
+        config.agent = Self.nonEmpty(agent)
+        config.permissionMode = permissionMode
+        config.remoteToolsRequireApproval = remoteToolsRequireApproval
+        config.environment = environment
+        config.customSystemPrompt = customPrompt.isEmpty ? nil : customSystemPrompt
+        config.inheritUserSettings = inheritUserSettings
+        config.workspacePath = Self.nonEmpty(workspacePath)
+        return config
     }
 
     /// 保存成功后规范化草稿：清空 token 输入、去掉各类空白、丢弃全空行。
@@ -323,6 +325,7 @@ public struct SettingsView: View {
                 Label("已保存", systemImage: "checkmark.circle.fill")
                     .font(.caption)
                     .foregroundStyle(.green)
+                    .accessibilityIdentifier("settings-saved-label")
             } else if let summary = draft.validation.summary {
                 Text(summary)
                     .font(.caption)
@@ -339,6 +342,7 @@ public struct SettingsView: View {
             // 保存会用空值覆盖钥匙串中的真实值（宁可先解决钥匙串错误）。
             .disabled(!draft.validation.isValid || loadError != nil)
             .help(saveDisabledReason ?? "保存全部设置（⌘S）")
+            .accessibilityIdentifier("settings-save-button")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -353,28 +357,11 @@ public struct SettingsView: View {
         guard !didLoad else { return }
         didLoad = true
 
-        let store = KeychainSecretStore()
-        var errors: [String] = []
-        var tokenPresent = false
-        var environmentValues: [String: String] = [:]
-
-        do {
-            tokenPresent = try store.get(account: SecretAccounts.clientToken) != nil
-        } catch {
-            errors.append("读取钥匙串 token 失败：\(error.localizedDescription)")
-        }
-        do {
-            if let json = try store.get(account: SecretAccounts.claudeEnvironment) {
-                environmentValues = try EnvironmentSecrets.decode(json)
-            }
-        } catch {
-            errors.append("读取钥匙串环境变量失败：\(error.localizedDescription)")
-        }
-
+        let snapshot = appState.secretSnapshot()
         draft = SettingsDraft(config: appState.config,
-                              tokenPresent: tokenPresent,
-                              environmentValues: environmentValues)
-        loadError = errors.isEmpty ? nil : errors.joined(separator: "\n")
+                              tokenPresent: snapshot.tokenPresent,
+                              environmentValues: snapshot.environmentValues)
+        loadError = snapshot.error
         saveConfirmation = false
     }
 
@@ -390,7 +377,7 @@ public struct SettingsView: View {
         }
         saveError = nil
         let token = draft.tokenToSave
-        let error = appState.save(config: draft.makeConfig(),
+        let error = appState.save(config: draft.makeConfig(preserving: appState.config),
                                   token: token,
                                   environmentValues: draft.environmentValuesToSave)
         if let error {

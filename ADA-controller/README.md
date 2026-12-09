@@ -16,6 +16,8 @@ Universal 二进制）。它通过 ada-relay 监控被控机器状态，并在�
   helper 只接受绑定列表内的 `machine`。
 - 远程工具：随包 helper `Contents/Helpers/ada-mcp` 是 stdio MCP server，
   Claude 通过 `--mcp-config` 加载；helper 自己再维持一条独立的 relay 连接执行工具调用。
+- 直连机器：侧栏「直连被控机」可用 SSH 直连 Linux/macOS 主机，状态与工具调用都
+  不经过 relay；每次直连工具操作都在 App 内逐次确认，helper 不持有 SSH 凭据。
 - 权限：Claude 的 `can_use_tool` 请求经 stdio 控制通道回到 App，弹原生确认框；
   超时、撤回、未知输入一律按拒绝处理（fail closed）。
 
@@ -38,7 +40,9 @@ Universal 二进制）。它通过 ada-relay 监控被控机器状态，并在�
 ```
 
 两条 relay 连接是刻意设计：App 的监控连接不被远程工具的长命令阻塞；helper 的
-连接随 `claude` 进程生灭，崩溃相互隔离。协议层复用仓库内 `../AdaCore`
+连接随 `claude` 进程生灭，崩溃相互隔离。直连机器不使用这两条 relay 连接：App
+独立探活；聊天发起的直连工具经会话级 Unix socket 回到 App，由用户逐次批准后
+由 App 通过系统 SSH 执行（helper 只做转发与等待）。协议层复用仓库内 `../AdaCore`
 Swift Package（AdaProtocol / AdaTransport / AdaClient）。
 
 ## 目录结构
@@ -63,7 +67,9 @@ ADA-controller/
 │   │   ├── MCP/                 # MCPServer、ToolCatalog（10 个工具）、MCPHelperConfig
 │   │   └── Utilities/           # ProcessRunner、JSONLineCodec、路径、格式化、密钥掩码
 │   └── ada-mcp/                 # 随包 stdio MCP helper（嵌入 Contents/Helpers/ada-mcp）
-├── Tests/AdaControllerCoreTests/ # 核心层单元测试（191 个）
+│   └── ada-ssh-askpass/         # 随包 SSH askpass helper（密码只经 0600 FIFO）
+├── Tests/AdaControllerCoreTests/ # 核心层单元测试（261 个）
+├── Tests/AdaControllerUITests/   # 直连登录/失败/取消/设置保存 UI 测试（4 个）
 └── scripts/
     ├── make-icon.swift          # 生成占位 AppIcon PNG
     ├── build.sh                 # 本地 Debug 构建 + 签名校验
@@ -140,6 +146,11 @@ swift scripts/make-icon.swift
    `--agent <name>` 用于之后的新会话，不指定时使用 CLI/用户配置的默认 agent。
 8. **工作目录**：Claude 会话默认在
    `~/Library/Application Support/ADA-controller/workspace` 下运行，可在设置中改。
+9. **直连被控机**：侧栏 relay 卡片下方的「直连被控机」按钮打开 SSH 登录表单，
+   填写名称/主机/端口/用户名与认证方式（系统 SSH 或密码）。验证成功后机器加入
+   「被控机器」并标注「直连」；不经过 relay，也不需要 relay token。首次连接会
+   展示主机指纹，确认后才写入应用自有的 `ssh/known_hosts`；指纹变化会拒绝连接。
+   密码只进钥匙串；会话中每次直连工具调用都会弹出「允许这一次 / 拒绝」审批。
 
 ### 会话与被控主机绑定
 
@@ -153,7 +164,10 @@ swift scripts/make-icon.swift
   参数校验阶段拒绝列表外的 `machine`，调用不会到达 router 或被控主机；输入区的
   「关注机器」菜单也只列出绑定主机。
 - **旧会话**：升级前转录没有 `boundMachines` 字段，解码时按本机会话处理，不会
-  因缺字段默认获得远端权限。
+  因缺字段默认获得远端权限。升级前的绑定名没有 `directBindings`，按 relay 机器
+  处理；新转录显式保存直连 UUID，删除/同名重建都不会误连到另一台机器。
+- **直连与 relay 混合**：同一会话可同时绑定两类主机。只有 relay 名字要求
+  relay token；直连名字按 UUID 固定，不因删除或同名新机器而改变目标。
 - **边界说明**：以上约束针对应用的 ada 远程工具通道。Claude 仍保留本机工具能力
   （例如本机 Bash），本机会话的「不能操作远端」不是网络级隔离；需要更强隔离时
   应结合本机权限策略或沙箱。
@@ -198,8 +212,10 @@ xcodebuild -project ADA-controller.xcodeproj -scheme AdaControllerApp \
   -configuration Debug -derivedDataPath ../build/ada-controller test
 ```
 
-当前核心层共 191 个单元测试（模型、配置/密钥、relay 监控与路由、进程生命周期、
-控制通道与权限、事件归约、MCP server 与 helper、转录/日志、格式化等）。
+当前共 261 个核心层单元测试（模型、配置/密钥、relay 监控与路由、进程生命周期、
+控制通道与权限、事件归约、MCP server 与 helper、直连审批/通道/10 工具契约、
+转录/日志、格式化等）与 4 个 UI 测试（直连登录成功入列、失败不入列、验证中取消不落盘、
+旧设置草稿保存不吞直连机器）。
 
 ## 发布（Universal Release）
 
@@ -330,6 +346,15 @@ Developer ID 签名 + 公证。
   要调整请新建会话。
 - **网络面**：App 与 helper 都不监听 TCP 端口；只有 stdio 与出站 relay 连接。
   权限控制通道是 `claude` 子进程的私有管道，本地其他进程无法注入。
+- **直连机器与逐次审批**：直连机器通过 SSH 直连，状态探活不经 relay。聊天发起的
+  每个直连工具调用都经会话级 Unix domain socket（`/tmp/ada-approval-<session>.sock`，
+  0600，结束后删除）提交给 App；App 展示目标、工具与完整参数，只有用户点
+  「允许这一次」才执行，且一次批准只对应一个目标与一份不可变参数。拒绝、60 秒
+  超时、会话切换、删除机器都会零执行。helper 不持有 SSH 密码，也不能自行批准。
+- **直连凭据**：密码只存 Keychain，经 0600 FIFO 与随包 `ada-ssh-askpass` 交给
+  系统 ssh；不进入 argv、环境变量、磁盘脚本、helper 配置、IPC、转录或日志。
+  主机信任使用应用自有的 `ssh/known_hosts`（`StrictHostKeyChecking=yes`），
+  后台探活不会新增信任。
 - **进程启动**：所有进程调用走 `ProcessRunner` 与参数数组（不拼接 shell 字符串），
   带超时与强制终止兜底。
 - **签名**：本地开发为 ad-hoc；正式发布使用 Developer ID + 硬化运行时 + 公证。
@@ -359,21 +384,33 @@ Developer ID 签名 + 公证。
   控制请求，此时可降级 CLI 或等待适配。
 - 不做机器自动发现（使用配置的机器清单 + 主动探活）；不上架 Mac App Store，
   不使用 App Sandbox（需要 spawn 子进程与任意网络访问）。
-- UI 目前只有构建/签名检查与人工验收清单，没有自动化 UI 测试。
+- **直连仅支持 Linux/macOS**：Windows OpenSSH 会在连接测试阶段报「暂不支持」。
+- **直连工具需要 App 在场**：每次调用都要在 App 内确认；无窗口或关闭审批界面时
+  按拒绝处理（60 秒超时）。
+- **直连文件列表限制**：文件名含换行/制表符时 `file_list` 无法无歧义解析，会
+  明确拒绝而不是猜测；`process_list` 的 CPU% 是 `ps` 瞬时值，与 agent 的采样差
+  语义略有不同。
+- 直连每次调用新建 SSH 连接（无 ControlMaster）；超时/取消只保证终止本地 ssh，
+  远端进程回收依赖 sshd，属尽力而为。
+- UI 自动化覆盖直连登录/失败/取消/设置保存 4 条用例；真实 sudo/密码/审批与 CLI 端到端
+  仍以人工验收为准。
 
 ## 手动验收清单
 
 以下清单区分「本仓库自动化验证已覆盖」与「需要真机/真实凭据人工确认」。
 最近一次自动化验证环境：macOS 27.2.1、Xcode 27.2、XcodeGen 2.45.4；
-Debug 构建与测试于 2026-12-08 重跑；Release 检查来自 2026-12-07 的构建。
+Debug 构建与测试于 2026-12-09 重跑（直连功能）；Release 检查来自 2026-12-07 的构建。
 
 自动化验证（已通过）：
 
 - [x] `xcodegen generate` 成功生成工程。
-- [x] `xcodebuild ... test`：191 个核心层测试全部通过（0 failures）。
+- [x] `xcodebuild ... test`：261 个核心层测试 + 4 个 UI 测试全部通过（0 failures）。
+      覆盖直连配置/校验/Keychain 账户、登录验证与指纹确认、独立探活、审批门闩
+      （拒绝/超时/重放/会话切换/删除机器均零执行）、本机 Unix socket 通道、
+      10 个工具结果的 Linux/Darwin fixture，以及 MCP 对直连 exec 输出的渲染。
 - [x] `./scripts/build.sh`：Debug 构建成功，ad-hoc 签名校验通过。
-- [x] `./scripts/release.sh`：Release 归档成功，`ADA-controller` 与 `ada-mcp`
-      均含 `x86_64 arm64`；输出 `dist/ADA-controller.app` 与
+- [x] `./scripts/release.sh`：Release 归档成功，`ADA-controller`、`ada-mcp` 与
+      `ada-ssh-askpass` 均含 `x86_64 arm64`；输出 `dist/ADA-controller.app` 与
       `dist/ADA-controller-0.1.0-universal.zip`（2026-12-07 构建，本次改动未重新打包）。
 - [x] `./scripts/verify-app.sh ../dist/ADA-controller.app`：PASS（结构、helper、
       双架构、Info.plist、签名均通过；ad-hoc 未公证被如实标注）。
@@ -406,3 +443,15 @@ Debug 构建与测试于 2026-12-08 重跑；Release 检查来自 2026-12-07 的
       （未验证：本次未执行真实 CLI 认证与推理。）
 - [ ] Developer ID 签名 + 公证 + `spctl` 通过。
       （未验证：无 Apple Developer 证书与公证凭据，公证未运行；ad-hoc 路径已验证。）
+- [ ] 用真实 Linux/macOS 主机完成直连登录（密钥与密码各一次）、首次指纹确认、
+      侧栏「直连」入列与 15 秒探活。
+      （未验证：需要用户指定的可登录主机；本次只有假验证器与 fixture。）
+- [ ] 真实直连会话中分别「拒绝」与「允许一次」一个只读操作；拒绝时远端零副作用，
+      允许时工具卡片显示结果；60 秒超时按拒绝处理。
+      （未验证：需要真实 CLI 推理与可交互 GUI。）
+- [ ] 直连机器删除后，新建会话列表不再出现；重开旧会话提示目标已移除且不重连。
+      （未验证：需要真实主机与真实会话转录。）
+- [ ] Windows OpenSSH 目标在连接测试阶段明确报「暂不支持」。
+      （未验证：无 Windows 实机。）
+- [ ] 权限 sheet 与直连登录/审批 sheet 不同时抢占焦点。
+      （未验证：需要同时触发两类请求的可交互 GUI 场景。）

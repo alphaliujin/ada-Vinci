@@ -260,4 +260,101 @@ final class ConfigStoreTests: XCTestCase {
             XCTAssertNoThrow(try ConfigStore.validate(AppConfig(workspacePath: "/tmp/ada")))
         }
     }
+
+    // MARK: - 直连机器
+
+    func testLegacyConfigDecodesWithNoDirectMachines() throws {
+        try withTempSupport { _ in
+            let store = ConfigStore(url: AppPaths.configURL)
+            let json = #"{"relayURL":"wss://relay.example","machines":["win-pc"]}"#
+            try Data(json.utf8).write(to: AppPaths.configURL)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600],
+                                                  ofItemAtPath: AppPaths.configURL.path)
+
+            let config = try store.load()
+            XCTAssertEqual(config.directMachines, [],
+                           "旧配置缺少 directMachines 时必须回落为空数组")
+        }
+    }
+
+    func testDirectMachineRoundTripContainsNoCredential() throws {
+        try withTempSupport { _ in
+            let store = ConfigStore(url: AppPaths.configURL)
+            let machine = DirectMachine(name: "vps-1", host: "203.0.113.7", port: 2222,
+                                        user: "root", identityFile: "/tmp/key with space",
+                                        usesPassword: true)
+            let config = AppConfig(directMachines: [machine])
+            try store.save(config)
+
+            let fileText = try String(contentsOf: AppPaths.configURL, encoding: .utf8)
+            let object = try JSONSerialization.jsonObject(with: Data(fileText.utf8))
+            let json = try XCTUnwrap(object as? [String: Any])
+            let stored = try XCTUnwrap((json["directMachines"] as? [Any])?.first as? [String: Any])
+            XCTAssertNil(stored["password"], "config.json 不得包含密码字段")
+            XCTAssertNil(stored["secret"], "config.json 不得包含凭据字段")
+            XCTAssertEqual(Set(stored.keys),
+                           ["id", "name", "host", "port", "user", "identityFile", "usesPassword"],
+                           "直连机器只持久化非敏感字段")
+
+            XCTAssertEqual(try store.load().directMachines, [machine])
+        }
+    }
+
+    func testRejectsDuplicateIDOrNameAcrossTransports() throws {
+        let id = UUID()
+        let first = DirectMachine(id: id, name: "vps-1", host: "host-a")
+        let sameID = DirectMachine(id: id, name: "vps-2", host: "host-b")
+        XCTAssertThrowsError(try ConfigStore.validate(
+            AppConfig(directMachines: [first, sameID]))) { error in
+            guard case .invalid(let message)? = error as? ConfigError else {
+                return XCTFail("重复 UUID 应抛出 ConfigError.invalid，实际：\(error)")
+            }
+            XCTAssertTrue(message.contains("UUID"), "错误信息应指明 UUID：\(message)")
+        }
+
+        let duplicateName = DirectMachine(name: " win-pc ", host: "host-b")
+        XCTAssertThrowsError(try ConfigStore.validate(
+            AppConfig(machines: ["win-pc"], directMachines: [duplicateName]))) { error in
+            guard case .invalid(let message)? = error as? ConfigError else {
+                return XCTFail("跨传输重名应抛出 ConfigError.invalid，实际：\(error)")
+            }
+            XCTAssertTrue(message.contains("重复"), "错误信息应说明重复：\(message)")
+        }
+
+        XCTAssertNoThrow(try ConfigStore.validate(AppConfig(
+            machines: ["win-pc"],
+            directMachines: [DirectMachine(name: "vps-1", host: "host-a")])))
+    }
+
+    func testPortBounds() throws {
+        for port in [1, 22, 65535] {
+            XCTAssertNoThrow(try ConfigStore.validate(AppConfig(
+                directMachines: [DirectMachine(name: "vps-\(port)", host: "host", port: port)])),
+                "端口 \(port) 应通过校验")
+        }
+        for port in [0, -1, 65536] {
+            XCTAssertThrowsError(try ConfigStore.validate(AppConfig(
+                directMachines: [DirectMachine(name: "vps", host: "host", port: port)])),
+                "端口 \(port) 应被拒绝")
+        }
+    }
+
+    func testDirectMachineRejectsOptionLikeHostAndControlCharacters() throws {
+        for badMachine in [
+            DirectMachine(name: "vps", host: "-oProxyCommand=bad"),
+            DirectMachine(name: "vps", host: "host\nname"),
+            DirectMachine(name: "vps", host: "host", user: "-oX"),
+            DirectMachine(name: "vps", host: "host", user: "user\ttab"),
+            DirectMachine(name: "vps", host: "host", identityFile: "key\npath"),
+        ] {
+            XCTAssertThrowsError(try ConfigStore.validate(AppConfig(directMachines: [badMachine])),
+                                 "非法直连输入应被拒绝：\(badMachine)")
+        }
+
+        XCTAssertNoThrow(try ConfigStore.validate(AppConfig(directMachines: [
+            DirectMachine(name: "v6", host: "::1", user: "root"),
+            DirectMachine(name: "v4", host: "203.0.113.7", user: "deploy",
+                          identityFile: "/Users/me/Library/Application Support/key"),
+        ])))
+    }
 }

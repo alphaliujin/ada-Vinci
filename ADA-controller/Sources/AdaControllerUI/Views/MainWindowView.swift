@@ -40,6 +40,23 @@ public struct MainWindowView: View {
             }
         }
         .frame(minWidth: 960, minHeight: 620)
+        // 直连操作审批：App 内逐次确认，拒绝/关闭一律 fail closed。
+        .sheet(item: Binding(
+            get: { appState.chatController.directActionRequest },
+            set: { request in
+                if request == nil {
+                    appState.chatController.dismissDirectActionPrompt()
+                }
+            })) { request in
+            DirectActionApprovalSheet(
+                request: request,
+                onAllow: {
+                    appState.chatController.approveDirectAction(requestID: request.id)
+                },
+                onDeny: {
+                    appState.chatController.denyDirectAction(requestID: request.id)
+                })
+        }
         // 权限询问：同一时刻至多一个（PermissionCoordinator 串行发布）。
         .sheet(item: $appState.permissionRequest) { request in
             PermissionSheetView(request: request) { choice in

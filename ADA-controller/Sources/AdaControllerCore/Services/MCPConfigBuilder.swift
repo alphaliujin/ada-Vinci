@@ -89,14 +89,22 @@ public enum MCPConfigBuilder {
     /// 因此正常流程不会传入空列表。
     public static func helperConfig(relayURL: String,
                                     clientToken: String,
-                                    machines: [String]) throws -> Data {
+                                    machines: [String],
+                                    directMachines: [HelperDirectMachine] = [],
+                                    approvalSocket: String? = nil) throws -> Data {
         let token = clientToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !token.isEmpty else { throw MCPConfigBuilderError.emptyClientToken }
+        // 纯直连会话允许空 token；其余情况仍要求 relay token（既有契约）。
+        let directOnly = machines.isEmpty && !directMachines.isEmpty
+        if token.isEmpty, !directOnly {
+            throw MCPConfigBuilderError.emptyClientToken
+        }
         // 直接复用 helper 侧的解码类型，保证键名与结构永远一致；
-        // relayURL/机器名的完整校验由 helper 加载时的 MCPHelperConfig.load 负责。
+        // relayURL/机器名/直连字段的完整校验由 helper 加载时的 MCPHelperConfig.load 负责。
         let payload = MCPHelperConfig(relayURL: relayURL,
                                       clientToken: token,
-                                      machines: machines)
+                                      machines: machines,
+                                      directMachines: directMachines,
+                                      approvalSocket: approvalSocket)
         return try encode(payload)
     }
 
@@ -104,10 +112,14 @@ public enum MCPConfigBuilder {
     public static func writeHelperConfig(to url: URL,
                                          relayURL: String,
                                          clientToken: String,
-                                         machines: [String]) throws {
+                                         machines: [String],
+                                         directMachines: [HelperDirectMachine] = [],
+                                         approvalSocket: String? = nil) throws {
         let data = try helperConfig(relayURL: relayURL,
                                     clientToken: clientToken,
-                                    machines: machines)
+                                    machines: machines,
+                                    directMachines: directMachines,
+                                    approvalSocket: approvalSocket)
         try write(data, to: url)
     }
 

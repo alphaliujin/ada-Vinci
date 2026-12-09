@@ -51,12 +51,23 @@ public enum AppPaths {
         supportDirectory.appendingPathComponent("mcp", isDirectory: true)
     }
 
-    /// 创建 support/sessions/workspace/mcp 目录，权限统一收紧为 0700。
+    /// 直连 SSH 的私有目录：askpass FIFO 与应用自有的 known_hosts（0700）。
+    public static var sshDirectory: URL {
+        supportDirectory.appendingPathComponent("ssh", isDirectory: true)
+    }
+
+    /// 应用自有的 known_hosts；不读写用户的 ~/.ssh/known_hosts。
+    public static var sshKnownHostsURL: URL {
+        sshDirectory.appendingPathComponent("known_hosts", isDirectory: false)
+    }
+
+    /// 创建 support/sessions/workspace/mcp/ssh 目录，权限统一收紧为 0700。
     public static func ensureDirectories() throws {
         try ensureDirectory(supportDirectory)
         try ensureDirectory(sessionsDirectory)
         try ensureDirectory(workspaceURL)
         try ensureDirectory(mcpDirectory)
+        try ensureDirectory(sshDirectory)
     }
 
     /// 创建目录（含中间层级）并把权限显式设为 0700。

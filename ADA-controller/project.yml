@@ -71,6 +71,19 @@ targets:
       configs:
         Release:
           ENABLE_HARDENED_RUNTIME: YES
+  # 随包的 SSH askpass helper：密码经 0600 FIFO 读取，供直连登录使用。
+  ada-ssh-askpass:
+    type: tool
+    platform: macOS
+    sources:
+      - path: Sources/ada-ssh-askpass
+    settings:
+      base:
+        PRODUCT_NAME: ada-ssh-askpass
+        ENABLE_HARDENED_RUNTIME: NO
+      configs:
+        Release:
+          ENABLE_HARDENED_RUNTIME: YES
   # 应用主目标。helper 以「不链接、仅拷贝」的方式嵌入 Contents/Helpers。
   AdaControllerApp:
     type: application
@@ -84,6 +97,13 @@ targets:
       - target: AdaControllerUI
       - target: AdaControllerCore
       - target: ada-mcp
+        embed: true
+        codeSign: true
+        link: false
+        copy:
+          destination: wrapper
+          subpath: Contents/Helpers
+      - target: ada-ssh-askpass
         embed: true
         codeSign: true
         link: false
@@ -125,12 +145,27 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
+  # UI 测试：用 DEBUG 假验证器与隔离数据目录驱动直连登录流程。
+  AdaControllerUITests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources:
+      - path: Tests/AdaControllerUITests
+    dependencies:
+      - target: AdaControllerApp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ada-vinci.AdaControllerUITests
+        TEST_TARGET_NAME: AdaControllerApp
+        GENERATE_INFOPLIST_FILE: YES
 schemes:
   AdaControllerApp:
     build:
       targets:
         AdaControllerApp: all
         AdaControllerCoreTests: [test]
+        AdaControllerUITests: [test]
     test:
       targets:
         - AdaControllerCoreTests
+        - AdaControllerUITests

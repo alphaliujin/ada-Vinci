@@ -103,6 +103,9 @@ public struct ChatSession: Identifiable, Codable, Equatable, Sendable {
     public var usage: UsageSummary?
     /// 本会话允许操作的主机；空数组表示本机会话（不能操作远端主机）。
     public var boundMachines: [String]
+    /// 直连绑定：机器名 → 稳定 UUID。仅包含 boundMachines 中的直连机器；
+    /// 旧转录缺省为空，按 relay 名字处理（fail closed，不凭空获得直连身份）。
+    public var directBindings: [String: UUID]
 
     /// 是否为不绑定任何被控主机的本机会话。
     public var isLocalSession: Bool { boundMachines.isEmpty }
@@ -115,7 +118,8 @@ public struct ChatSession: Identifiable, Codable, Equatable, Sendable {
                 updatedAt: Date,
                 messages: [ChatMessage],
                 usage: UsageSummary? = nil,
-                boundMachines: [String] = []) {
+                boundMachines: [String] = [],
+                directBindings: [String: UUID] = [:]) {
         self.id = id
         self.claudeSessionID = claudeSessionID
         self.title = title
@@ -125,6 +129,7 @@ public struct ChatSession: Identifiable, Codable, Equatable, Sendable {
         self.usage = usage
         // 绑定列表在模型层即规范化：空白项/重复项不会影响“是否本机”的判断。
         self.boundMachines = MachineNames.normalized(boundMachines)
+        self.directBindings = Self.normalizedBindings(directBindings)
     }
 
     // MARK: - Codable
@@ -138,6 +143,7 @@ public struct ChatSession: Identifiable, Codable, Equatable, Sendable {
         case messages
         case usage
         case boundMachines
+        case directBindings
     }
 
     /// 解码：boundMachines 使用 decodeIfPresent，保证旧转录（无该字段）
@@ -153,6 +159,9 @@ public struct ChatSession: Identifiable, Codable, Equatable, Sendable {
         usage = try container.decodeIfPresent(UsageSummary.self, forKey: .usage)
         let decodedMachines = try container.decodeIfPresent([String].self, forKey: .boundMachines) ?? []
         boundMachines = MachineNames.normalized(decodedMachines)
+        let decodedBindings = try container.decodeIfPresent([String: UUID].self,
+                                                            forKey: .directBindings) ?? [:]
+        directBindings = Self.normalizedBindings(decodedBindings)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -165,6 +174,17 @@ public struct ChatSession: Identifiable, Codable, Equatable, Sendable {
         try container.encode(messages, forKey: .messages)
         try container.encodeIfPresent(usage, forKey: .usage)
         try container.encode(boundMachines, forKey: .boundMachines)
+        try container.encode(directBindings, forKey: .directBindings)
+    }
+
+    /// 绑定键去首尾空白；空键丢弃。UUID 是身份，不在此处按配置校验。
+    private static func normalizedBindings(_ bindings: [String: UUID]) -> [String: UUID] {
+        var result: [String: UUID] = [:]
+        for (name, id) in bindings {
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { result[trimmed] = id }
+        }
+        return result
     }
 }
 

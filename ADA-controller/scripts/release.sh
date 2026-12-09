@@ -78,11 +78,12 @@ rm -f "$DIST"/ADA-controller-*-universal.zip
 
 if [[ -n "${DEVELOPER_ID:-}" ]]; then
   echo "==> Developer ID 签名：$DEVELOPER_ID"
-  HELPER="$ARCHIVE_APP/Contents/Helpers/ada-mcp"
-  [[ -f "$HELPER" ]] || fail "归档中缺少 ada-mcp helper：$HELPER"
-
-  # 先签嵌套 helper，再签 App：否则 App 的资源封印会记录未签名的 helper。
-  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID" "$HELPER"
+  for helper in ada-mcp ada-ssh-askpass; do
+    HELPER="$ARCHIVE_APP/Contents/Helpers/$helper"
+    [[ -f "$HELPER" ]] || fail "归档中缺少 $helper helper：$HELPER"
+    # 先签嵌套 helper，再签 App：否则 App 的资源封印会记录未签名的 helper。
+    codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID" "$HELPER"
+  done
   codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID" "$ARCHIVE_APP"
 
   EXPORT_OPTIONS="$ROOT/build/ExportOptions.plist"
@@ -126,9 +127,11 @@ EOF
   # exportArchive 会按 target 的签名设置重新签名导出产物。Release 已启用
   # ENABLE_HARDENED_RUNTIME，但为防止导出环节覆盖归档中的签名选项，这里对
   # 导出产物再按 helper → App 顺序重签一次，确保最终分发物带硬化运行时。
-  EXPORTED_HELPER="$EXPORTED_APP/Contents/Helpers/ada-mcp"
-  [[ -f "$EXPORTED_HELPER" ]] || fail "导出产物缺少 ada-mcp helper：$EXPORTED_HELPER"
-  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID" "$EXPORTED_HELPER"
+  for helper in ada-mcp ada-ssh-askpass; do
+    EXPORTED_HELPER="$EXPORTED_APP/Contents/Helpers/$helper"
+    [[ -f "$EXPORTED_HELPER" ]] || fail "导出产物缺少 $helper helper：$EXPORTED_HELPER"
+    codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID" "$EXPORTED_HELPER"
+  done
   codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID" "$EXPORTED_APP"
 
   ditto "$EXPORTED_APP" "$APP"
@@ -158,14 +161,17 @@ check_archs() {
 }
 
 APP_BINARY="$APP/Contents/MacOS/ADA-controller"
-APP_HELPER="$APP/Contents/Helpers/ada-mcp"
 check_archs "ADA-controller" "$APP_BINARY"
-check_archs "ada-mcp" "$APP_HELPER"
+for helper in ada-mcp ada-ssh-askpass; do
+  check_archs "$helper" "$APP/Contents/Helpers/$helper"
+done
 
 if [[ -n "${DEVELOPER_ID:-}" ]]; then
   echo "==> 校验 hardened runtime（Developer ID 发布要求）"
   assert_runtime "ADA-controller" "$APP_BINARY"
-  assert_runtime "ada-mcp" "$APP_HELPER"
+  for helper in ada-mcp ada-ssh-askpass; do
+    assert_runtime "$helper" "$APP/Contents/Helpers/$helper"
+  done
 fi
 
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \

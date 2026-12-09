@@ -49,6 +49,7 @@ final class ClaudeArgumentsBuilderTests: XCTestCase {
                              sessionID: String? = ClaudeArgumentsBuilderTests.sessionID,
                              resumeID: String? = nil,
                              machines: [String] = ["win-pc", "mac-mini"],
+                             hasDirectMachines: Bool = false,
                              customSystemPrompt: String? = nil) -> ClaudeLaunchOptions {
         ClaudeLaunchOptions(binary: URL(fileURLWithPath: Self.binaryPath),
                             mcpConfigPath: Self.mcpConfigPath,
@@ -61,6 +62,7 @@ final class ClaudeArgumentsBuilderTests: XCTestCase {
                             sessionID: sessionID,
                             resumeID: resumeID,
                             machines: machines,
+                            hasDirectMachines: hasDirectMachines,
                             customSystemPrompt: customSystemPrompt)
     }
 
@@ -148,6 +150,19 @@ final class ClaudeArgumentsBuilderTests: XCTestCase {
         XCTAssertEqual(ClaudeArgumentsBuilder.arguments(for: options), expected)
         XCTAssertFalse(expected.contains("--allowedTools"))
         XCTAssertTrue(Set(expected).isDisjoint(with: Self.toolNames))
+    }
+
+    /// 含直连机器时，即使远程工具默认自动放行，也不得下发全局 --allowedTools：
+    /// 直连操作必须由 App 逐次批准，不能被 Claude 的工具规则跳过。
+    func testDirectMachinesNeverGetBlanketAllowedTools() {
+        let options = makeOptions(hasDirectMachines: true)
+        let arguments = ClaudeArgumentsBuilder.arguments(for: options)
+        XCTAssertFalse(arguments.contains("--allowedTools"),
+                       "直连会话不得全局放行 ada 工具")
+        XCTAssertTrue(Set(arguments).isDisjoint(with: Self.toolNames))
+        let prompt = ClaudeArgumentsBuilder.systemPrompt(for: options)
+        XCTAssertTrue(prompt.contains("直连"),
+                      "系统提示应说明直连操作需要逐次确认：\(prompt)")
     }
 
     /// inheritUserSettings == false：追加 --setting-sources project。

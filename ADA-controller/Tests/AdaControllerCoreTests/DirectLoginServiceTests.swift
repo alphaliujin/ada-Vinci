@@ -1,0 +1,336 @@
+// DirectLoginServiceTests.swift
+// 直连登录验证与登记流程的契约测试。
+//
+// 覆盖：
+// - 认证失败不写配置、不写密码；
+// - 主机密钥冲突只尝试一次，不重试、不进入密码流程；
+// - 取消的验证即使随后成功也不得提交；
+// - 配置保存失败时回滚新写入的密码（清理失败需报告）；
+// - 成功登记同时落盘机器与密码。
+//
+// 生产 SSH 进程不在单测中执行：使用可注入的假执行器/假验证器。
+
+import Foundation
+import XCTest
+@testable import AdaControllerCore
+
+final class DirectLoginServiceTests: XCTestCase {
+
+    // MARK: - 假实现
+
+    /// 记录调用并返回预置结果的假 SSH 执行器。
+    final class FakeSSHExecutor: SSHProcessRunning, @unchecked Sendable {
+        struct Invocation {
+            let arguments: [String]
+            let environment: [String: String]
+            let password: String?
+            let passwordFIFO: URL?
+        }
+
+        private let lock = NSLock()
+        private(set) var invocations: [Invocation] = []
+        private var results: [SSHProcessResult]
+        private let error: Error?
+
+        init(results: [SSHProcessResult] = [], error: Error? = nil) {
+            self.results = results
+            self.error = error
+        }
+
+        func run(executable: URL, arguments: [String], environment: [String: String],
+                 passwordFIFO: URL?, password: String?, stdin: Data?,
+                 timeout: Duration,
+                 onStdout: (@Sendable (Data) -> Void)?,
+                 onStderr: (@Sendable (Data) -> Void)?,
+                 maxCollectedBytes: Int?) async throws -> SSHProcessResult {
+            lock.lock()
+            invocations.append(Invocation(arguments: arguments, environment: environment,
+                                          password: password, passwordFIFO: passwordFIFO))
+            let result = results.isEmpty ? nil : results.removeFirst()
+            lock.unlock()
+            if let error { throw error }
+            guard let result else {
+                throw DirectLoginError.sshFailure("fake 没有更多结果")
+            }
+            if let onStdout { onStdout(result.stdout) }
+            if let onStderr { onStderr(result.stderr) }
+            return result
+        }
+    }
+
+    /// 预置结果的假验证器。
+    struct FakeVerifier: DirectSSHVerifying {
+        let outcome: Result<DirectPlatform, Error>
+
+        func verify(_ machine: DirectMachine, password: String?) async throws -> DirectPlatform {
+            try outcome.get()
+        }
+    }
+
+    /// 可被外部放行的慢验证器：用于取消竞态。
+    final class GatedVerifier: DirectSSHVerifying, @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Void, Never>?
+        private var startedContinuation: CheckedContinuation<Void, Never>?
+        private(set) var started = false
+
+        func verify(_ machine: DirectMachine, password: String?) async throws -> DirectPlatform {
+            await withCheckedContinuation { continuation in
+                lock.lock()
+                started = true
+                startedContinuation?.resume()
+                startedContinuation = nil
+                self.continuation = continuation
+                lock.unlock()
+            }
+            return .linux
+        }
+
+        func waitUntilStarted() async {
+            await withCheckedContinuation { continuation in
+                lock.lock()
+                if started {
+                    lock.unlock()
+                    continuation.resume()
+                } else {
+                    startedContinuation = continuation
+                    lock.unlock()
+                }
+            }
+        }
+
+        func allowToFinish() {
+            lock.lock()
+            let continuation = self.continuation
+            self.continuation = nil
+            lock.unlock()
+            continuation?.resume()
+        }
+    }
+
+    /// 删除时抛错的密钥存储：验证清理失败被报告。
+    final class FailingDeleteSecretStore: SecretStoring, @unchecked Sendable {
+        private var storage: [String: String] = [:]
+        func set(_ value: String?, account: String) throws {
+            if value == nil {
+                throw SecretError.invalid("假删除失败")
+            }
+            storage[account] = value
+        }
+        func get(account: String) throws -> String? { storage[account] }
+    }
+
+    // MARK: - 支撑
+
+    private func makeMachine(host: String = "example.com",
+                             usesPassword: Bool = true) -> DirectMachine {
+        DirectMachine(name: "vps", host: host, usesPassword: usesPassword)
+    }
+
+    private func makeRegistrar(at directory: URL,
+                               verifier: any DirectSSHVerifying,
+                               secretStore: any SecretStoring = InMemorySecretStore())
+    -> (DirectMachineRegistrar, ConfigStore, any SecretStoring) {
+        let store = ConfigStore(url: directory.appendingPathComponent("config.json"))
+        let registrar = DirectMachineRegistrar(configStore: store,
+                                               secretStore: secretStore,
+                                               verifier: verifier)
+        return (registrar, store, secretStore)
+    }
+
+    // MARK: - 登记流程
+
+    func testWrongPasswordWritesNothing() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let secretStore = InMemorySecretStore()
+        let (registrar, store, _) = makeRegistrar(
+            at: dir,
+            verifier: FakeVerifier(outcome: .failure(DirectLoginError.authenticationFailed)),
+            secretStore: secretStore)
+        let machine = makeMachine()
+
+        do {
+            _ = try await registrar.add(machine, password: "wrong", current: AppConfig())
+            XCTFail("认证失败必须抛错")
+        } catch {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: store.url.path),
+                           "认证失败不得写入 config.json")
+            XCTAssertNil(try secretStore.get(account: SecretAccounts.directSSHPassword(id: machine.id)),
+                         "认证失败不得写入密码")
+        }
+    }
+
+    func testChangedHostKeyNeverRequestsPassword() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let knownHosts = dir.appendingPathComponent("known_hosts")
+        try Data("example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample\n".utf8)
+            .write(to: knownHosts)
+        let executor = FakeSSHExecutor(results: [
+            SSHProcessResult(exitCode: 255,
+                             stdout: Data(),
+                             stderr: Data("Host key verification failed.\n".utf8),
+                             timedOut: false),
+        ])
+        let service = DirectLoginService(executor: executor,
+                                         knownHostsURL: knownHosts,
+                                         hostKeyConfirmer: { _ in true })
+
+        do {
+            _ = try await service.verify(makeMachine(), password: "secret")
+            XCTFail("主机密钥冲突必须抛错")
+        } catch DirectLoginError.hostKeyConflict {
+            // 预期
+        }
+
+        XCTAssertEqual(executor.invocations.count, 1,
+                       "主机密钥冲突不得触发重试或 Windows 二次探测")
+        let invocation = try XCTUnwrap(executor.invocations.first)
+        XCTAssertFalse(invocation.arguments.contains("secret"), "密码不得进入 argv")
+        XCTAssertFalse(invocation.environment.values.contains("secret"),
+                       "密码不得进入环境变量")
+    }
+
+    func testCancelledVerificationIgnoresLateSuccess() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let verifier = GatedVerifier()
+        let secretStore = InMemorySecretStore()
+        let (registrar, store, _) = makeRegistrar(at: dir, verifier: verifier,
+                                                  secretStore: secretStore)
+        let machine = makeMachine()
+
+        let task = Task {
+            try await registrar.add(machine, password: "pw", current: AppConfig())
+        }
+        await verifier.waitUntilStarted()
+        task.cancel()
+        verifier.allowToFinish()
+
+        do {
+            _ = try await task.value
+            XCTFail("取消的验证必须抛 CancellationError")
+        } catch is CancellationError {
+            // 预期
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.url.path),
+                       "取消后不得写入配置")
+        XCTAssertNil(try secretStore.get(account: SecretAccounts.directSSHPassword(id: machine.id)),
+                     "取消后不得遗留密码")
+    }
+
+    func testConfigSaveFailureRemovesNewSecret() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let configURL = dir.appendingPathComponent("config.json")
+        // 把配置路径做成目录，让 atomic 写入失败。
+        try FileManager.default.createDirectory(at: configURL, withIntermediateDirectories: true)
+        let secretStore = InMemorySecretStore()
+        let registrar = DirectMachineRegistrar(
+            configStore: ConfigStore(url: configURL),
+            secretStore: secretStore,
+            verifier: FakeVerifier(outcome: .success(.linux)))
+        let machine = makeMachine()
+
+        do {
+            _ = try await registrar.add(machine, password: "pw", current: AppConfig())
+            XCTFail("配置保存失败必须抛错")
+        } catch {
+            XCTAssertNil(try secretStore.get(account: SecretAccounts.directSSHPassword(id: machine.id)),
+                         "保存失败必须回滚刚写入的密码")
+        }
+    }
+
+    func testSecretCleanupFailureIsReported() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let configURL = dir.appendingPathComponent("config.json")
+        try FileManager.default.createDirectory(at: configURL, withIntermediateDirectories: true)
+        let registrar = DirectMachineRegistrar(
+            configStore: ConfigStore(url: configURL),
+            secretStore: FailingDeleteSecretStore(),
+            verifier: FakeVerifier(outcome: .success(.linux)))
+
+        do {
+            _ = try await registrar.add(makeMachine(), password: "pw", current: AppConfig())
+            XCTFail("必须抛错")
+        } catch DirectRegistrationError.cleanupFailed {
+            // 预期：不能把清理失败报告成单纯保存失败
+        }
+    }
+
+    func testSuccessfulAddPersistsMachineAndSecret() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let secretStore = InMemorySecretStore()
+        let (registrar, store, _) = makeRegistrar(
+            at: dir,
+            verifier: FakeVerifier(outcome: .success(.darwin)),
+            secretStore: secretStore)
+        let machine = makeMachine()
+
+        let updated = try await registrar.add(machine, password: "pw", current: AppConfig())
+
+        XCTAssertEqual(updated.directMachines, [machine])
+        XCTAssertEqual(try store.load().directMachines, [machine])
+        XCTAssertEqual(try secretStore.get(account: SecretAccounts.directSSHPassword(id: machine.id)),
+                       "pw")
+    }
+
+    /// 普通连接失败（sshd 暂不可达）必须是瞬态错误，供监控映射为“离线”，
+    /// 而不是被当成平台/配置问题暂停重试。
+    func testCheckMapsConnectionFailureToTransientError() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let executor = FakeSSHExecutor(results: [
+            SSHProcessResult(exitCode: 255, stdout: Data(),
+                             stderr: Data("ssh: connect to host vps port 22: Connection refused\n".utf8),
+                             timedOut: false),
+        ])
+        let service = DirectLoginService(executor: executor,
+                                         knownHostsURL: dir.appendingPathComponent("kh"))
+        let machine = makeMachine(usesPassword: false)
+
+        do {
+            _ = try await service.check(machine, password: nil)
+            XCTFail("连接失败不应识别为平台")
+        } catch let DirectLoginError.sshFailure(message) {
+            XCTAssertTrue(message.contains("Connection refused") || message.contains("连接失败"),
+                          message)
+        }
+    }
+
+    // MARK: - 首次信任
+    func testPendingHostIdentitiesScanOnceThenTrustSkipsRescan() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let knownHosts = dir.appendingPathComponent("known_hosts")
+        let keyLine = "example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample"
+        let executor = FakeSSHExecutor(results: [
+            SSHProcessResult(exitCode: 0,
+                             stdout: Data((keyLine + "\n").utf8),
+                             stderr: Data(),
+                             timedOut: false),
+        ])
+        let service = DirectLoginService(executor: executor,
+                                         knownHostsURL: knownHosts,
+                                         hostKeyConfirmer: { _ in false })
+        let machine = makeMachine()
+
+        let identities = try await service.pendingHostIdentities(machine)
+        XCTAssertEqual(identities.count, 1, "未知主机应返回待确认指纹")
+        XCTAssertEqual(identities.first?.keyType, "ssh-ed25519")
+        XCTAssertTrue(identities.first?.fingerprint.hasPrefix("SHA256:") == true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: knownHosts.path),
+                       "确认前不得写入 known_hosts")
+
+        try service.trustHosts(identities)
+        let stored = try String(contentsOf: knownHosts, encoding: .utf8)
+        XCTAssertTrue(stored.contains(keyLine), "确认后应写入应用自有 known_hosts")
+
+        let again = try await service.pendingHostIdentities(machine)
+        XCTAssertTrue(again.isEmpty, "已信任主机不应再次扫描")
+        XCTAssertEqual(executor.invocations.count, 1, "第二次不应再调用 ssh-keyscan")
+    }
+}

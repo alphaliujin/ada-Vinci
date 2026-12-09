@@ -111,7 +111,8 @@ public struct ConfigStore: Sendable {
     /// 校验配置内容，失败抛 ConfigError.invalid（中文、可操作）。
     public static func validate(_ config: AppConfig) throws {
         try validateRelayURL(config.relayURL)
-        try validateMachines(config.machines)
+        let relayNames = try validateMachines(config.machines)
+        try validateDirectMachines(config.directMachines, relayNames: relayNames)
         try validateEffort(config.effort)
         try validateWorkspacePath(config.workspacePath)
     }
@@ -155,7 +156,9 @@ public struct ConfigStore: Sendable {
     }
 
     /// 机器名去除首尾空白后必须非空且不重复（按去空白后的值比较）。
-    private static func validateMachines(_ machines: [String]) throws {
+    /// 返回规范化后的名字集合，供直连机器的跨清单重名检查使用。
+    @discardableResult
+    private static func validateMachines(_ machines: [String]) throws -> Set<String> {
         var seen = Set<String>()
         for (index, machine) in machines.enumerated() {
             let name = machine.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -169,6 +172,79 @@ public struct ConfigStore: Sendable {
                     "machines 存在重复项：「\(name)」，请合并或删除重复的机器名")
             }
         }
+        return seen
+    }
+
+    /// 直连机器的非敏感输入校验。名称与 relay 机器共用命名空间；
+    /// host/user 不得以 `-` 开头或含控制字符，避免被 ssh 当作选项。
+    private static func validateDirectMachines(_ machines: [DirectMachine],
+                                               relayNames: Set<String>) throws {
+        var seenIDs = Set<UUID>()
+        var seenNames = relayNames
+        for (index, machine) in machines.enumerated() {
+            guard seenIDs.insert(machine.id).inserted else {
+                throw ConfigError.invalid(
+                    "直连机器第 \(index + 1) 台 UUID 重复：机器标识必须唯一")
+            }
+            let name = machine.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty, !containsControlCharacter(name) else {
+                throw ConfigError.invalid(
+                    "直连机器第 \(index + 1) 台的名称无效：去除首尾空白后必须非空且不含控制字符")
+            }
+            guard seenNames.insert(name).inserted else {
+                throw ConfigError.invalid(
+                    "直连机器名称重复：「\(name)」，与 relay 机器或另一台直连机器重名，"
+                    + "请改用唯一名称")
+            }
+            try validateHost(machine.host, name: name)
+            if let port = machine.port, !(1...65535).contains(port) {
+                throw ConfigError.invalid(
+                    "直连机器「\(name)」的 port 无效：必须在 1...65535 之间")
+            }
+            try validateUser(machine.user, machineName: name)
+            try validateIdentityFile(machine.identityFile, machineName: name)
+        }
+    }
+
+    private static let hostAllowed = CharacterSet(
+        charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:%-[]")
+    private static let userAllowed = CharacterSet(
+        charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+
+    private static func validateHost(_ host: String, name: String) throws {
+        let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.hasPrefix("-"),
+              trimmed.rangeOfCharacter(from: hostAllowed.inverted) == nil else {
+            throw ConfigError.invalid(
+                "直连机器「\(name)」的 host 无效：「\(host)」。"
+                + "请填写主机名或 IP；不得以 - 开头，不得含空白或控制字符")
+        }
+    }
+
+    private static func validateUser(_ user: String?, machineName: String) throws {
+        guard let user else { return }
+        let trimmed = user.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.hasPrefix("-"),
+              trimmed.rangeOfCharacter(from: userAllowed.inverted) == nil else {
+            throw ConfigError.invalid(
+                "直连机器「\(machineName)」的 user 无效：「\(user)」。"
+                + "不得以 - 开头，不得含空白、控制字符或 @")
+        }
+    }
+
+    private static func validateIdentityFile(_ path: String?, machineName: String) throws {
+        guard let path else { return }
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !containsControlCharacter(trimmed) else {
+            throw ConfigError.invalid(
+                "直连机器「\(machineName)」的 identityFile 无效：必须非空且不含控制字符")
+        }
+    }
+
+    private static func containsControlCharacter(_ value: String) -> Bool {
+        value.rangeOfCharacter(from: .controlCharacters) != nil
     }
 
     /// effort 为 nil 或 low/medium/high/xhigh/max 之一。

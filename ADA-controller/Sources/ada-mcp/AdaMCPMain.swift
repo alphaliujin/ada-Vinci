@@ -47,22 +47,36 @@ struct AdaMCPMain {
         exit(0)
     }
 
-    /// helper 主循环：装配 relay 客户端、路由器与 MCP server，阻塞到 stdin EOF。
+    /// helper 主循环：按配置装配 relay/直连路由与 MCP server，阻塞到 stdin EOF。
     private static func run(_ config: MCPHelperConfig) async throws {
-        // load() 已校验 scheme 与主机名；这里重新解析仅为避免强解包。
-        guard let relayURL = URL(string: config.relayURL) else {
-            throw RuntimeError.invalidRelayURL(config.relayURL)
+        // relay 只在存在 relay 机器时建立；纯直连会话不触达 relay。
+        var relay: RelayConnection?
+        var relayRouter: MachineRouter?
+        var relayTask: Task<Void, Never>?
+        if !config.machines.isEmpty {
+            guard let relayURL = URL(string: config.relayURL) else {
+                throw RuntimeError.invalidRelayURL(config.relayURL)
+            }
+            let connection = RelayConnection(relayURL: relayURL, token: config.clientToken)
+            relay = connection
+            relayTask = Task { await connection.run() }
+            relayRouter = MachineRouter(relay: connection, idleTimeout: .seconds(600))
         }
 
-        // 与 App 监控连接刻意分开的第二条 relay client 连接：随 claude
-        // 生命周期生灭，长工具调用不会阻塞界面上的监控/探活；崩溃也互相隔离。
-        let relay = RelayConnection(relayURL: relayURL, token: config.clientToken)
-        // 空闲会话回收阈值与 App 监控侧一致（10 分钟），只做长期兜底。
-        let router = MachineRouter(relay: relay, idleTimeout: .seconds(600))
-        let relayTask = Task { await relay.run() }
+        // 直连机器只能经本机审批通道向 App 申请，helper 不持有任何凭据。
+        var directProxy: DirectActionProxy?
+        if !config.directMachines.isEmpty, let socket = config.approvalSocket {
+            directProxy = DirectActionProxy(socketPath: socket,
+                                            machines: config.directMachines)
+        }
+        let directNames = Set(config.directMachines.map(\.name))
+        let router = CompositeMachineRouter(relay: relayRouter,
+                                            direct: directProxy,
+                                            directNames: directNames)
 
+        let allowed = Set(config.machines).union(directNames)
         let server = MCPServer(router: router,
-                               allowedMachines: Set(config.machines),
+                               allowedMachines: allowed,
                                write: { data in
             // stdout 只允许写 MCP 应答（NDJSON）。写失败向上抛给 MCPServer，
             // 不在本闭包里打印任何内容，避免污染协议通道。
@@ -77,8 +91,8 @@ struct AdaMCPMain {
         // stdin EOF/读错误：与 claude 的管道已断开，按依赖顺序回收资源
         // （先关闭各机器会话，再停止 relay），随后由 main 以 0 退出。
         await router.shutdown()
-        await relay.stop()
-        relayTask.cancel()
+        await relay?.stop()
+        relayTask?.cancel()
     }
 
     /// 解析 `--config <path>`，返回其后的路径；缺少参数或没有取值时返回 nil。

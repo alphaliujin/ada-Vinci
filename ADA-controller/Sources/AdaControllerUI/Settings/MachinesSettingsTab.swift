@@ -20,15 +20,117 @@ struct MachinesSettingsTab: View {
 
     @State private var newMachineName = ""
     @State private var importMessage: String?
+    @State private var showDirectConnect = false
+    @State private var directPendingDeletion: DirectMachine?
+    @State private var directError: String?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 machineListGroup
+                directMachinesGroup
                 importGroup
             }
             .padding(.vertical, 4)
         }
+        .sheet(isPresented: $showDirectConnect) {
+            DirectConnectSheet()
+                .environmentObject(appState)
+        }
+        .alert("删除直连机器？",
+               isPresented: Binding(
+                   get: { directPendingDeletion != nil },
+                   set: { if !$0 { directPendingDeletion = nil } }),
+               presenting: directPendingDeletion) { machine in
+            Button("删除", role: .destructive) {
+                Task {
+                    do {
+                        try await appState.removeDirectMachine(id: machine.id)
+                    } catch {
+                        directError = error.localizedDescription
+                    }
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { machine in
+            Text("「\(machine.name)」将从直连列表移除，并删除钥匙串中的密码；"
+                 + "已创建的会话不会改变绑定。")
+        }
+        .alert("操作失败", isPresented: Binding(
+            get: { directError != nil },
+            set: { if !$0 { directError = nil } })) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(directError ?? "")
+        }
+    }
+
+    // MARK: - 直连机器
+
+    private var directMachinesGroup: some View {
+        GroupBox("直连机器") {
+            VStack(alignment: .leading, spacing: 8) {
+                if appState.config.directMachines.isEmpty {
+                    Text("尚未添加直连机器。直连不需要 relay token，"
+                         + "登录成功后即可在新建会话中选择。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(appState.config.directMachines) { machine in
+                        directMachineRow(machine)
+                    }
+                }
+
+                Divider()
+
+                HStack {
+                    Button("添加直连机器…") {
+                        showDirectConnect = true
+                    }
+                    .accessibilityIdentifier("direct-add-button")
+                    Spacer()
+                }
+            }
+            .padding(6)
+        }
+    }
+
+    private func directMachineRow(_ machine: DirectMachine) -> some View {
+        HStack(spacing: 8) {
+            StatusDot(color: state(for: machine.name).tint,
+                      label: state(for: machine.name).displayName)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(machine.name)
+                    .font(.system(.body, design: .monospaced))
+                Text(hostSummary(machine))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer()
+            Text(machine.usesPassword ? "密码" : "系统 SSH")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Button {
+                directPendingDeletion = machine
+            } label: {
+                Image(systemName: "minus.circle")
+            }
+            .buttonStyle(.borderless)
+            .help("删除 \(machine.name)")
+            .accessibilityIdentifier("direct-delete-\(machine.name)")
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("直连机器 \(machine.name)，"
+                            + "\(state(for: machine.name).displayName)")
+        .accessibilityIdentifier("direct-machine-row-\(machine.name)")
+    }
+
+    private func hostSummary(_ machine: DirectMachine) -> String {
+        let user = machine.user.map { "\($0)@" } ?? ""
+        let port = machine.port.map { ":\($0)" } ?? ""
+        return user + machine.host + port
     }
 
     // MARK: - 机器清单
@@ -114,7 +216,7 @@ struct MachinesSettingsTab: View {
     /// 机器状态：优先取监控快照中的同名单状态（按去空白后的名字匹配）。
     private func state(for name: String) -> OnlineState {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return appState.snapshot?.machines
+        return appState.machines
             .first(where: { $0.name == trimmed })?.state ?? .unknown
     }
 

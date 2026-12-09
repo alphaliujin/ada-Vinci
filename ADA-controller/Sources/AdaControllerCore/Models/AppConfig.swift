@@ -46,6 +46,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var relayURL: String
     /// 被控机器路由名清单，如 ["win-pc"]；去空白后不得为空或重复。
     public var machines: [String]
+    /// 通过 SSH 直连的被控机器（不含密码）；旧配置缺省为空数组。
+    public var directMachines: [DirectMachine]
     /// claude 可执行文件路径；nil 表示按 BinaryLocator 的顺序自动发现。
     public var claudeBinaryPath: String?
     /// 模型名（sonnet/opus/haiku/fable 等）；nil 表示使用 CLI 默认。
@@ -71,6 +73,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
     /// 构造配置；所有参数都有默认值，调用方只需覆盖关心的字段。
     public init(relayURL: String = AppConfig.defaultRelayURL,
                 machines: [String] = [],
+                directMachines: [DirectMachine] = [],
                 claudeBinaryPath: String? = nil,
                 model: String? = nil,
                 effort: String? = nil,
@@ -83,6 +86,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
                 workspacePath: String? = nil) {
         self.relayURL = relayURL
         self.machines = machines
+        self.directMachines = directMachines
         self.claudeBinaryPath = claudeBinaryPath
         self.model = model
         self.effort = effort
@@ -96,7 +100,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case relayURL, machines, claudeBinaryPath, model, effort, agent, permissionMode
+        case relayURL, machines, directMachines, claudeBinaryPath, model, effort, agent
+        case permissionMode
         case remoteToolsRequireApproval
         /// 仅键名；环境变量的值不写入配置文件（设计文档 §6.8）。
         case environmentKeys
@@ -112,6 +117,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
         relayURL = try container.decodeIfPresent(String.self, forKey: .relayURL)
             ?? Self.defaultRelayURL
         machines = try container.decodeIfPresent([String].self, forKey: .machines) ?? []
+        directMachines = try container.decodeIfPresent([DirectMachine].self,
+                                                       forKey: .directMachines) ?? []
         claudeBinaryPath = try container.decodeIfPresent(String.self, forKey: .claudeBinaryPath)
         model = try container.decodeIfPresent(String.self, forKey: .model)
         effort = try container.decodeIfPresent(String.self, forKey: .effort)
@@ -140,6 +147,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(relayURL, forKey: .relayURL)
         try container.encode(machines, forKey: .machines)
+        try container.encode(directMachines, forKey: .directMachines)
         try container.encodeIfPresent(claudeBinaryPath, forKey: .claudeBinaryPath)
         try container.encodeIfPresent(model, forKey: .model)
         try container.encodeIfPresent(effort, forKey: .effort)

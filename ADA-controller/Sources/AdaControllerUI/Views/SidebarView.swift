@@ -21,6 +21,7 @@ struct SidebarView: View {
 
     @State private var showRelayPopover = false
     @State private var showLogs = false
+    @State private var showDirectConnect = false
     @State private var importMessage: String?
     @State private var showImportAlert = false
 
@@ -31,8 +32,21 @@ struct SidebarView: View {
             }
 
             Section {
+                Button {
+                    showDirectConnect = true
+                } label: {
+                    Label("直连被控机", systemImage: "cable.connector")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("通过 SSH 直连主机；验证成功后加入被控机器列表")
+                .accessibilityIdentifier("direct-connect-button")
+            }
+
+            Section {
                 if machineRows.isEmpty {
-                    Text("尚未配置被控机器。打开设置（⌘,）添加机器名。")
+                    Text("尚未配置被控机器。可在设置（⌘,）添加机器名，或直连一台主机。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
@@ -113,6 +127,10 @@ struct SidebarView: View {
             LogsSheet()
                 .environmentObject(appState)
         }
+        .sheet(isPresented: $showDirectConnect) {
+            DirectConnectSheet()
+                .environmentObject(appState)
+        }
         .alert("导入配置", isPresented: $showImportAlert) {
             Button("好", role: .cancel) {}
         } message: {
@@ -159,14 +177,9 @@ struct SidebarView: View {
 
     // MARK: - 被控机器
 
-    /// 优先使用监控快照中的状态；快照尚未到达时按配置机器清单展示「未知」。
+    /// relay 与直连机器的合并状态（各自配置顺序）。
     private var machineRows: [MachineStatus] {
-        if let machines = appState.snapshot?.machines, !machines.isEmpty {
-            return machines
-        }
-        return appState.config.machines.map {
-            MachineStatus(name: $0, state: .unknown, channels: 0)
-        }
+        appState.machines
     }
 
     private func machineRow(_ row: MachineStatus) -> some View {
@@ -174,6 +187,14 @@ struct SidebarView: View {
             StatusDot(color: row.state.tint, label: row.state.displayName)
             Text(row.name)
                 .lineLimit(1)
+            if appState.isDirectMachine(row.name) {
+                Text("直连")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(.quaternary, in: Capsule())
+            }
             Spacer()
             if row.channels > 0 {
                 Text("\(row.channels) 通道")
@@ -187,6 +208,7 @@ struct SidebarView: View {
         .help("\(row.name)：\(row.state.displayName)")
         .accessibilityElement(children: .combine)
         .accessibilityLabel("机器 \(row.name)，\(row.state.displayName)")
+        .accessibilityIdentifier("machine-row-\(row.name)")
     }
 
     // MARK: - 会话

@@ -15,6 +15,8 @@ final class MCPFakeRouter: MachineRouting, @unchecked Sendable {
     private var _delayByMachine: [String: Duration] = [:]
     private var _gateClosed = false
     private var _gateWaiters: [CheckedContinuation<Void, Never>] = []
+    private var _result: Data?
+    private var _emitsStreamingOutput = true
     var onCallStart: (@Sendable () -> Void)?
 
     var lastMachine: String { withLock { _lastMachine } }
@@ -33,6 +35,14 @@ final class MCPFakeRouter: MachineRouting, @unchecked Sendable {
     var delayByMachine: [String: Duration] {
         get { withLock { _delayByMachine } }
         set { withLock { _delayByMachine = newValue } }
+    }
+    var result: Data? {
+        get { withLock { _result } }
+        set { withLock { _result = newValue } }
+    }
+    var emitsStreamingOutput: Bool {
+        get { withLock { _emitsStreamingOutput } }
+        set { withLock { _emitsStreamingOutput = newValue } }
     }
 
     /// 闸住后续所有 call 直到 releaseCalls()：测试用，确定化"并发槽占满"
@@ -59,7 +69,9 @@ final class MCPFakeRouter: MachineRouting, @unchecked Sendable {
             _machinesCalled[machine, default: 0] += 1
         }
         await gateWait()
-        onOutput?("ada/stdout", Data("hi".utf8))
+        if emitsStreamingOutput {
+            onOutput?("ada/stdout", Data("hi".utf8))
+        }
         if delay > .zero {
             do { try await Task.sleep(for: delay) } catch { throw CancellationError() }
         }
@@ -68,6 +80,7 @@ final class MCPFakeRouter: MachineRouting, @unchecked Sendable {
             catch { throw CancellationError() }
         }
         if let thrownError { throw thrownError }
+        if let result = withLock({ _result }) { return result }
         return try JSONSerialization.data(withJSONObject: ["exitCode": 0, "truncated": false])
     }
     func cancel(machine: String, token: UUID) async {
@@ -212,6 +225,34 @@ final class MCPServerTests: XCTestCase {
         let lines = await sink.objects
         XCTAssertNil(lines[0]["error"])
         XCTAssertNotNil(lines[0]["result"])
+    }
+
+    /// 直连 exec 把 stdout/stderr/exitCode 放在结果里；MCP 文本必须全部呈现，
+    /// 不能因为流式通知为空就丢失输出。
+    func testDirectExecResultSurfacesStdoutStderrAndExitCode() async throws {
+        let router = MCPFakeRouter()
+        router.emitsStreamingOutput = false
+        router.result = try JSONSerialization.data(withJSONObject: [
+            "exitCode": 2, "truncated": true,
+            "stdout": "hello\n", "stderr": "warn\n",
+        ])
+        let source = LineSource([
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"exec","arguments":{"machine":"m1","command":"false"}}}"#,
+        ])
+        let sink = LineSink()
+        let server = MCPServer(router: router, allowedMachines: ["m1"]) { data in
+            await sink.add(data)
+        }
+        await server.run { await source.next() }
+
+        let lines = await sink.objects
+        let result = try XCTUnwrap(lines[0]["result"] as? [String: Any])
+        let content = try XCTUnwrap((result["content"] as? [[String: Any]])?.first)
+        let text = try XCTUnwrap(content["text"] as? String)
+        XCTAssertTrue(text.contains("hello"), text)
+        XCTAssertTrue(text.contains("warn"), text)
+        XCTAssertTrue(text.contains("[exitCode] 2"), text)
+        XCTAssertTrue(text.contains("[truncated]"), text)
     }
 
     /// 绑定列表外的 machine 在准入阶段被拒绝：回 -32602，绝不触达 router。

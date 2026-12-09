@@ -203,7 +203,7 @@ public actor MachineRouter: MachineRouting {
                 }
                 // Task<OnlineState, Never>：错误在体内全部消化，commitProbe
                 // 必达——activeProbes 的递减恰好对应此处的一次递增。
-                await commitProbe(name: name, outcome: outcome)
+                commitProbe(name: name, outcome: outcome)
                 return outcome
             }
             probeInFlight[name] = task

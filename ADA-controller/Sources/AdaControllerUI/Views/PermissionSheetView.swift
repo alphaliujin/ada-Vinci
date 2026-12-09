@@ -96,3 +96,64 @@ struct PermissionSheetView: View {
         }
     }
 }
+
+/// 直连操作审批：展示目标机器、工具与不可变参数，只允许「允许这一次 / 拒绝」。
+/// 参数可能包含待写入内容，完整展示供用户检查；不提供“本会话总是允许”。
+struct DirectActionApprovalSheet: View {
+    let request: DirectActionRequest
+    let onAllow: () -> Void
+    let onDeny: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: "cable.connector.horizontal")
+                    .font(.title2)
+                    .foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("确认直连操作")
+                        .font(.headline)
+                    Text("\(request.machineName) · \(request.tool)")
+                        .font(.system(.callout, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+                Spacer()
+            }
+
+            GroupBox("操作参数") {
+                ScrollView {
+                    Text(request.argumentsText)
+                        .font(.system(.caption, design: .monospaced))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+                .frame(height: 190)
+            }
+
+            Text("批准后只会执行这一次、这一个目标和这一份参数；"
+                 + "同名机器或修改后的参数都需要重新确认。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 10) {
+                Spacer()
+                Button("拒绝", role: .cancel) {
+                    onDeny()
+                }
+                .keyboardShortcut(.cancelAction)
+                .accessibilityIdentifier("direct-deny-button")
+                Button("允许这一次") {
+                    onAllow()
+                }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("direct-approve-button")
+            }
+        }
+        .padding(20)
+        .frame(width: 540)
+        .accessibilityIdentifier("direct-approval-sheet")
+    }
+}

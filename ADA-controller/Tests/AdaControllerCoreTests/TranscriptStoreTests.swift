@@ -38,7 +38,8 @@ final class TranscriptStoreTests: XCTestCase {
                              messages: [ChatMessage] = [],
                              claudeSessionID: String? = nil,
                              usage: UsageSummary? = nil,
-                             boundMachines: [String] = []) -> ChatSession {
+                             boundMachines: [String] = [],
+                             directBindings: [String: UUID] = [:]) -> ChatSession {
         ChatSession(id: id,
                     claudeSessionID: claudeSessionID,
                     title: title,
@@ -46,7 +47,8 @@ final class TranscriptStoreTests: XCTestCase {
                     updatedAt: updatedAt,
                     messages: messages,
                     usage: usage,
-                    boundMachines: boundMachines)
+                    boundMachines: boundMachines,
+                    directBindings: directBindings)
     }
 
     /// 在临时目录内的 sessions/ 子目录创建 store 并执行测试主体；
@@ -135,8 +137,27 @@ final class TranscriptStoreTests: XCTestCase {
             XCTAssertEqual(loaded.messages, [])
             XCTAssertEqual(loaded.boundMachines, [],
                            "缺少 boundMachines 的旧转录应默认本机会话")
+            XCTAssertEqual(loaded.directBindings, [:],
+                           "缺少 directBindings 的旧转录不得凭空获得直连身份")
             XCTAssertTrue(loaded.isLocalSession,
                           "旧转录升级后不得默认获得远端操作能力")
+        }
+    }
+
+    /// 直连绑定按“机器名 → 稳定 UUID”落盘并原样恢复。
+    func testDirectBindingsRoundTripPreservesUUID() throws {
+        try withTempStore { _, store in
+            let directID = UUID()
+            let session = makeSession(createdAt: baseTime,
+                                      updatedAt: baseTime,
+                                      boundMachines: ["vps"],
+                                      directBindings: ["vps": directID])
+            try store.save(session)
+
+            let loaded = try store.load(id: session.id)
+            XCTAssertEqual(loaded.boundMachines, ["vps"])
+            XCTAssertEqual(loaded.directBindings, ["vps": directID],
+                           "恢复会话必须保留同一台直连机器的 UUID")
         }
     }
 

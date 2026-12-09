@@ -1,0 +1,483 @@
+// DirectActionChannel.swift
+// 直连操作的本机审批通道：helper 只能提交申请并等待 App 的用户批准。
+//
+// 设计：
+// - Unix domain socket（会话级路径，目录 0700），不开任何网络监听；
+// - 单行 JSON 请求/响应；请求包含机器 UUID、工具名与完整参数；
+// - App 侧 DirectActionServer 校验会话绑定与机器 UUID，交给 DirectActionApproval，
+//   用户批准后才调用注入的执行器（真实 SSH 执行在 App 进程内）；
+// - helper 侧 DirectActionProxy 只做转发，没有任何凭据或自动放行能力；
+// - 取消：helper 关闭连接并在独立连接上发送 cancel 行，服务端拒绝未决审批。
+
+import Darwin
+import Foundation
+
+/// App 侧执行器：只接受已批准的操作。
+public protocol DirectActionExecuting: Sendable {
+    /// 返回工具结果 JSON（必须序列化为 JSON 对象）。
+    func execute(_ action: ApprovedDirectAction) async throws -> Data
+}
+
+/// 复合路由：按机器名把调用分流到 relay 路由或直连审批代理。
+public actor CompositeMachineRouter: MachineRouting {
+    private let relay: (any MachineRouting)?
+    private let direct: (any MachineRouting)?
+    private let directNames: Set<String>
+
+    public init(relay: (any MachineRouting)?,
+                direct: (any MachineRouting)?,
+                directNames: Set<String>) {
+        self.relay = relay
+        self.direct = direct
+        self.directNames = directNames
+    }
+
+    public func call(machine: String, token: UUID, tool: String, arguments: Data,
+                     onOutput: (@Sendable (String, Data) -> Void)?) async throws -> Data {
+        if directNames.contains(machine) {
+            guard let direct else { throw MachineSessionError.unknownMachine }
+            return try await direct.call(machine: machine, token: token, tool: tool,
+                                         arguments: arguments, onOutput: onOutput)
+        }
+        guard let relay else { throw MachineSessionError.unknownMachine }
+        return try await relay.call(machine: machine, token: token, tool: tool,
+                                    arguments: arguments, onOutput: onOutput)
+    }
+
+    public func cancel(machine: String, token: UUID) async {
+        if directNames.contains(machine) {
+            await direct?.cancel(machine: machine, token: token)
+        } else {
+            await relay?.cancel(machine: machine, token: token)
+        }
+    }
+
+    public func statuses(machines: [String]) async -> [MachineStatus] {
+        let relayNames = machines.filter { !directNames.contains($0) }
+        let directNames = machines.filter { self.directNames.contains($0) }
+        var result: [MachineStatus] = []
+        if let relay, !relayNames.isEmpty {
+            result += await relay.statuses(machines: relayNames)
+        }
+        if let direct, !directNames.isEmpty {
+            result += await direct.statuses(machines: directNames)
+        } else {
+            result += directNames.map {
+                MachineStatus(name: $0, state: .unknown, channels: 0)
+            }
+        }
+        return result
+    }
+
+    public func refresh(machines: [String]) async {
+        let relayNames = machines.filter { !directNames.contains($0) }
+        let directNames = machines.filter { self.directNames.contains($0) }
+        if let relay, !relayNames.isEmpty { await relay.refresh(machines: relayNames) }
+        if let direct, !directNames.isEmpty { await direct.refresh(machines: directNames) }
+    }
+
+    public func reapIdle() async {
+        await relay?.reapIdle()
+        await direct?.reapIdle()
+    }
+
+    public func shutdown() async {
+        await relay?.shutdown()
+        await direct?.shutdown()
+    }
+}
+
+// MARK: - App 侧服务端
+
+/// 会话级审批服务端：Unix domain socket + 用户批准 + 执行。
+public actor DirectActionServer {
+    public typealias MachineProvider = @Sendable (UUID) -> DirectMachine?
+
+    private let socketPath: String
+    private let sessionID: UUID
+    private var allowedMachines: Set<UUID>
+    private let machineProvider: MachineProvider
+    private let approval: DirectActionApproval
+    private let executor: any DirectActionExecuting
+
+    private var listenFD: Int32 = -1
+    private var acceptTask: Task<Void, Never>?
+    private var connectionFDs: Set<Int32> = []
+    /// 已批准、正在执行的操作：取消消息/关闭会话时可终止本地 ssh。
+    private var executing: [UUID: Task<Data, Error>] = [:]
+    private var stopped = false
+
+    public init(socketPath: String,
+                sessionID: UUID,
+                allowedMachines: Set<UUID>,
+                machineProvider: @escaping MachineProvider,
+                approval: DirectActionApproval,
+                executor: any DirectActionExecuting) {
+        self.socketPath = socketPath
+        self.sessionID = sessionID
+        self.allowedMachines = allowedMachines
+        self.machineProvider = machineProvider
+        self.approval = approval
+        self.executor = executor
+    }
+
+    public func start() throws {
+        guard !stopped, listenFD < 0 else { return }
+        unlink(socketPath)
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw DirectChannelError.socket("socket 创建失败") }
+
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        let pathBytes = Array(socketPath.utf8CString)
+        guard pathBytes.count <= MemoryLayout.size(ofValue: address.sun_path) else {
+            close(fd)
+            throw DirectChannelError.socket("审批通道路径过长")
+        }
+        withUnsafeMutableBytes(of: &address.sun_path) { destination in
+            pathBytes.withUnsafeBytes { source in
+                destination.copyBytes(from: source.prefix(destination.count))
+            }
+        }
+        let bound = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard bound == 0 else {
+            close(fd)
+            throw DirectChannelError.socket("审批通道 bind 失败：\(String(cString: strerror(errno)))")
+        }
+        chmod(socketPath, 0o600)
+        guard listen(fd, 4) == 0 else {
+            close(fd)
+            throw DirectChannelError.socket("审批通道 listen 失败")
+        }
+        listenFD = fd
+        acceptTask = Task.detached { [weak self] in
+            await self?.acceptLoop(fd)
+        }
+    }
+
+    /// 直连机器被删除：立即撤销绑定并拒绝其未决审批。
+    public func invalidate(machineID: UUID) async {
+        allowedMachines.remove(machineID)
+        await approval.cancelAll(machineID: machineID, reason: "直连机器已删除")
+    }
+
+    public func stop() {
+        guard !stopped else { return }
+        stopped = true
+        acceptTask?.cancel()
+        acceptTask = nil
+        for task in executing.values { task.cancel() }
+        executing.removeAll()
+        if listenFD >= 0 {
+            shutdown(listenFD, SHUT_RDWR)
+            close(listenFD)
+            listenFD = -1
+        }
+        for fd in connectionFDs { close(fd) }
+        connectionFDs.removeAll()
+        unlink(socketPath)
+    }
+
+    // MARK: - 连接处理
+
+    private func acceptLoop(_ fd: Int32) async {
+        while !stopped {
+            let client = await SocketLineIO.acceptAsync(fd: fd)
+            if client < 0 { return }
+            connectionFDs.insert(client)
+            Task.detached { [weak self] in
+                await self?.handleConnection(client)
+            }
+        }
+    }
+
+    private func handleConnection(_ fd: Int32) async {
+        defer {
+            close(fd)
+            connectionFDs.remove(fd)
+        }
+        while !stopped {
+            guard let line = await SocketLineIO.readLineAsync(fd: fd) else { break }
+            guard let parsed = try? JSONSerialization.jsonObject(with: line),
+                  let object = parsed as? [String: Any] else { continue }
+            if let cancel = object["cancel"] as? String, let id = UUID(uuidString: cancel) {
+                _ = await approval.deny(requestID: id, reason: "调用已取消")
+                executing[id]?.cancel()
+                continue
+            }
+            await handleRequest(object, fd: fd)
+        }
+    }
+
+    private func handleRequest(_ object: [String: Any], fd: Int32) async {
+        guard let idString = object["id"] as? String,
+              let requestID = UUID(uuidString: idString),
+              let machineString = object["machine"] as? String,
+              let machineID = UUID(uuidString: machineString),
+              let tool = object["tool"] as? String, !tool.isEmpty else {
+            try? await SocketLineIO.writeAsync(fd: fd,
+                                               object: ["ok": false, "message": "请求格式非法"])
+            return
+        }
+        guard allowedMachines.contains(machineID),
+              let machine = machineProvider(machineID), machine.id == machineID else {
+            try? await SocketLineIO.writeAsync(fd: fd, object: [
+                "id": idString, "ok": false,
+                "message": "机器不在本会话绑定内或已被删除",
+            ])
+            return
+        }
+        let arguments = (object["arguments"] as? [String: Any]) ?? [:]
+        let argumentsData = (try? JSONSerialization.data(withJSONObject: arguments)) ?? Data("{}".utf8)
+
+        let outcome = await approval.submit(sessionID: sessionID,
+                                            machineID: machine.id,
+                                            machineName: machine.name,
+                                            tool: tool,
+                                            arguments: argumentsData,
+                                            requestID: requestID)
+        switch outcome {
+        case .denied(let reason):
+            try? await SocketLineIO.writeAsync(fd: fd,
+                                               object: ["id": idString, "ok": false,
+                                                        "message": reason])
+        case .allowed(let action):
+            // 执行前再次确认 UUID 仍有效。
+            guard let current = machineProvider(action.machineID),
+                  current.id == action.machineID else {
+                try? await SocketLineIO.writeAsync(fd: fd, object: [
+                    "id": idString, "ok": false, "message": "机器已被删除，拒绝执行",
+                ])
+                return
+            }
+            do {
+                let execution = Task { try await executor.execute(action) }
+                executing[requestID] = execution
+                defer { executing.removeValue(forKey: requestID) }
+                let resultData = try await execution.value
+                let resultObject = (try? JSONSerialization.jsonObject(with: resultData)) ?? [:]
+                try? await SocketLineIO.writeAsync(fd: fd, object: [
+                    "id": idString, "ok": true, "result": resultObject,
+                ])
+            } catch is CancellationError {
+                try? await SocketLineIO.writeAsync(fd: fd, object: [
+                    "id": idString, "ok": false, "message": "操作已取消",
+                ])
+            } catch {
+                try? await SocketLineIO.writeAsync(fd: fd, object: [
+                    "id": idString, "ok": false,
+                    "message": error.localizedDescription,
+                ])
+            }
+        }
+    }
+}
+
+// MARK: - helper 侧代理
+
+/// helper 侧直连路由：把 tools/call 转成审批申请，等待 App 返回结果。
+public actor DirectActionProxy: MachineRouting {
+    private let socketPath: String
+    private let idsByName: [String: UUID]
+    /// token → (机器名, helper 请求 ID, 连接 fd)
+    private var inFlight: [UUID: (machine: String, requestID: UUID, fd: Int32)] = [:]
+    private var openFDs: Set<Int32> = []
+
+    public init(socketPath: String, machines: [HelperDirectMachine]) {
+        self.socketPath = socketPath
+        self.idsByName = Dictionary(uniqueKeysWithValues: machines.map { ($0.name, $0.id) })
+    }
+
+    public func call(machine: String, token: UUID, tool: String, arguments: Data,
+                     onOutput: (@Sendable (String, Data) -> Void)?) async throws -> Data {
+        guard let machineID = idsByName[machine] else {
+            throw MachineSessionError.unknownMachine
+        }
+        let requestID = UUID()
+        let payloadArguments = (try? JSONSerialization.jsonObject(with: arguments)) as? [String: Any] ?? [:]
+        let request: [String: Any] = [
+            "id": requestID.uuidString.lowercased(),
+            "machine": machineID.uuidString.lowercased(),
+            "name": machine,
+            "tool": tool,
+            "arguments": payloadArguments,
+        ]
+        let fd = try await connect()
+        openFDs.insert(fd)
+        inFlight[token] = (machine, requestID, fd)
+        defer {
+            inFlight.removeValue(forKey: token)
+            closeFD(fd)
+        }
+        try await SocketLineIO.writeAsync(fd: fd, object: request)
+        guard let line = await SocketLineIO.readLineAsync(fd: fd),
+              let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else {
+            throw MachineSessionError.closed
+        }
+        if object["ok"] as? Bool == true {
+            let result = object["result"] ?? [:]
+            return try JSONSerialization.data(withJSONObject: result)
+        }
+        let message = object["message"] as? String ?? "直连操作未获批准"
+        throw MachineSessionError.toolError(code: -32000, message: message)
+    }
+
+    public func cancel(machine: String, token: UUID) async {
+        guard let entry = inFlight[token], let machineID = idsByName[machine] else { return }
+        // 在独立连接上通知服务端拒绝未决审批；原调用会在收到 denied 后自然返回。
+        if let cancelFD = try? await connect() {
+            openFDs.insert(cancelFD)
+            let cancel: [String: Any] = [
+                "cancel": entry.requestID.uuidString.lowercased(),
+                "machine": machineID.uuidString.lowercased(),
+            ]
+            try? await SocketLineIO.writeAsync(fd: cancelFD, object: cancel)
+            closeFD(cancelFD)
+        }
+    }
+
+    public func statuses(machines: [String]) async -> [MachineStatus] {
+        machines.map { MachineStatus(name: $0, state: .unknown, channels: 0) }
+    }
+
+    public func refresh(machines: [String]) async {}
+    public func reapIdle() async {}
+
+    public func shutdown() async {
+        for entry in inFlight.values { closeFD(entry.fd) }
+        inFlight.removeAll()
+        for fd in openFDs { close(fd) }
+        openFDs.removeAll()
+    }
+
+    /// 幂等关闭：连接已由调用方关闭时不会重复 close 可能被复用的 fd。
+    private func closeFD(_ fd: Int32) {
+        if openFDs.remove(fd) != nil {
+            close(fd)
+        }
+    }
+
+    private func connect() async throws -> Int32 {
+        let path = socketPath
+        let fd = await SocketLineIO.runOnQueue { SocketLineIO.connect(path: path) }
+        guard fd >= 0 else {
+            throw MachineSessionError.toolError(
+                code: -32000,
+                message: "无法连接本机审批通道（会话可能已结束）")
+        }
+        return fd
+    }
+}
+
+// MARK: - 错误与 IO
+
+public enum DirectChannelError: Error, Equatable, Sendable {
+    case socket(String)
+}
+
+extension DirectChannelError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .socket(let message): return message
+        }
+    }
+}
+
+/// 阻塞式 Unix socket 读写，统一放到专用串行队列，避免占用协作线程池。
+private enum SocketLineIO {
+    /// 并发队列：accept、每条连接的 read、connect/write 各自可能长时间阻塞，
+    /// 不能共用串行队列（否则 accept 会堵死 connect/read）。
+    private static let queue = DispatchQueue(label: "com.ada-vinci.direct-action-io",
+                                             qos: .userInitiated,
+                                             attributes: .concurrent)
+
+    static func runOnQueue<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume(returning: work()) }
+        }
+    }
+
+    static func acceptAsync(fd: Int32) async -> Int32 {
+        await runOnQueue { accept(fd, nil, nil) }
+    }
+
+    static func connect(path: String) -> Int32 {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return -1 }
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        let bytes = Array(path.utf8CString)
+        guard bytes.count <= MemoryLayout.size(ofValue: address.sun_path) else {
+            close(fd); return -1
+        }
+        withUnsafeMutableBytes(of: &address.sun_path) { destination in
+            bytes.withUnsafeBytes { source in
+                destination.copyBytes(from: source.prefix(destination.count))
+            }
+        }
+        let result = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        if result != 0 {
+            close(fd); return -1
+        }
+        var timeout = timeval(tv_sec: 3600, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout,
+                   socklen_t(MemoryLayout<timeval>.size))
+        return fd
+    }
+
+    static func writeAsync(fd: Int32, object: [String: Any]) async throws {
+        let data = try JSONSerialization.data(withJSONObject: object)
+        let ok = await runOnQueue { writeAll(fd: fd, data: data + Data([0x0a])) }
+        if !ok { throw MachineSessionError.closed }
+    }
+
+    static func readLineAsync(fd: Int32) async -> Data? {
+        await runOnQueue { readLine(fd: fd) }
+    }
+
+    static func readLine(fd: Int32) -> Data? {
+        var buffer = Data()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let count = chunk.withUnsafeMutableBytes { raw -> Int in
+                guard let base = raw.baseAddress else { return -1 }
+                return read(fd, base, raw.count)
+            }
+            if count <= 0 { return nil }
+            buffer.append(contentsOf: chunk[0..<count])
+            if let newline = buffer.firstIndex(of: 0x0a) {
+                return Data(buffer[..<newline])
+            }
+        }
+    }
+
+    private static func writeAll(fd: Int32, data: Data) -> Bool {
+        var success = true
+        data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else {
+                success = false
+                return
+            }
+            var offset = 0
+            while offset < raw.count {
+                let written = Darwin.write(fd, base.advanced(by: offset), raw.count - offset)
+                if written <= 0 {
+                    success = false
+                    return
+                }
+                offset += written
+            }
+        }
+        return success
+    }
+}

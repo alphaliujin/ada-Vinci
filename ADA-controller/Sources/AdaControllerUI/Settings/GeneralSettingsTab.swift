@@ -51,6 +51,7 @@ struct GeneralSettingsTab: View {
         GroupBox("relay") {
             VStack(alignment: .leading, spacing: 10) {
                 TextField("relay 地址（ws:// 或 wss://）", text: $draft.relayURL)
+                    .accessibilityIdentifier("settings-relay-field")
                     .textFieldStyle(.roundedBorder)
                     .font(.system(.body, design: .monospaced))
                 if let error = draft.validation.relayError {

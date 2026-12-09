@@ -367,8 +367,16 @@ private final class OutputBox: @unchecked Sendable {
 /// file_read 解码 base64，其余工具输出格式化 JSON。
 private func renderText(tool: String, result: [String: Any], stdout: Data, stderr: Data) -> String {
     if tool == "exec" {
+        // relay 路径的 stdout/stderr 经流式通知到达；直连路径把它们放在结果里。
         var text = String(decoding: stdout, as: UTF8.self)
-        if !stderr.isEmpty { text += "\n[stderr]\n" + String(decoding: stderr, as: UTF8.self) }
+        if text.isEmpty, let directOut = result["stdout"] as? String {
+            text = directOut
+        }
+        if !stderr.isEmpty {
+            text += "\n[stderr]\n" + String(decoding: stderr, as: UTF8.self)
+        } else if let directErr = result["stderr"] as? String, !directErr.isEmpty {
+            text += "\n[stderr]\n" + directErr
+        }
         if let code = result["exitCode"] as? Int, code != 0 { text += "\n[exitCode] \(code)" }
         if result["truncated"] as? Bool == true { text += "\n[truncated]" }
         return text

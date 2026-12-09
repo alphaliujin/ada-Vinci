@@ -20,9 +20,21 @@ struct NewChatSheet: View {
     /// 已勾选的机器名。
     @State private var selected: Set<String> = []
 
-    /// 配置中的机器（规范化并去重，保持配置顺序）。
-    private var machines: [String] {
-        MachineNames.normalized(appState.config.machines)
+    /// 可选主机：relay 在前、直连在后；直连带稳定 UUID。
+    private struct MachineOption: Identifiable {
+        let name: String
+        let directID: UUID?
+        var id: String { name }
+        var isDirect: Bool { directID != nil }
+    }
+
+    private var options: [MachineOption] {
+        MachineNames.normalized(appState.config.machines).map {
+            MachineOption(name: $0, directID: nil)
+        } + appState.config.directMachines.map {
+            MachineOption(name: $0.name.trimmingCharacters(in: .whitespacesAndNewlines),
+                          directID: $0.id)
+        }
     }
 
     var body: some View {
@@ -37,7 +49,7 @@ struct NewChatSheet: View {
             }
 
             GroupBox("允许操作的主机") {
-                if machines.isEmpty {
+                if options.isEmpty {
                     Text("尚未配置被控机器，将创建本机会话。")
                         .font(.callout)
                         .foregroundStyle(.secondary)
@@ -46,19 +58,26 @@ struct NewChatSheet: View {
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 10) {
-                            ForEach(machines, id: \.self) { machine in
-                                Toggle(isOn: binding(for: machine)) {
+                            ForEach(options) { option in
+                                Toggle(isOn: binding(for: option.name)) {
                                     HStack(spacing: 8) {
-                                        Text(machine)
+                                        Text(option.name)
                                             .lineLimit(1)
                                             .truncationMode(.middle)
+                                        Text(option.isDirect ? "直连" : "中继")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(.quaternary, in: Capsule())
                                         Spacer(minLength: 8)
-                                        statusLabel(for: machine)
+                                        statusLabel(for: option.name)
                                     }
                                     .contentShape(Rectangle())
                                 }
                                 .toggleStyle(.checkbox)
-                                .accessibilityLabel("绑定主机 \(machine)")
+                                .accessibilityLabel("绑定主机 \(option.name)")
+                                .accessibilityIdentifier("pick-machine-\(option.name)")
                             }
                         }
                         .padding(6)
@@ -84,8 +103,13 @@ struct NewChatSheet: View {
                 }
                 .keyboardShortcut(.cancelAction)
                 Button("新建会话") {
+                    let selectedOptions = options.filter { selected.contains($0.name) }
+                    let bindings = Dictionary(uniqueKeysWithValues: selectedOptions.compactMap { option in
+                        option.directID.map { (option.name, $0) }
+                    })
                     appState.createNewChat(
-                        boundMachines: machines.filter { selected.contains($0) })
+                        boundMachines: selectedOptions.map(\.name),
+                        directBindings: bindings)
                 }
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
@@ -113,7 +137,7 @@ struct NewChatSheet: View {
     /// 机器在线状态（监控尚未启动时显示“未知”）。
     @ViewBuilder
     private func statusLabel(for machine: String) -> some View {
-        let status = appState.snapshot?.machines.first { $0.name == machine }
+        let status = appState.machines.first { $0.name == machine }
         HStack(spacing: 5) {
             StatusDot(color: (status?.state ?? .unknown).tint,
                       label: (status?.state ?? .unknown).displayName)

@@ -1,0 +1,274 @@
+// DirectActionChannelTests.swift
+// 本机审批通道的端到端契约测试（真实 Unix domain socket，假执行器）。
+//
+// 覆盖：
+// - 批准后恰好执行一次并把结果回传给 helper；
+// - 拒绝时 helper 收到错误且执行器零调用；
+// - 取消未决审批；
+// - 不在会话绑定内的机器 UUID 直接被拒绝，不产生审批请求。
+
+import Foundation
+import XCTest
+@testable import AdaControllerCore
+
+final class DirectActionChannelTests: XCTestCase {
+
+    actor FakeExecutor: DirectActionExecuting {
+        private(set) var actions: [ApprovedDirectAction] = []
+        func execute(_ action: ApprovedDirectAction) async throws -> Data {
+            actions.append(action)
+            return Data(#"{"os":"linux","arch":"arm64"}"#.utf8)
+        }
+        func count() -> Int { actions.count }
+    }
+
+    /// 已批准执行中阻塞，直到 Task 被取消；用于验证取消能传到执行器。
+    actor BlockingExecutor: DirectActionExecuting {
+        private(set) var started = false
+        private(set) var cancelled = false
+
+        func execute(_ action: ApprovedDirectAction) async throws -> Data {
+            started = true
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            cancelled = true
+            throw CancellationError()
+        }
+
+        func flags() -> (started: Bool, cancelled: Bool) { (started, cancelled) }
+    }
+
+    private struct Fixture {
+        let server: DirectActionServer
+        let approval: DirectActionApproval
+        let executor: FakeExecutor
+        let proxy: DirectActionProxy
+        let sessionID: UUID
+        let machine: DirectMachine
+        let socketDirectory: URL
+    }
+
+    private func makeFixture(allowed: Bool = true) async throws -> Fixture {
+        let directory = URL(fileURLWithPath: "/tmp/ada-ch-\(UUID().uuidString.prefix(8))",
+                            isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let socketPath = directory.appendingPathComponent("s.sock").path
+        let sessionID = UUID()
+        let machine = DirectMachine(name: "vps", host: "vps.example")
+        let approval = DirectActionApproval()
+        let executor = FakeExecutor()
+        let server = DirectActionServer(
+            socketPath: socketPath,
+            sessionID: sessionID,
+            allowedMachines: allowed ? [machine.id] : [],
+            machineProvider: { id in id == machine.id ? machine : nil },
+            approval: approval,
+            executor: executor)
+        try await server.start()
+        await approval.beginSession(sessionID)
+        let proxy = DirectActionProxy(socketPath: socketPath,
+                                      machines: [HelperDirectMachine(id: machine.id,
+                                                                     name: machine.name)])
+        return Fixture(server: server, approval: approval, executor: executor, proxy: proxy,
+                       sessionID: sessionID, machine: machine, socketDirectory: directory)
+    }
+
+    private func waitForRequest(_ approval: DirectActionApproval,
+                                timeout: TimeInterval = 3) async -> DirectActionRequest? {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if let request = await approval.currentRequest() { return request }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return await approval.currentRequest()
+    }
+
+    private func call(_ fixture: Fixture, token: UUID) -> Task<Data, Error> {
+        Task {
+            try await fixture.proxy.call(machine: fixture.machine.name, token: token,
+                                         tool: "system_info", arguments: Data("{}".utf8),
+                                         onOutput: nil)
+        }
+    }
+
+    // MARK: - 用例
+
+    func testApprovedCallExecutesOnceAndReturnsResult() async throws {
+        let fixture = try await makeFixture()
+        let token = UUID()
+        let task = call(fixture, token: token)
+        let requestValue = await waitForRequest(fixture.approval)
+        let request = try XCTUnwrap(requestValue)
+        XCTAssertEqual(request.machineID, fixture.machine.id)
+        XCTAssertEqual(request.tool, "system_info")
+        let approved = await fixture.approval.approveOnce(requestID: request.id)
+        XCTAssertNotNil(approved)
+
+        let result = try await task.value
+        let object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: result) as? [String: Any])
+        XCTAssertEqual(object["os"] as? String, "linux")
+        let count = await fixture.executor.count()
+        XCTAssertEqual(count, 1, "一次批准恰好执行一次")
+        await fixture.server.stop()
+        await fixture.approval.endSession(fixture.sessionID)
+        try? FileManager.default.removeItem(at: fixture.socketDirectory)
+    }
+
+    func testDeniedCallReturnsErrorWithoutExecution() async throws {
+        let fixture = try await makeFixture()
+        let task = call(fixture, token: UUID())
+        let requestValue = await waitForRequest(fixture.approval)
+        let request = try XCTUnwrap(requestValue)
+        await fixture.approval.deny(requestID: request.id, reason: "用户拒绝")
+
+        do {
+            _ = try await task.value
+            XCTFail("拒绝应让 helper 收到错误")
+        } catch let MachineSessionError.toolError(_, message) {
+            XCTAssertTrue(message.contains("拒绝"), "错误消息应说明拒绝：\(message)")
+        }
+        let count = await fixture.executor.count()
+        XCTAssertEqual(count, 0)
+        await fixture.server.stop()
+        await fixture.approval.endSession(fixture.sessionID)
+        try? FileManager.default.removeItem(at: fixture.socketDirectory)
+    }
+
+    func testCancelDeniesPendingApproval() async throws {
+        let fixture = try await makeFixture()
+        let token = UUID()
+        let task = call(fixture, token: token)
+        let pendingValue = await waitForRequest(fixture.approval)
+        _ = try XCTUnwrap(pendingValue)
+
+        await fixture.proxy.cancel(machine: fixture.machine.name, token: token)
+        do {
+            _ = try await task.value
+            XCTFail("取消应结束等待")
+        } catch {
+            // 连接关闭或工具错误均可接受。
+        }
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline {
+            if await fixture.approval.currentRequest() == nil { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        let pending = await fixture.approval.currentRequest()
+        XCTAssertNil(pending, "取消后不得残留待审批请求")
+        let count = await fixture.executor.count()
+        XCTAssertEqual(count, 0)
+        await fixture.server.stop()
+        await fixture.approval.endSession(fixture.sessionID)
+        try? FileManager.default.removeItem(at: fixture.socketDirectory)
+    }
+
+    /// 已批准、正在执行的长操作也必须能被取消（本地 ssh 终止）。
+    func testCancelStopsApprovedExecution() async throws {
+        let directory = URL(fileURLWithPath: "/tmp/ada-ch-\(UUID().uuidString.prefix(8))",
+                            isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let socketPath = directory.appendingPathComponent("s.sock").path
+        let sessionID = UUID()
+        let machine = DirectMachine(name: "vps", host: "vps.example")
+        let approval = DirectActionApproval()
+        let executor = BlockingExecutor()
+        let server = DirectActionServer(
+            socketPath: socketPath, sessionID: sessionID,
+            allowedMachines: [machine.id],
+            machineProvider: { id in id == machine.id ? machine : nil },
+            approval: approval, executor: executor)
+        try await server.start()
+        await approval.beginSession(sessionID)
+        let proxy = DirectActionProxy(socketPath: socketPath,
+                                      machines: [HelperDirectMachine(id: machine.id,
+                                                                     name: machine.name)])
+        let token = UUID()
+        let task = Task {
+            try await proxy.call(machine: machine.name, token: token,
+                                 tool: "exec", arguments: Data("{}".utf8), onOutput: nil)
+        }
+
+        let requestValue = await waitForRequest(approval)
+        let request = try XCTUnwrap(requestValue)
+        _ = await approval.approveOnce(requestID: request.id)
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline {
+            if await executor.flags().started { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+
+        await proxy.cancel(machine: machine.name, token: token)
+        let cancelDeadline = Date().addingTimeInterval(2)
+        var cancelled = false
+        while Date() < cancelDeadline {
+            cancelled = await executor.flags().cancelled
+            if cancelled { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(cancelled, "取消必须传播到正在执行的直连操作")
+        if cancelled {
+            do {
+                _ = try await task.value
+                XCTFail("取消后 helper 应收到错误")
+            } catch let MachineSessionError.toolError(_, message) {
+                XCTAssertTrue(message.contains("取消"), message)
+            }
+        } else {
+            task.cancel()
+        }
+        await server.stop()
+        await approval.endSession(sessionID)
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    /// 删除机器后，即使会话仍在运行也必须立即拒绝后续申请。
+    func testInvalidatedMachineIsRejectedAfterDeletion() async throws {
+        let fixture = try await makeFixture()
+        let firstToken = UUID()
+        let first = call(fixture, token: firstToken)
+        let requestValue = await waitForRequest(fixture.approval)
+        let request = try XCTUnwrap(requestValue)
+        _ = await fixture.approval.approveOnce(requestID: request.id)
+        _ = try await first.value
+
+        await fixture.server.invalidate(machineID: fixture.machine.id)
+
+        let second = call(fixture, token: UUID())
+        do {
+            _ = try await second.value
+            XCTFail("删除后必须拒绝")
+        } catch let MachineSessionError.toolError(_, message) {
+            XCTAssertTrue(message.contains("绑定") || message.contains("删除"),
+                          "错误消息应说明机器已删除：\(message)")
+        }
+        let count = await fixture.executor.count()
+        XCTAssertEqual(count, 1, "删除后不得再执行")
+        await fixture.server.stop()
+        await fixture.approval.endSession(fixture.sessionID)
+        try? FileManager.default.removeItem(at: fixture.socketDirectory)
+    }
+
+    func testMachineOutsideBindingIsRejectedWithoutApproval() async throws {        let fixture = try await makeFixture(allowed: false)
+        let task = call(fixture, token: UUID())
+
+        do {
+            _ = try await task.value
+            XCTFail("越权机器必须被拒绝")
+        } catch let MachineSessionError.toolError(_, message) {
+            XCTAssertTrue(message.contains("绑定") || message.contains("删除"),
+                          "错误消息应说明越权：\(message)")
+        }
+        try? await Task.sleep(for: .milliseconds(100))
+        let pending = await fixture.approval.currentRequest()
+        XCTAssertNil(pending, "越权机器不得产生审批请求")
+        let count = await fixture.executor.count()
+        XCTAssertEqual(count, 0)
+        await fixture.server.stop()
+        await fixture.approval.endSession(fixture.sessionID)
+        try? FileManager.default.removeItem(at: fixture.socketDirectory)
+    }
+}

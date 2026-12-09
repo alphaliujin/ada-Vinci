@@ -42,6 +42,8 @@ public struct ClaudeLaunchOptions: Equatable, Sendable {
     public let resumeID: String?
     /// 被控机器清单（写入系统提示，按配置顺序展示）。
     public let machines: [String]
+    /// 会话是否包含直连机器；true 时禁止全局 --allowedTools，强制逐次审批。
+    public let hasDirectMachines: Bool
     /// 追加到系统提示末尾的自定义内容；nil/空白时不追加。
     public let customSystemPrompt: String?
 
@@ -57,6 +59,7 @@ public struct ClaudeLaunchOptions: Equatable, Sendable {
                 sessionID: String? = nil,
                 resumeID: String? = nil,
                 machines: [String] = [],
+                hasDirectMachines: Bool = false,
                 customSystemPrompt: String? = nil) {
         self.binary = binary
         self.mcpConfigPath = mcpConfigPath
@@ -69,6 +72,7 @@ public struct ClaudeLaunchOptions: Equatable, Sendable {
         self.sessionID = sessionID
         self.resumeID = resumeID
         self.machines = machines
+        self.hasDirectMachines = hasDirectMachines
         self.customSystemPrompt = customSystemPrompt
     }
 }
@@ -100,8 +104,10 @@ public enum ClaudeArgumentsBuilder {
             arguments += ["--permission-prompt-tool", "stdio"]
         }
         // 远程工具默认自动放行；需要逐次确认时省略，由控制通道询问用户。
+        // 含直连机器时一律省略：直连操作必须由 App 逐次批准，不能被工具规则跳过。
         // 本机会话不加载 ada MCP，也就不传这些工具名（避免无意义的全局放行）。
         if !options.remoteToolsRequireApproval
+            && !options.hasDirectMachines
             && !MachineNames.normalized(options.machines).isEmpty {
             arguments.append("--allowedTools")
             arguments.append(contentsOf: remoteToolNames)
@@ -152,6 +158,10 @@ public enum ClaudeArgumentsBuilder {
             ]
             lines.append(contentsOf: machines.map { "- \($0)" })
             lines.append("不要尝试操作绑定列表之外的机器；这些机器对本会话不可用。")
+            if options.hasDirectMachines {
+                lines.append("其中直连机器的每次操作都会在 App 中请求用户确认；"
+                             + "用户未批准时工具调用会被拒绝，不要绕过该确认。")
+            }
         }
         if let custom = nonEmpty(options.customSystemPrompt) {
             lines.append(custom)

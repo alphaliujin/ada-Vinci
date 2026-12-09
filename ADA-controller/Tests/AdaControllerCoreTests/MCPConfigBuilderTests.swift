@@ -68,8 +68,30 @@ final class MCPConfigBuilderTests: XCTestCase {
         XCTAssertEqual(ada["args"] as? [String], ["--config", helperConfigPath])
     }
 
-    // MARK: - 本机会话的空配置
+    /// 直连配置写入 helper：只含身份与审批通道，可被 MCPHelperConfig 载荷无损加载，
+    /// 且不含密码/私钥。
+    func testHelperConfigCarriesDirectIdentitiesWithoutCredential() throws {
+        try withTempDir { dir in
+            let id = UUID()
+            let url = dir.appendingPathComponent("helper.json")
+            try MCPConfigBuilder.writeHelperConfig(
+                to: url,
+                relayURL: "",
+                clientToken: "",
+                machines: [],
+                directMachines: [HelperDirectMachine(id: id, name: "vps")],
+                approvalSocket: "/tmp/ada-approval.sock")
 
+            let text = try String(contentsOf: url, encoding: .utf8)
+            XCTAssertFalse(text.contains("password"), "helper 配置不得包含密码字段")
+            let loaded = try MCPHelperConfig.load(from: url)
+            XCTAssertEqual(loaded.machines, [])
+            XCTAssertEqual(loaded.directMachines, [HelperDirectMachine(id: id, name: "vps")])
+            XCTAssertEqual(loaded.approvalSocket, "/tmp/ada-approval.sock")
+        }
+    }
+
+    // MARK: - 本机会话的空配置
     /// 本机会话声明零个 MCP server；配合 --strict-mcp-config 时不加载任何 MCP。
     func testEmptyMCPConfigDeclaresNoServers() throws {
         let data = try MCPConfigBuilder.emptyMCPConfig()

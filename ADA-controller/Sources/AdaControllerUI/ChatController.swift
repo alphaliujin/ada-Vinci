@@ -51,6 +51,8 @@ public final class ChatController: ObservableObject {
     /// 操作失败提示（中断 / 模型切换 / 权限模式切换未获 CLI 确认）；
     /// 界面以内联横幅展示，可关闭，不阻塞输入。
     @Published public private(set) var actionNotice: String?
+    /// 直连操作待审批请求（专属 sheet 数据源）；nil 表示无待确认项。
+    @Published public private(set) var directActionRequest: DirectActionRequest?
 
     /// 当前（或最近一次）会话的内部副本；持久化时以它为基础。
     public private(set) var activeSession: ChatSession?
@@ -91,6 +93,10 @@ public final class ChatController: ObservableObject {
     private var eventContinuation: AsyncStream<ClaudeProcessEvent>.Continuation?
     /// 进程事件桥的单一消费者任务。
     private var eventTask: Task<Void, Never>?
+    /// 直连操作审批门闩与本地通道（仅绑定直连机器的会话创建）。
+    private var directApproval: DirectActionApproval?
+    private var directServer: DirectActionServer?
+    private var directActionTask: Task<Void, Never>?
 
     /// 运行中工具单条原始事件的最大展示长度（防止超大输出撑爆内存）。
     private let rawEventLimit = 20_000
@@ -158,15 +164,47 @@ public final class ChatController: ObservableObject {
         state = .starting
 
         // 会话绑定在本轮启动时固定：空列表是本机会话（不加载 ada MCP），
-        // 非空时 helper 只接受这些 machine。绑定来源是会话本身，而不是
+        // 非空时 helper 只接受绑定列表内的 machine。绑定来源是会话本身，而不是
         // 当前全局机器清单，避免会话运行期间改设置导致权限漂移。
         let boundMachines = MachineNames.normalized(session.boundMachines)
+        let sessionBinding: SessionBinding
+        do {
+            sessionBinding = try SessionBinding.resolve(session: session, config: config)
+        } catch {
+            fail(error.localizedDescription)
+            return
+        }
+
+        // 直连凭据前置检查：密码认证但钥匙串无密码时 fail fast，不带坏绑定启动。
+        for id in sessionBinding.directIDs {
+            guard let direct = config.directMachines.first(where: { $0.id == id }) else { continue }
+            if direct.usesPassword {
+                let stored: String?
+                do {
+                    stored = try secretStore.get(
+                        account: SecretAccounts.directSSHPassword(id: id))
+                } catch {
+                    fail("读取直连机器「\(direct.name)」的密码失败：\(error.localizedDescription)")
+                    return
+                }
+                if stored?.isEmpty != false {
+                    fail("直连机器「\(direct.name)」使用密码认证，但钥匙串中没有密码："
+                         + "请删除该机器后重新添加。")
+                    return
+                }
+            }
+        }
+
+        // relay 或直连任一存在都需要 ada helper；本机会话完全不加载。
+        let needsHelper = sessionBinding.allowsRemoteTools
         let isLocalSession = boundMachines.isEmpty
 
-        // 3. relay token 是绑定会话 helper 的必需参数；本机会话不需要。
+        // 3. relay token 是 relay 绑定会话 helper 的必需参数；纯直连/本机会话不需要。
         let clientToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !isLocalSession, clientToken.isEmpty {
-            fail("本会话绑定了被控机器，但尚未配置 relay client token："
+        if sessionBinding.requiresRelayToken, clientToken.isEmpty {
+            fail("本会话绑定了 relay 机器（"
+                 + sessionBinding.relayNames.joined(separator: "、")
+                 + "），但尚未配置 relay client token："
                  + "请打开设置填写，或使用侧栏「导入」读取既有配置后重试。")
             return
         }
@@ -180,11 +218,11 @@ public final class ChatController: ObservableObject {
             return
         }
 
-        // 5. 随包 helper：只有绑定会话需要；本机会话完全不加载 ada MCP。
+        // 5. 随包 helper：本机（无绑定）不加载；relay/直连绑定需要。
         //    由 XcodeGen 拷贝到 Contents/Helpers/ada-mcp。
         let helperURL = Bundle.main.bundleURL
             .appendingPathComponent("Contents/Helpers/ada-mcp", isDirectory: false)
-        if !isLocalSession,
+        if needsHelper,
            !FileManager.default.isExecutableFile(atPath: helperURL.path) {
             fail("未找到随包的 ada-mcp helper（Contents/Helpers/ada-mcp）："
                  + "请重新构建或安装完整的 ADA-controller.app。")
@@ -192,18 +230,25 @@ public final class ChatController: ObservableObject {
         }
 
         // 6. 会话级 MCP 配置：目录 0700，文件 0600。
-        //    - 绑定会话：写 helper 配置（含 client token）与指向 helper 的 MCP 声明；
-        //    - 本机会话：写空 MCP 声明，并清掉可能遗留的 helper 配置（含 token）。
+        //    - 绑定会话：写 helper 配置与指向 helper 的 MCP 声明；
+        //    - 本机会话：写空 MCP 声明，并清掉可能遗留的 helper 配置。
         let sessionDirectory = AppPaths.mcpDirectory
             .appendingPathComponent(session.id.uuidString.lowercased(), isDirectory: true)
         let helperConfigURL = sessionDirectory.appendingPathComponent("helper-config.json")
         let mcpConfigURL = sessionDirectory.appendingPathComponent("mcp-config.json")
+        // Unix domain socket 路径上限约 104 字节，放在 /tmp 下并用会话 UUID 命名。
+        let approvalSocketPath = "/tmp/ada-approval-\(session.id.uuidString.lowercased()).sock"
+        let helperDirectMachines: [HelperDirectMachine] = sessionBinding.directIDs.compactMap { id in
+            config.directMachines.first(where: { $0.id == id }).map {
+                HelperDirectMachine(id: $0.id, name: $0.name)
+            }
+        }
         do {
             try FileManager.default.createDirectory(
                 at: sessionDirectory,
                 withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700])
-            if isLocalSession {
+            if !needsHelper {
                 try MCPConfigBuilder.writeEmptyMCPConfig(to: mcpConfigURL)
                 if FileManager.default.fileExists(atPath: helperConfigURL.path) {
                     do {
@@ -214,15 +259,43 @@ public final class ChatController: ObservableObject {
                     }
                 }
             } else {
-                try MCPConfigBuilder.writeHelperConfig(to: helperConfigURL,
-                                                      relayURL: config.relayURL,
-                                                      clientToken: clientToken,
-                                                      machines: boundMachines)
+                await stopDirectApproval()
+                if !sessionBinding.directIDs.isEmpty {
+                    let approval = DirectActionApproval()
+                    await approval.beginSession(session.id)
+                    let server = DirectActionServer(
+                        socketPath: approvalSocketPath,
+                        sessionID: session.id,
+                        allowedMachines: Set(sessionBinding.directIDs),
+                        machineProvider: { id in
+                            config.directMachines.first(where: { $0.id == id })
+                        },
+                        approval: approval,
+                        executor: makeDirectExecutor(config: config))
+                    try await server.start()
+                    directApproval = approval
+                    directServer = server
+                    let stream = await approval.updates()
+                    directActionTask = Task { [weak self] in
+                        for await request in stream {
+                            guard let self else { break }
+                            self.directActionRequest = request
+                        }
+                    }
+                }
+                try MCPConfigBuilder.writeHelperConfig(
+                    to: helperConfigURL,
+                    relayURL: config.relayURL,
+                    clientToken: clientToken,
+                    machines: sessionBinding.relayNames,
+                    directMachines: helperDirectMachines,
+                    approvalSocket: sessionBinding.directIDs.isEmpty ? nil : approvalSocketPath)
                 try MCPConfigBuilder.writeMCPConfig(to: mcpConfigURL,
                                                    helperPath: helperURL.path,
                                                    helperConfigPath: helperConfigURL.path)
             }
         } catch {
+            await stopDirectApproval()
             fail("生成 MCP 配置失败：\(error.localizedDescription)")
             return
         }
@@ -276,6 +349,7 @@ public final class ChatController: ObservableObject {
             sessionID: UUID().uuidString.lowercased(),
             resumeID: session.claudeSessionID,
             machines: boundMachines,
+            hasDirectMachines: !sessionBinding.directIDs.isEmpty,
             customSystemPrompt: config.customSystemPrompt)
         let spec = LaunchSpec(executable: binary,
                               arguments: ClaudeArgumentsBuilder.arguments(for: options),
@@ -432,11 +506,76 @@ public final class ChatController: ObservableObject {
         activeSession?.id
     }
 
+    // MARK: - 直连审批
+
+    /// 用户允许一次直连操作；UI 只回传请求 ID，参数由门闩冻结。
+    public func approveDirectAction(requestID: UUID) {
+        guard let approval = directApproval else { return }
+        Task { _ = await approval.approveOnce(requestID: requestID) }
+    }
+
+    /// 用户拒绝（或关闭审批界面）一次直连操作。
+    public func denyDirectAction(requestID: UUID, reason: String = "用户拒绝") {
+        guard let approval = directApproval else { return }
+        Task { await approval.deny(requestID: requestID, reason: reason) }
+    }
+
+    /// 审批 sheet 被关闭时按拒绝处理（fail closed）。
+    public func dismissDirectActionPrompt() {
+        guard let request = directActionRequest else { return }
+        denyDirectAction(requestID: request.id)
+    }
+
+    /// 直连机器被删除：立即撤销本会话对该 UUID 的授权并拒绝未决请求。
+    public func invalidateDirectMachine(id: UUID) {
+        guard let approval = directApproval, let server = directServer else { return }
+        Task {
+            await server.invalidate(machineID: id)
+            await approval.cancelAll(machineID: id, reason: "直连机器已删除")
+        }
+    }
+
+    /// 停止本会话的审批通道并拒绝全部未决请求。
+    private func stopDirectApproval() async {
+        directActionTask?.cancel()
+        directActionTask = nil
+        directActionRequest = nil
+        if let approval = directApproval, let id = requestedSessionID {
+            await approval.endSession(id)
+        }
+        directApproval = nil
+        if let server = directServer {
+            await server.stop()
+        }
+        directServer = nil
+    }
+
+    /// 构造直连执行器：真实 SSH 执行在 App 进程内完成，helper 不持有凭据。
+    private func makeDirectExecutor(config: AppConfig) -> ApprovedDirectActionService {
+        let askpass = Bundle.main.bundleURL
+            .appendingPathComponent("Contents/Helpers/ada-ssh-askpass", isDirectory: false)
+        let runner = DirectSSHRunner(
+            executor: ProcessSSHExecutor(),
+            askpassURL: FileManager.default.isExecutableFile(atPath: askpass.path) ? askpass : nil)
+        let secretStore = self.secretStore
+        return ApprovedDirectActionService(
+            machineProvider: { id in
+                config.directMachines.first(where: { $0.id == id })
+            },
+            passwordProvider: { id in
+                guard let machine = config.directMachines.first(where: { $0.id == id }),
+                      machine.usesPassword else { return nil }
+                return try secretStore.get(account: SecretAccounts.directSSHPassword(id: id))
+            },
+            runner: runner)
+    }
+
     // MARK: - 停止与持久化
 
     /// 结束当前会话：取消防抖任务 → 立即落盘 → 停止子进程（有界等待）。
     /// 未启动过时是安全空操作。
     public func shutdown() async {
+        await stopDirectApproval()
         saveTask?.cancel()
         saveTask = nil
         persistNow()

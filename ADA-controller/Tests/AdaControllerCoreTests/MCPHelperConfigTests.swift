@@ -184,4 +184,59 @@ final class MCPHelperConfigTests: XCTestCase {
             XCTAssertNoThrow(try MCPHelperConfig.load(from: try writeHelperConfig(empty, in: dir)))
         }
     }
+
+    // MARK: - 直连配置
+
+    func testDirectOnlyConfigAllowsEmptyRelayCredentials() throws {
+        try withTempDir { dir in
+            let id = UUID()
+            let json = """
+            {"relayURL":"","clientToken":"","machines":[],
+             "directMachines":[{"id":"\(id.uuidString)","name":" vps "}],
+             "approvalSocket":"/tmp/ada-approval.sock"}
+            """
+            let loaded = try MCPHelperConfig.load(from: try writeHelperConfig(json, in: dir))
+            XCTAssertEqual(loaded.machines, [])
+            XCTAssertEqual(loaded.directMachines, [HelperDirectMachine(id: id, name: "vps")])
+            XCTAssertEqual(loaded.approvalSocket, "/tmp/ada-approval.sock")
+        }
+    }
+
+    func testDirectMachinesRequireApprovalSocket() throws {
+        try withTempDir { dir in
+            let id = UUID()
+            let json = """
+            {"relayURL":"","clientToken":"","machines":[],
+             "directMachines":[{"id":"\(id.uuidString)","name":"vps"}]}
+            """
+            assertInvalid(try writeHelperConfig(json, in: dir), containing: "approvalSocket")
+        }
+    }
+
+    func testDirectMachineNameCollisionWithRelayRejected() throws {
+        try withTempDir { dir in
+            let id = UUID()
+            let json = """
+            {"relayURL":"wss://relay.example","clientToken":"token","machines":["win-pc"],
+             "directMachines":[{"id":"\(id.uuidString)","name":" win-pc "}],
+             "approvalSocket":"/tmp/a.sock"}
+            """
+            assertInvalid(try writeHelperConfig(json, in: dir), containing: "重复")
+        }
+    }
+
+    func testDirectConfigEncodingHasNoCredentialFields() throws {
+        let id = UUID()
+        let config = MCPHelperConfig(relayURL: "", clientToken: "", machines: [],
+                                     directMachines: [HelperDirectMachine(id: id, name: "vps")],
+                                     approvalSocket: "/tmp/a.sock")
+        let data = try JSONEncoder().encode(config)
+        let object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertNil(object["password"], "helper 配置不得包含密码")
+        XCTAssertNil(object["secret"], "helper 配置不得包含凭据")
+        let direct = try XCTUnwrap((object["directMachines"] as? [Any])?.first as? [String: Any])
+        XCTAssertEqual(Set(direct.keys), ["id", "name"],
+                       "直连条目只含身份，不含密码/私钥")
+    }
 }
