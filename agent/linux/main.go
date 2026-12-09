@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -22,8 +23,27 @@ func main() {
 	flag.StringVar(&o.Name, "name", "", "机器名覆盖")
 	flag.Parse()
 
-	exe, _ := os.Executable()
+	// 配置与锁都以可执行文件所在目录为基准：取不到路径必须显式失败，
+	// 否则会退化成相对当前目录解析，加载到无关（甚至他人放置的）配置。
+	exe, err := os.Executable()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "无法确定可执行文件路径:", err)
+		os.Exit(1)
+	}
 	dir := filepath.Dir(exe)
+
+	// 单实例：两个实例持同一设备 token 注册会通过 relay 的「重连顶替」
+	// 互相踢下线，客户端通道反复断开。锁创建失败（如只读目录）只告警。
+	lock, lockErr := agent.AcquireInstanceLock(filepath.Join(dir, filepath.Base(exe)+".lock"))
+	switch {
+	case errors.Is(lockErr, agent.ErrAlreadyRunning):
+		fmt.Fprintln(os.Stderr, "另一个 agent 实例正在运行；同一可执行文件只允许一个实例")
+		os.Exit(0)
+	case lockErr != nil:
+		fmt.Fprintln(os.Stderr, "警告: 无法创建单实例锁:", lockErr)
+	}
+	defer lock.Release()
+
 	cfg, cfgErr := agent.LoadConfig(dir, filepath.Base(exe), o)
 
 	execengine.AgentVersion = agent.Version

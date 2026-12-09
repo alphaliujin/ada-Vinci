@@ -263,16 +263,29 @@ func (m model) footerText() string {
 	return s
 }
 
+// splitLogPrefix 把一行日志拆成「时间戳前缀」与「其余内容」，两段各自按宽度
+// 预算截断。时间戳固定为 ASCII 的 HH:MM:SS，因此前缀必须从原文按字节取；
+// 对截断后的字符串再切字节会把 '…' 切开，着色后两段被 ANSI 序列隔开，
+// 终端会看到断裂的多字节字符。
+func splitLogPrefix(line string, width int) (ts, rest string) {
+	if width <= 0 {
+		return "", ""
+	}
+	if width < timestampLen || len(line) < timestampLen {
+		return "", truncateToWidth(line, width)
+	}
+	if width == timestampLen {
+		return line[:timestampLen], ""
+	}
+	return line[:timestampLen], truncateToWidth(line[timestampLen:], width-timestampLen)
+}
+
 // renderLogLine 单条日志：时间戳暗色，Error 红 / Warn 黄 / Info 默认；
 // 先按显示宽度截断纯文本，再着色，避免 ANSI 序列影响宽度计算。
 func renderLogLine(e agent.LogEntry, width int) string {
-	line := truncateToWidth(agent.FormatLogLine(e), width)
-	if line == "" {
+	ts, rest := splitLogPrefix(agent.FormatLogLine(e), width)
+	if ts == "" && rest == "" {
 		return ""
-	}
-	ts, rest := "", line
-	if len(line) >= timestampLen {
-		ts, rest = line[:timestampLen], line[timestampLen:]
 	}
 	var b strings.Builder
 	if ts != "" {

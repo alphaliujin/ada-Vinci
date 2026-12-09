@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/mattn/go-runewidth"
@@ -149,6 +150,49 @@ func TestModelHelpToggle(t *testing.T) {
 	m = nm.(model)
 	if out := m.View(); !strings.Contains(out, "f 跟随: 开") {
 		t.Fatalf("再次按 ? 应收起帮助:\n%s", out)
+	}
+}
+
+// 窄终端下截断会引入 '…'：时间戳前缀必须按 ASCII 语义从原文取，
+// 不能对截断后的字符串做字节切片——否则会把 '…' 切开；着色后两段被
+// ANSI 序列隔开，终端会看到断裂的多字节字符。
+func TestSplitLogPrefixKeepsTimestampRuneSafe(t *testing.T) {
+	line := agent.FormatLogLine(agent.LogEntry{
+		Time: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), Level: agent.LogInfo, Text: "日志内容"})
+	for width := 1; width <= 24; width++ {
+		ts, rest := splitLogPrefix(line, width)
+		if !utf8.ValidString(ts) || !utf8.ValidString(rest) {
+			t.Fatalf("width=%d 切出了非法 UTF-8: ts=%q rest=%q", width, ts, rest)
+		}
+		if w := runewidth.StringWidth(ts) + runewidth.StringWidth(rest); w > width {
+			t.Fatalf("width=%d 两段合计 %d 列: ts=%q rest=%q", width, w, ts, rest)
+		}
+		if width >= timestampLen+3 {
+			if ts != "03:04:05" {
+				t.Fatalf("width=%d 时间戳前缀=%q", width, ts)
+			}
+			if !strings.HasPrefix(rest, "  ") {
+				t.Fatalf("width=%d 剩余内容应以两个空格开头: %q", width, rest)
+			}
+		} else if width == timestampLen {
+			if ts != "03:04:05" || rest != "" {
+				t.Fatalf("width=%d 应只显示时间戳: ts=%q rest=%q", width, ts, rest)
+			}
+		}
+	}
+}
+
+func TestRenderLogLineKeepsValidUTF8AtNarrowWidths(t *testing.T) {
+	e := agent.LogEntry{Time: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+		Level: agent.LogInfo, Text: "日志内容"}
+	for width := 1; width <= 12; width++ {
+		out := renderLogLine(e, width)
+		if !utf8.ValidString(out) {
+			t.Fatalf("width=%d 输出了非法 UTF-8: %q", width, out)
+		}
+		if w := runewidth.StringWidth(stripSGR(out)); w > width {
+			t.Fatalf("width=%d 输出宽度 %d 超限: %q", width, w, out)
+		}
 	}
 }
 
