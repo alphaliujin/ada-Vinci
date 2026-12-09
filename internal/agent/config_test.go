@@ -3,13 +3,14 @@ package agent
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
 func writeCfgNamed(t *testing.T, dir, name, content string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -116,6 +117,49 @@ func TestLoadConfigNameDefaultsHostname(t *testing.T) {
 	h, _ := os.Hostname()
 	if cfg.Name != h {
 		t.Fatalf("Name=%q，期望主机名 %q", cfg.Name, h)
+	}
+}
+
+// 配置文件含设备 token：组/其他用户可读时必须拒绝启动（与 relay、controller、
+// macOS agent 的约定一致）。
+func TestLoadConfigRejectsPermissiveFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 不提供 POSIX 权限位")
+	}
+	dir := t.TempDir()
+	writeCfg(t, dir, `{"relayURL":"https://r.example.com","token":"t"}`)
+	if err := os.Chmod(filepath.Join(dir, "agent-win.json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadConfig(dir, "agent-win", Overrides{})
+	if err == nil || !strings.Contains(err.Error(), "权限过宽") {
+		t.Fatalf("应拒绝组/其他用户可读的配置，得到 %v", err)
+	}
+}
+
+func TestLoadConfigRejectsInvalidRelayURL(t *testing.T) {
+	cases := []string{
+		`{"relayURL":"ftp://relay.example.com","token":"t"}`,
+		`{"relayURL":"relay.example.com","token":"t"}`,
+		`{"relayURL":"https://","token":"t"}`,
+		`{"relayURL":"","token":"t"}`,
+	}
+	for _, content := range cases {
+		dir := t.TempDir()
+		writeCfg(t, dir, content)
+		if _, err := LoadConfig(dir, "agent-win", Overrides{}); err == nil ||
+			!strings.Contains(err.Error(), "relayURL") {
+			t.Fatalf("%s 的 relayURL 应被拒绝，得到 %v", content, err)
+		}
+	}
+}
+
+func TestLoadConfigOverrideRelayMustBeValid(t *testing.T) {
+	dir := t.TempDir()
+	writeCfg(t, dir, `{"relayURL":"https://r.example.com","token":"t"}`)
+	if _, err := LoadConfig(dir, "agent-win",
+		Overrides{Relay: "not-a-url"}); err == nil || !strings.Contains(err.Error(), "relayURL") {
+		t.Fatalf("-relay 覆盖值同样要校验，得到 %v", err)
 	}
 }
 
