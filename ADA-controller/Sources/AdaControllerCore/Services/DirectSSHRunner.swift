@@ -36,6 +36,8 @@ public struct DirectSSHRunner: Sendable {
                     onStdout: (@Sendable (Data) -> Void)? = nil,
                     onStderr: (@Sendable (Data) -> Void)? = nil,
                     maxCollectedBytes: Int? = nil) async throws -> SSHProcessResult {
+        // 防御纵深：即使机器绕过配置校验，也不允许把 - 开头的值交给 ssh 当选项。
+        try validate(machine)
         var arguments = ["-o", "BatchMode=" + (password == nil ? "yes" : "no"),
                          "-o", "ConnectTimeout=10",
                          "-o", "StrictHostKeyChecking=yes",
@@ -87,6 +89,20 @@ public struct DirectSSHRunner: Sendable {
                                       onStdout: onStdout,
                                       onStderr: onStderr,
                                       maxCollectedBytes: maxCollectedBytes)
+    }
+
+    private func validate(_ machine: DirectMachine) throws {
+        let host = machine.host
+        guard !host.isEmpty, !host.hasPrefix("-"),
+              host.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+            throw DirectLoginError.invalidMachine("主机地址无效：「\(host)」")
+        }
+        if let user = machine.user {
+            guard !user.isEmpty, !user.hasPrefix("-"), !user.contains("@"),
+                  user.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+                throw DirectLoginError.invalidMachine("用户名无效：「\(user)」")
+            }
+        }
     }
 
     private static func makePasswordFIFO(in directory: URL) throws -> URL {

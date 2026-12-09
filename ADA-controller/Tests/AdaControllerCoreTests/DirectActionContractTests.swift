@@ -381,4 +381,22 @@ final class DirectActionContractTests: XCTestCase {
         }
         XCTAssertTrue(fixture.runner.calls.isEmpty, "缺密码不得发起 SSH")
     }
+
+    /// 防御纵深：绕过配置校验构造的机器也不能把 - 开头的主机/用户交给 ssh。
+    func testRunnerRejectsOptionLikeHostBeforeSpawning() async throws {
+        let runner = ScriptedRunner(results: [])
+        let ssh = DirectSSHRunner(executor: runner)
+        for bad in [
+            DirectMachine(name: "vps", host: "-oProxyCommand=bad"),
+            DirectMachine(name: "vps", host: "host", user: "-oX"),
+        ] {
+            do {
+                _ = try await ssh.run(machine: bad, password: nil, script: "true")
+                XCTFail("非法目标必须被拒绝")
+            } catch let DirectLoginError.invalidMachine(message) {
+                XCTAssertFalse(message.isEmpty)
+            }
+        }
+        XCTAssertTrue(runner.calls.isEmpty, "非法目标不得启动进程")
+    }
 }

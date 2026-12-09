@@ -104,9 +104,10 @@ struct NewChatSheet: View {
                 .keyboardShortcut(.cancelAction)
                 Button("新建会话") {
                     let selectedOptions = options.filter { selected.contains($0.name) }
-                    let bindings = Dictionary(uniqueKeysWithValues: selectedOptions.compactMap { option in
-                        option.directID.map { (option.name, $0) }
-                    })
+                    var bindings: [String: UUID] = [:]
+                    for option in selectedOptions {
+                        if let id = option.directID { bindings[option.name] = id }
+                    }
                     appState.createNewChat(
                         boundMachines: selectedOptions.map(\.name),
                         directBindings: bindings)

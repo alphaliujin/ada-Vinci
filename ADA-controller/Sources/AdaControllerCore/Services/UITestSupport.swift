@@ -31,7 +31,7 @@ public struct UITestDirectVerifier: DirectSSHVerifying, DirectMachineChecking, D
         case .hostKey:
             throw DirectLoginError.hostKeyConflict
         case .slow:
-            try await Task.sleep(for: .seconds(2))
+            try await Task.sleep(for: .seconds(5))
             try Task.checkCancellation()
             return .linux
         }

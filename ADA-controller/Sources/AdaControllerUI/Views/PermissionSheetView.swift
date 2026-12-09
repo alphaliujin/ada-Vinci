@@ -142,12 +142,11 @@ struct DirectActionApprovalSheet: View {
                 Button("拒绝", role: .cancel) {
                     onDeny()
                 }
-                .keyboardShortcut(.cancelAction)
+                .keyboardShortcut(.defaultAction)
                 .accessibilityIdentifier("direct-deny-button")
                 Button("允许这一次") {
                     onAllow()
                 }
-                .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("direct-approve-button")
             }

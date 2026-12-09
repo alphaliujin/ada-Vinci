@@ -253,6 +253,12 @@ final class MCPServerTests: XCTestCase {
         XCTAssertTrue(text.contains("warn"), text)
         XCTAssertTrue(text.contains("[exitCode] 2"), text)
         XCTAssertTrue(text.contains("[truncated]"), text)
+        // structuredContent 与 relay 契约一致：不额外暴露 stdout/stderr 键。
+        let structured = try XCTUnwrap(result["structuredContent"] as? [String: Any])
+        XCTAssertNil(structured["stdout"])
+        XCTAssertNil(structured["stderr"])
+        XCTAssertEqual(structured["exitCode"] as? Int, 2)
+        XCTAssertEqual(structured["truncated"] as? Bool, true)
     }
 
     /// 绑定列表外的 machine 在准入阶段被拒绝：回 -32602，绝不触达 router。

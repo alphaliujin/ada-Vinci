@@ -26,13 +26,21 @@ extension DirectRegistrationError: LocalizedError {
     }
 }
 
+/// 登记流程需要的最小配置存储面（便于测试注入保存失败）。
+public protocol ConfigSaving: Sendable {
+    func loadOrDefault() throws -> AppConfig
+    func save(_ config: AppConfig) throws
+}
+
+extension ConfigStore: ConfigSaving {}
+
 /// 验证 + 持久化直连机器。
 public struct DirectMachineRegistrar: Sendable {
-    private let configStore: ConfigStore
+    private let configStore: any ConfigSaving
     private let secretStore: any SecretStoring
     private let verifier: any DirectSSHVerifying
 
-    public init(configStore: ConfigStore,
+    public init(configStore: any ConfigSaving,
                 secretStore: any SecretStoring,
                 verifier: any DirectSSHVerifying) {
         self.configStore = configStore
@@ -53,15 +61,18 @@ public struct DirectMachineRegistrar: Sendable {
             throw DirectRegistrationError.missingPassword
         }
 
-        var candidate = current
-        candidate.directMachines.append(machine)
+        var preview = current
+        preview.directMachines.append(machine)
         // 认证前先校验：名称冲突/非法输入不应产生任何登录尝试。
-        try ConfigStore.validate(candidate)
+        try ConfigStore.validate(preview)
 
         _ = try await verifier.verify(machine, password: machine.usesPassword ? password : nil)
         try Task.checkCancellation()
 
-        // 持久化前再校验一次（调用方可能在此期间改过配置）。
+        // 以保存瞬间的磁盘配置为底：验证可能很慢，期间设置页可能新增/删除机器。
+        var candidate = try configStore.loadOrDefault()
+        candidate.directMachines.removeAll { $0.id == machine.id }
+        candidate.directMachines.append(machine)
         try ConfigStore.validate(candidate)
 
         let account = SecretAccounts.directSSHPassword(id: machine.id)

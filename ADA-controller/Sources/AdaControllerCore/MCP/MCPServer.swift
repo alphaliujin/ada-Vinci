@@ -284,7 +284,14 @@ public actor MCPServer {
                     "content": [["type": "text", "text": text]],
                     "isError": false,
                 ]
-                if !resultObject.isEmpty { content["structuredContent"] = resultObject }
+                // 直连 exec 的输出放在结果里只为渲染文本；structuredContent
+                // 保持与 relay 路径相同的契约（exitCode/truncated）。
+                var structured = resultObject
+                if call.name == "exec" {
+                    structured.removeValue(forKey: "stdout")
+                    structured.removeValue(forKey: "stderr")
+                }
+                if !structured.isEmpty { content["structuredContent"] = structured }
                 await self.sendResult(id: call.id ?? NSNull(), result: content)
             } catch let error as MachineSessionError {
                 // MCP：请求已取消时不得再发送响应（早取消路径同样静默）。

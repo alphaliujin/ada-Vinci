@@ -68,7 +68,7 @@ ADA-controller/
 │   │   └── Utilities/           # ProcessRunner、JSONLineCodec、路径、格式化、密钥掩码
 │   └── ada-mcp/                 # 随包 stdio MCP helper（嵌入 Contents/Helpers/ada-mcp）
 │   └── ada-ssh-askpass/         # 随包 SSH askpass helper（密码只经 0600 FIFO）
-├── Tests/AdaControllerCoreTests/ # 核心层单元测试（261 个）
+├── Tests/AdaControllerCoreTests/ # 核心层单元测试（263 个）
 ├── Tests/AdaControllerUITests/   # 直连登录/失败/取消/设置保存 UI 测试（4 个）
 └── scripts/
     ├── make-icon.swift          # 生成占位 AppIcon PNG
@@ -212,7 +212,7 @@ xcodebuild -project ADA-controller.xcodeproj -scheme AdaControllerApp \
   -configuration Debug -derivedDataPath ../build/ada-controller test
 ```
 
-当前共 261 个核心层单元测试（模型、配置/密钥、relay 监控与路由、进程生命周期、
+当前共 263 个核心层单元测试（模型、配置/密钥、relay 监控与路由、进程生命周期、
 控制通道与权限、事件归约、MCP server 与 helper、直连审批/通道/10 工具契约、
 转录/日志、格式化等）与 4 个 UI 测试（直连登录成功入列、失败不入列、验证中取消不落盘、
 旧设置草稿保存不吞直连机器）。
@@ -392,6 +392,8 @@ Developer ID 签名 + 公证。
   语义略有不同。
 - 直连每次调用新建 SSH 连接（无 ControlMaster）；超时/取消只保证终止本地 ssh，
   远端进程回收依赖 sshd，属尽力而为。
+- 直连 exec 的退出码为 ssh 返回的 0–255；远端进程被信号终止时无法像 agent 一样
+  表示为负值。
 - UI 自动化覆盖直连登录/失败/取消/设置保存 4 条用例；真实 sudo/密码/审批与 CLI 端到端
   仍以人工验收为准。
 
@@ -404,7 +406,7 @@ Debug 构建与测试于 2026-12-09 重跑（直连功能）；Release 检查来
 自动化验证（已通过）：
 
 - [x] `xcodegen generate` 成功生成工程。
-- [x] `xcodebuild ... test`：261 个核心层测试 + 4 个 UI 测试全部通过（0 failures）。
+- [x] `xcodebuild ... test`：263 个核心层测试 + 4 个 UI 测试全部通过（0 failures）。
       覆盖直连配置/校验/Keychain 账户、登录验证与指纹确认、独立探活、审批门闩
       （拒绝/超时/重放/会话切换/删除机器均零执行）、本机 Unix socket 通道、
       10 个工具结果的 Linux/Darwin fixture，以及 MCP 对直连 exec 输出的渲染。

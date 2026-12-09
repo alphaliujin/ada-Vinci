@@ -95,6 +95,8 @@ public final class ChatController: ObservableObject {
     private var eventTask: Task<Void, Never>?
     /// 直连操作审批门闩与本地通道（仅绑定直连机器的会话创建）。
     private var directApproval: DirectActionApproval?
+    /// 创建审批门闩时绑定的会话 ID（shutdown 时 requestedSessionID 已是新会话）。
+    private var directApprovalSessionID: UUID?
     private var directServer: DirectActionServer?
     private var directActionTask: Task<Void, Never>?
 
@@ -274,6 +276,7 @@ public final class ChatController: ObservableObject {
                         executor: makeDirectExecutor(config: config))
                     try await server.start()
                     directApproval = approval
+                    directApprovalSessionID = session.id
                     directServer = server
                     let stream = await approval.updates()
                     directActionTask = Task { [weak self] in
@@ -540,10 +543,11 @@ public final class ChatController: ObservableObject {
         directActionTask?.cancel()
         directActionTask = nil
         directActionRequest = nil
-        if let approval = directApproval, let id = requestedSessionID {
+        if let approval = directApproval, let id = directApprovalSessionID {
             await approval.endSession(id)
         }
         directApproval = nil
+        directApprovalSessionID = nil
         if let server = directServer {
             await server.stop()
         }

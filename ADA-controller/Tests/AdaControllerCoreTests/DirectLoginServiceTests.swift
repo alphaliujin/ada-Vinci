@@ -120,6 +120,13 @@ final class DirectLoginServiceTests: XCTestCase {
         func get(account: String) throws -> String? { storage[account] }
     }
 
+    /// 读取成功、保存失败的最小配置存储：验证保存失败的回滚路径。
+    struct FailingConfigSaver: ConfigSaving {
+        var config = AppConfig()
+        func loadOrDefault() throws -> AppConfig { config }
+        func save(_ config: AppConfig) throws { throw ConfigError.io("假保存失败") }
+    }
+
     // MARK: - 支撑
 
     private func makeMachine(host: String = "example.com",
@@ -221,14 +228,9 @@ final class DirectLoginServiceTests: XCTestCase {
     }
 
     func testConfigSaveFailureRemovesNewSecret() async throws {
-        let dir = try makeTempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let configURL = dir.appendingPathComponent("config.json")
-        // 把配置路径做成目录，让 atomic 写入失败。
-        try FileManager.default.createDirectory(at: configURL, withIntermediateDirectories: true)
         let secretStore = InMemorySecretStore()
         let registrar = DirectMachineRegistrar(
-            configStore: ConfigStore(url: configURL),
+            configStore: FailingConfigSaver(),
             secretStore: secretStore,
             verifier: FakeVerifier(outcome: .success(.linux)))
         let machine = makeMachine()
@@ -243,12 +245,8 @@ final class DirectLoginServiceTests: XCTestCase {
     }
 
     func testSecretCleanupFailureIsReported() async throws {
-        let dir = try makeTempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let configURL = dir.appendingPathComponent("config.json")
-        try FileManager.default.createDirectory(at: configURL, withIntermediateDirectories: true)
         let registrar = DirectMachineRegistrar(
-            configStore: ConfigStore(url: configURL),
+            configStore: FailingConfigSaver(),
             secretStore: FailingDeleteSecretStore(),
             verifier: FakeVerifier(outcome: .success(.linux)))
 
@@ -299,6 +297,38 @@ final class DirectLoginServiceTests: XCTestCase {
             XCTAssertTrue(message.contains("Connection refused") || message.contains("连接失败"),
                           message)
         }
+    }
+
+    /// 慢验证期间设置页新增了 relay 机器：保存时必须以最新配置为底，不能回退。
+    func testAddMergesConfigChangedDuringVerification() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = ConfigStore(url: dir.appendingPathComponent("config.json"))
+        let initial = AppConfig(machines: ["win-pc"])
+        try store.save(initial)
+        let verifier = GatedVerifier()
+        let registrar = DirectMachineRegistrar(configStore: store,
+                                               secretStore: InMemorySecretStore(),
+                                               verifier: verifier)
+        let machine = makeMachine(usesPassword: false)
+
+        let task = Task {
+            try await registrar.add(machine, password: nil, current: initial)
+        }
+        await verifier.waitUntilStarted()
+
+        var changed = initial
+        changed.machines.append("mac-mini")
+        try store.save(changed)
+
+        verifier.allowToFinish()
+        let updated = try await task.value
+
+        XCTAssertEqual(updated.machines, ["win-pc", "mac-mini"],
+                       "验证期间新增的 relay 机器不得被覆盖")
+        let reloaded = try store.load()
+        XCTAssertEqual(reloaded.machines, ["win-pc", "mac-mini"])
+        XCTAssertEqual(reloaded.directMachines, [machine])
     }
 
     // MARK: - 首次信任

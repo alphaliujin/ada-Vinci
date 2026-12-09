@@ -124,6 +124,7 @@ struct DirectConnectSheet: View {
                     Text("正在验证 SSH…")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("direct-verifying")
                 }
                 Spacer()
                 Button("取消") {

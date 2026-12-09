@@ -102,7 +102,7 @@ public actor DirectActionServer {
 
     private var listenFD: Int32 = -1
     private var acceptTask: Task<Void, Never>?
-    private var connectionFDs: Set<Int32> = []
+    private var openFDs: Set<Int32> = []
     /// 已批准、正在执行的操作：取消消息/关闭会话时可终止本地 ssh。
     private var executing: [UUID: Task<Data, Error>] = [:]
     private var stopped = false
@@ -178,8 +178,8 @@ public actor DirectActionServer {
             close(listenFD)
             listenFD = -1
         }
-        for fd in connectionFDs { close(fd) }
-        connectionFDs.removeAll()
+        for fd in openFDs { close(fd) }
+        openFDs.removeAll()
         unlink(socketPath)
     }
 
@@ -189,7 +189,7 @@ public actor DirectActionServer {
         while !stopped {
             let client = await SocketLineIO.acceptAsync(fd: fd)
             if client < 0 { return }
-            connectionFDs.insert(client)
+            openFDs.insert(client)
             Task.detached { [weak self] in
                 await self?.handleConnection(client)
             }
@@ -198,8 +198,7 @@ public actor DirectActionServer {
 
     private func handleConnection(_ fd: Int32) async {
         defer {
-            close(fd)
-            connectionFDs.remove(fd)
+            closeFD(fd)
         }
         while !stopped {
             guard let line = await SocketLineIO.readLineAsync(fd: fd) else { break }
@@ -211,6 +210,13 @@ public actor DirectActionServer {
                 continue
             }
             await handleRequest(object, fd: fd)
+        }
+    }
+
+    /// 幂等关闭：stop() 与连接收尾可能竞争，避免对已复用的 fd 二次 close。
+    private func closeFD(_ fd: Int32) {
+        if openFDs.remove(fd) != nil {
+            close(fd)
         }
     }
 

@@ -78,7 +78,9 @@ final class DirectConnectUITests: XCTestCase {
         host.typeText("ui-test-host")
         app.buttons["direct-submit-button"].click()
 
-        // 验证尚未返回时取消：即使随后 SSH 成功也不得登记。
+        // 等待验证真正开始后再取消，避免自动化点击慢于 2 秒验证窗口。
+        XCTAssertTrue(app.staticTexts["direct-verifying"].waitForExistence(timeout: 5),
+                      "应显示正在验证")
         let cancel = app.buttons["direct-cancel-button"]
         XCTAssertTrue(cancel.waitForExistence(timeout: 2))
         cancel.click()
