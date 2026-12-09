@@ -274,6 +274,34 @@ func TestFullQueueStillProcessesPingAndCancellation(t *testing.T) {
 	}
 }
 
+// 队列只按条数限制时，64 条接近 MaxLineBytes 的请求可以让单条通道占用数 GiB；
+// 字节预算必须把排队中的总参数体积压住。
+func TestQueueByteBudgetRejectsOversizedBacklog(t *testing.T) {
+	p := startEngine(t, DefaultOptions())
+	p.send(10, "tools/call", map[string]any{"name": "exec", "arguments": map[string]any{
+		"command": "sleep 30 & echo ready; wait", "timeoutMs": 30000,
+	}})
+	if first := p.readLine(); first["method"] != "ada/stdout" {
+		t.Fatalf("准备忙碌 worker 前应收到 stdout: %v", first)
+	}
+	payload := strings.Repeat("x", 2<<20)
+	var batch []byte
+	for id := 100; id < 140; id++ {
+		request := mustJSON(map[string]any{"jsonrpc": "2.0", "id": id, "method": "tools/call",
+			"params": map[string]any{"name": "file_stat", "arguments": map[string]any{"path": payload}}})
+		batch = append(batch, append(request, '\n')...)
+	}
+	if _, err := p.c.Write(batch); err != nil {
+		t.Fatal(err)
+	}
+	response := p.readLine()
+	rerr, _ := response["error"].(map[string]any)
+	if rerr["code"] != float64(ErrCodeInternal) {
+		t.Fatalf("超过字节预算的排队请求应被拒绝: %v", response)
+	}
+	p.notify("notifications/cancelled", map[string]any{"requestId": 10})
+}
+
 // earlyEOFMarker 管道提前 EOF 测试的唯一标记。
 var earlyEOFMarker = regexp.MustCompile(`\bsleep 30781\b`)
 

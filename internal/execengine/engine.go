@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/alpha/ada-vinci/internal/proto"
@@ -67,8 +68,11 @@ func Tools() []string {
 }
 
 const (
-	maxQueuedRequests  = 64
-	directReplyTimeout = 5 * time.Second
+	maxQueuedRequests = 64
+	// maxQueuedBytes 限制排队请求的总参数体积：单条请求最大 MaxLineBytes，
+	// 只按条数限流会让一条通道被 64 条大请求放大到 GiB 级内存。
+	maxQueuedBytes          = MaxLineBytes + 8<<20
+	maxPendingDirectReplies = 256
 )
 
 // Serve 串行执行 tools/call；其余请求与取消通知由读循环即时处理。
@@ -90,38 +94,38 @@ func Serve(ctx context.Context, rw io.ReadWriter, opts Options) error {
 		request rpcRequest
 		ctx     context.Context
 		cancel  context.CancelFunc
+		size    int64
 	}
 	reqs := make(chan queuedRequest, maxQueuedRequests)
 	workerDone := make(chan struct{})
 	// serveCtx 随 Serve 返回而取消：客户端断开后必须终止在途命令，
 	// 否则 NoTimeouts 的 exec 会让 worker 永不返回、CLOSE 永不上送。
 	serveCtx, cancelServe := context.WithCancel(ctx)
+	// 直答/拒绝响应交给单一 writer goroutine 按序写出：读循环只入队、不等待，
+	// 写端再慢也不会挡住取消通知的读取。队列容量给足“先批量发请求、后统一
+	// 读取”的正常客户端；积压到上限才说明写端长期停滞，此时按协议错误终止。
+	directReplies := make(chan func(), maxPendingDirectReplies)
 	directWriteFailed := false
-	writeDirect := func(send func()) error {
-		done := make(chan struct{})
-		go func() {
+	go func() {
+		for send := range directReplies {
 			send()
-			close(done)
-		}()
-		timer := time.NewTimer(directReplyTimeout)
-		defer timer.Stop()
-		var err error
-		select {
-		case <-done:
-			return nil
-		case <-ctx.Done():
-			err = ctx.Err()
-		case <-timer.C:
-			err = context.DeadlineExceeded
 		}
-		directWriteFailed = true
-		cancelServe()
-		go abort()
-		return err
+	}()
+	writeDirect := func(send func()) error {
+		select {
+		case directReplies <- send:
+			return nil
+		default:
+			directWriteFailed = true
+			cancelServe()
+			go abort()
+			return context.DeadlineExceeded
+		}
 	}
 	go func() {
 		defer close(workerDone)
 		for call := range reqs {
+			e.queuedBytes.Add(-call.size)
 			if serveCtx.Err() == nil {
 				if call.ctx.Err() != nil {
 					e.reply(call.request.ID, nil, &rpcError{Code: ErrCodeTimeout, Message: "请求已取消"})
@@ -140,6 +144,18 @@ func Serve(ctx context.Context, rw io.ReadWriter, opts Options) error {
 	// 无条件 abort 会把正常结束伪装成协议错误。
 	defer func() {
 		cancelServe()
+		// 已排队的直答必须在返回前尽量刷出：调用方随后会以 CLOSE 半关闭通道，
+		// 半关闭之后排队中的响应就再也发不出去了（如超长行后的 -32700）。
+		flushed := make(chan struct{})
+		select {
+		case directReplies <- func() { close(flushed) }:
+			select {
+			case <-flushed:
+			case <-time.After(outputDrainGrace):
+			}
+		default:
+		}
+		close(directReplies)
 		close(reqs)
 		if directWriteFailed {
 			// 异常关闭也可能卡在底层写入，不能再次无限等待 worker。
@@ -177,7 +193,11 @@ func Serve(ctx context.Context, rw io.ReadWriter, opts Options) error {
 			continue
 		}
 		if r.Method != "tools/call" {
-			if err := writeDirect(func() { e.dispatch(serveCtx, r) }); err != nil {
+			// 只捕获直答所需的小字段：Params 可能很大，不应随排队的响应一起驻留。
+			id, method := r.ID, r.Method
+			if err := writeDirect(func() {
+				e.dispatch(serveCtx, rpcRequest{ID: id, Method: method})
+			}); err != nil {
 				return err
 			}
 			continue
@@ -185,12 +205,13 @@ func Serve(ctx context.Context, rw io.ReadWriter, opts Options) error {
 		// 入队前登记取消，避免通知先于 worker 启动时丢失。
 		cctx, cancel := context.WithCancel(serveCtx)
 		key := string(r.ID)
+		requestID := r.ID
 		e.mu.Lock()
 		if _, exists := e.inFlight[key]; exists {
 			e.mu.Unlock()
 			cancel()
 			if err := writeDirect(func() {
-				e.reply(r.ID, nil, &rpcError{Code: -32600, Message: "重复请求 ID"})
+				e.reply(requestID, nil, &rpcError{Code: -32600, Message: "重复请求 ID"})
 			}); err != nil {
 				return err
 			}
@@ -198,16 +219,29 @@ func Serve(ctx context.Context, rw io.ReadWriter, opts Options) error {
 		}
 		e.inFlight[key] = cancel
 		e.mu.Unlock()
-		select {
-		case reqs <- queuedRequest{request: r, ctx: cctx, cancel: cancel}:
-		default:
+		// 拒绝路径：撤销登记、取消排队上下文并回一条过载错误。
+		reject := func() error {
 			cancel()
 			e.mu.Lock()
 			delete(e.inFlight, key)
 			e.mu.Unlock()
-			if err := writeDirect(func() {
-				e.reply(r.ID, nil, &rpcError{Code: ErrCodeInternal, Message: "请求过多，请稍后重试"})
-			}); err != nil {
+			return writeDirect(func() {
+				e.reply(requestID, nil, &rpcError{Code: ErrCodeInternal, Message: "请求过多，请稍后重试"})
+			})
+		}
+		size := int64(len(r.Params))
+		if e.queuedBytes.Load()+size > maxQueuedBytes {
+			if err := reject(); err != nil {
+				return err
+			}
+			continue
+		}
+		e.queuedBytes.Add(size)
+		select {
+		case reqs <- queuedRequest{request: r, ctx: cctx, cancel: cancel, size: size}:
+		default:
+			e.queuedBytes.Add(-size)
+			if err := reject(); err != nil {
 				return err
 			}
 		}
@@ -228,6 +262,10 @@ type engine struct {
 
 	mu       sync.Mutex
 	inFlight map[string]context.CancelFunc // key = 原始 id 字节串
+
+	// queuedBytes 是排队中请求的参数总字节数：条数上限之外再加一道体积上限，
+	// 避免单通道内存随“条数 × 单条上限”放大。
+	queuedBytes atomic.Int64
 }
 
 func (e *engine) dispatch(ctx context.Context, r rpcRequest) {
