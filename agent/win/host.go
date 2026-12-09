@@ -10,17 +10,16 @@ import (
 
 // hostSnapshot agent host 的一次性快照（UI 轮询渲染用）。
 type hostSnapshot struct {
-	status     agent.Status
-	logs       []agent.LogEntry
-	cfgErr     error
-	machine    string
-	configPath string
+	status  agent.Status
+	logs    []agent.LogEntry
+	cfgErr  error
+	machine string
 }
 
 // agentHost 管理 agent 生命周期，使 UI 可以在不重启进程的前提下重载配置。
 //
 // 锁的职责划分：
-//   - mu 保护全部可变字段（ag/cancel/done/cfgErr/machine/configPath/pending），
+//   - mu 保护全部可变字段（ag/cancel/done/cfgErr/machine/pending），
 //     临界区只做指针与字段拷贝，绝不等待运行循环。
 //   - lifecycleMu 只串行化生命周期迁移（Start/Restart/Stop），不保护任何字段；
 //     Snapshot 不获取它，因此 UI 轮询永远不会被生命周期操作阻塞。
@@ -34,13 +33,12 @@ type agentHost struct {
 	// lifecycleMu 防止重叠的 Restart 交错安装运行循环而遗留旧 goroutine。
 	lifecycleMu sync.Mutex
 
-	mu         sync.Mutex
-	ag         *agent.Agent
-	cancel     context.CancelFunc
-	done       chan struct{}
-	cfgErr     error
-	machine    string
-	configPath string
+	mu      sync.Mutex
+	ag      *agent.Agent
+	cancel  context.CancelFunc
+	done    chan struct{}
+	cfgErr  error
+	machine string
 	// pending 是 host 级日志（如停止超时）：旧 agent 的队列会随指针一起丢弃，
 	// 超时提示必须经这里由下一次 Snapshot 交给 UI。
 	pending []agent.LogEntry
@@ -86,7 +84,6 @@ func (h *agentHost) start() {
 		h.done = nil
 		h.cfgErr = err
 		h.machine = ""
-		h.configPath = ""
 		h.mu.Unlock()
 		return
 	}
@@ -106,7 +103,6 @@ func (h *agentHost) start() {
 	h.done = done
 	h.cfgErr = nil
 	h.machine = cfg.Name
-	h.configPath = cfg.SourcePath
 	h.mu.Unlock()
 }
 
@@ -149,10 +145,9 @@ func (h *agentHost) stop() {
 func (h *agentHost) Snapshot() hostSnapshot {
 	h.mu.Lock()
 	snap := hostSnapshot{
-		cfgErr:     h.cfgErr,
-		machine:    h.machine,
-		configPath: h.configPath,
-		logs:       h.pending,
+		cfgErr:  h.cfgErr,
+		machine: h.machine,
+		logs:    h.pending,
 	}
 	h.pending = nil
 	ag := h.ag

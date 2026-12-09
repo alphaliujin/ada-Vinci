@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -32,8 +33,27 @@ func main() {
 	flag.StringVar(&o.Name, "name", "", "机器名覆盖")
 	flag.Parse()
 
-	exe, _ := os.Executable()
+	// 配置与锁都以可执行文件所在目录为基准：取不到路径必须显式失败，
+	// 否则会退化成相对当前目录解析，加载到无关（甚至他人放置的）配置。
+	exe, err := os.Executable()
+	if err != nil {
+		showFatalError("agent-win", "无法确定可执行文件路径: "+err.Error())
+		os.Exit(1)
+	}
 	dir := filepath.Dir(exe)
+
+	// 单实例：两个实例持同一设备 token 注册会通过 relay 的「重连顶替」
+	// 互相踢下线，客户端通道反复断开。锁创建失败（如只读目录）只告警。
+	lock, lockErr := agent.AcquireInstanceLock(filepath.Join(dir, filepath.Base(exe)+".lock"))
+	var lockWarn string
+	switch {
+	case errors.Is(lockErr, agent.ErrAlreadyRunning):
+		showFatalError("agent-win", "另一个 agent 实例正在运行；同一台机器只应运行一个实例。")
+		os.Exit(0)
+	case lockErr != nil:
+		lockWarn = "警告: 无法创建单实例锁: " + lockErr.Error()
+	}
+	defer lock.Release()
 
 	execengine.AgentVersion = agent.Version
 	execengine.AgentName = "agent-win"
@@ -60,6 +80,9 @@ func main() {
 	onTimer := func() {
 		if firstTick {
 			firstTick = false
+			if lockWarn != "" {
+				appendLogLine(lockWarn)
+			}
 			if logErr != nil {
 				appendLogLine("日志文件打开失败: " + logErr.Error())
 			}
@@ -109,11 +132,16 @@ func main() {
 				lastErr)
 		}
 
-		for _, e := range snap.logs {
-			appendLogLine(agent.FormatLogLine(e))
-			if logFile != nil {
-				fmt.Fprintln(logFile, logFileLine(e))
+		if len(snap.logs) > 0 {
+			// 一次排版追加整批日志：逐行 SendMessage 会让积压时窗口明显卡顿。
+			lines := make([]string, 0, len(snap.logs))
+			for _, e := range snap.logs {
+				lines = append(lines, agent.FormatLogLine(e))
+				if logFile != nil {
+					fmt.Fprintln(logFile, logFileLine(e))
+				}
 			}
+			appendLogLines(lines)
 		}
 	}
 
@@ -137,9 +165,14 @@ func main() {
 	// （内部 2s 上限，与 Linux TUI 相同的 bounded shutdown）；UI 初始化失败
 	// 路径同样适用。
 	host.Stop()
-	if uiErr != nil && logFile != nil {
-		// GUI 子系统没有 stderr：初始化失败只能落到日志文件。
-		fmt.Fprintln(logFile, time.Now().Format("2006-01-02 15:04:05"), "窗口初始化失败:", uiErr)
+	if uiErr != nil {
+		// GUI 子系统没有 stderr，且日志文件可能打不开：落盘之外还要弹窗，
+		// 否则进程只会以退出码 1 结束而现场无任何可读信息。
+		msg := "窗口初始化失败: " + uiErr.Error()
+		if logFile != nil {
+			fmt.Fprintln(logFile, time.Now().Format("2006-01-02 15:04:05"), msg)
+		}
+		showFatalError("agent-win", msg)
 	}
 	if logFile != nil {
 		logFile.Close()

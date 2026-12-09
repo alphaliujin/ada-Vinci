@@ -28,6 +28,13 @@ var (
 	pGetSysColorBrush              = user32.NewProc("GetSysColorBrush")
 	pSetProcessDpiAwarenessContext = user32.NewProc("SetProcessDpiAwarenessContext")
 	pGetStockObject                = gdi32.NewProc("GetStockObject")
+	pMessageBoxW                   = user32.NewProc("MessageBoxW")
+)
+
+const (
+	// MessageBoxW 的按钮与图标标志。
+	mbOK        = 0x00000000
+	mbIconError = 0x00000010
 )
 
 const (
@@ -179,27 +186,31 @@ func clampLogLine(s string) string {
 	return s
 }
 
-// appendLog 只读 EDIT 追加行并滚到底：光标移到文本末尾后 EM_REPLACESEL
-// 插入；ES_AUTOVSCROLL 让末尾插入自动滚入视野。超限时整窗重建。
+// appendLog 批量追加日志行：整批只做一次「取长度 + 定位 + 插入」。
+// 逐行 SendMessage 会让积压（启动阶段、长时间最小化后恢复）时每次插入都
+// 触发一次 EDIT 排版，窗口明显卡顿。超限时仍是整窗重建。
 func (u *appUI) appendLog(lines []string) {
-	clamped := make([]string, len(lines))
-	for i, l := range lines {
-		clamped[i] = clampLogLine(l)
-		u.logLines = append(u.logLines, clamped[i])
-		u.logChars += utf16Len(clamped[i]) + 2 // "\r\n"
+	if len(lines) == 0 {
+		return
+	}
+	var batch strings.Builder
+	for _, l := range lines {
+		clamped := clampLogLine(l)
+		u.logLines = append(u.logLines, clamped)
+		u.logChars += utf16Len(clamped) + 2 // "\r\n"
+		batch.WriteString(clamped)
+		batch.WriteString("\r\n")
 	}
 	if u.logChars > maxLogChars {
 		u.trimLog()
 		u.rebuildLog()
 		return
 	}
-	for _, l := range clamped {
-		end, _, _ := pSendMessageW.Call(uintptr(u.hwndLog), WM_GETTEXTLENGTH, 0, 0)
-		pSendMessageW.Call(uintptr(u.hwndLog), EM_SETSEL, end, end)
-		p := toUTF16(l + "\r\n")
-		pSendMessageW.Call(uintptr(u.hwndLog), EM_REPLACESEL, 0, uintptr(unsafe.Pointer(p)))
-		runtime.KeepAlive(p)
-	}
+	end, _, _ := pSendMessageW.Call(uintptr(u.hwndLog), WM_GETTEXTLENGTH, 0, 0)
+	pSendMessageW.Call(uintptr(u.hwndLog), EM_SETSEL, end, end)
+	p := toUTF16(batch.String())
+	pSendMessageW.Call(uintptr(u.hwndLog), EM_REPLACESEL, 0, uintptr(unsafe.Pointer(p)))
+	runtime.KeepAlive(p)
 }
 
 // trimLog 丢弃头部行直到剩一半上限，避免每来一行就全量重建一次。
@@ -245,6 +256,23 @@ func appendLogLine(line string) {
 	if theUI != nil {
 		theUI.appendLog([]string{line})
 	}
+}
+
+// appendLogLines 批量追加（一次排版）；控件未就绪时安全空转。
+func appendLogLines(lines []string) {
+	if theUI != nil && len(lines) > 0 {
+		theUI.appendLog(lines)
+	}
+}
+
+// showFatalError 在窗口尚未创建（或初始化失败）时把致命错误直接展示给用户：
+// GUI 子系统没有控制台，日志文件也可能打不开。窗口过程无关，任何时刻可用。
+func showFatalError(title, text string) {
+	t := toUTF16(title)
+	m := toUTF16(text)
+	pMessageBoxW.Call(0, uintptr(unsafe.Pointer(m)), uintptr(unsafe.Pointer(t)), mbOK|mbIconError)
+	runtime.KeepAlive(t)
+	runtime.KeepAlive(m)
 }
 
 // runUI 创建主窗口与控件并进入消息循环，阻塞至关窗。onTimer 由
