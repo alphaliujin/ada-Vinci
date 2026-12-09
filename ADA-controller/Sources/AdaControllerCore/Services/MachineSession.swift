@@ -13,6 +13,8 @@ public enum MachineSessionError: Error, Equatable, Sendable {
     case toolError(code: Int, message: String)
 }
 
+struct UnsentCallCancellation: Error {}
+
 /// 一次性结果盒：读者与计时器竞速，只有第一个 resolve 生效，其余被忽略。
 private final class OneShotBox<T>: @unchecked Sendable {
     private let lock = NSLock()
@@ -105,9 +107,9 @@ public actor MachineSession {
                      onOutput: (@Sendable (String, Data) -> Void)?) async throws -> Data {
         await acquire()
         defer { release() }
-        if cancelledTokens.remove(token) != nil { throw CancellationError() }
+        if cancelledTokens.remove(token) != nil || Task.isCancelled { throw UnsentCallCancellation() }
         try await initialize()
-        if cancelledTokens.remove(token) != nil { throw CancellationError() }
+        if cancelledTokens.remove(token) != nil || Task.isCancelled { throw UnsentCallCancellation() }
         let id = allocateID()
         currentRequestID = id
         currentToken = token

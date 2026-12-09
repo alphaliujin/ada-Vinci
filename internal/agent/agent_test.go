@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alpha/ada-vinci/internal/execengine"
 	"github.com/alpha/ada-vinci/internal/proto"
 	"github.com/alpha/ada-vinci/internal/transport"
 )
@@ -417,6 +418,50 @@ func TestAcceptExecClosesOnEOF(t *testing.T) {
 	_, err := readBytesWithin(t, ch, 1)
 	if err != io.EOF {
 		t.Fatalf("Serve 返回后应收到 CLOSE(NORMAL)（io.EOF），得到 %v", err)
+	}
+}
+
+func TestAcceptExecDrainsAfterOversizedLine(t *testing.T) {
+	a := New(&Config{RelayURL: "https://r", Token: "t", Name: "n"}, DefaultOptions())
+	ch := openRoutedChannel(t, a, `{"type":"exec"}`)
+	written := make(chan error, 1)
+	go func() {
+		chunk := make([]byte, proto.MaxPayload)
+		for remaining := execengine.MaxLineBytes; remaining > 0; remaining -= len(chunk) {
+			if _, err := ch.Write(chunk); err != nil {
+				written <- err
+				return
+			}
+		}
+		if _, err := ch.Write(make([]byte, 2*proto.InitialWindow)); err != nil {
+			written <- err
+			return
+		}
+		written <- ch.Close()
+	}()
+
+	line, err := readLineWithin(t, ch)
+	if err != nil {
+		t.Fatalf("读取超长行错误响应: %v", err)
+	}
+	var response struct {
+		Error struct {
+			Code int `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(line), &response); err != nil || response.Error.Code != -32700 {
+		t.Fatalf("超长行应回 -32700: %s (%v)", line, err)
+	}
+	if _, err := readBytesWithin(t, ch, 1); err != io.EOF {
+		t.Fatalf("错误响应后应半关闭通道: %v", err)
+	}
+	select {
+	case err := <-written:
+		if err != nil {
+			t.Fatalf("在途数据写入失败: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Serve 退出后未排空通道：超过初始窗口的在途写入仍被阻塞")
 	}
 }
 

@@ -266,7 +266,7 @@ final class MachineRouterTests: XCTestCase {
     func testCancelOfQueuedCallDoesNotAbortInFlightCall() async throws {
         let agent = ScriptedMCPAgent(callDelay: .milliseconds(500))
         let (clientTr, agentSession) = await startAgent(agent)
-        let router = MachineRouter(relay: FakeOpening(transport: clientTr),
+        let router = MachineRouter(relay: SharedSessionOpening(transport: clientTr),
                                    idleTimeout: .seconds(60))
 
         let firstToken = UUID()
@@ -297,8 +297,46 @@ final class MachineRouterTests: XCTestCase {
             // 预期：排队期间被取消，acquire 后直接放弃。
         }
 
+        let statuses = await router.statuses(machines: ["m"])
+        XCTAssertEqual(statuses.first?.state, .online, "取消不能改变机器的在线状态")
+        XCTAssertEqual(statuses.first?.channels, 1, "取消不能移除共享会话")
+
+        let next = try await router.call(
+            machine: "m", token: UUID(), tool: "exec",
+            arguments: Data(#"{"command":"echo"}"#.utf8), onOutput: nil)
+        XCTAssertTrue(String(decoding: next, as: UTF8.self).contains("exitCode"))
+        XCTAssertEqual(agent.receivedMethods.filter { $0 == "initialize" }.count, 1,
+                       "后续调用必须复用原会话")
+
         await router.shutdown()
         await agentSession.close()
+    }
+
+    func testTaskCancellationOfInFlightCallDiscardsUnsynchronizedSession() async throws {
+        let agent = ScriptedMCPAgent(callDelay: .milliseconds(300))
+        let (clientTr, agentSession) = await startAgent(agent)
+        let router = MachineRouter(relay: SharedSessionOpening(transport: clientTr))
+        addTeardownBlock {
+            await router.shutdown()
+            await agentSession.close()
+        }
+        let call = Task {
+            try await router.call(machine: "m", token: UUID(), tool: "exec",
+                                  arguments: Data(#"{"command":"echo"}"#.utf8), onOutput: nil)
+        }
+        let received = await waitUntil { agent.toolCallIDs.count == 1 }
+        XCTAssertTrue(received)
+        call.cancel()
+        do {
+            _ = try await call.value
+            XCTFail("已取消的 Task 不应成功")
+        } catch is CancellationError {}
+
+        let statuses = await router.statuses(machines: ["m"])
+        XCTAssertEqual(statuses.first?.channels, 0, "未读完响应的会话不能复用")
+        _ = try await router.call(machine: "m", token: UUID(), tool: "exec",
+                                  arguments: Data(#"{"command":"echo"}"#.utf8), onOutput: nil)
+        XCTAssertEqual(agent.receivedMethods.filter { $0 == "initialize" }.count, 2)
     }
 
     func testUnknownMachineMarksOfflineAndDropsSession() async throws {

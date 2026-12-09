@@ -7,7 +7,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -128,6 +130,147 @@ func TestExecCancelledNotification(t *testing.T) {
 	}
 	if msg, _ := e["message"].(string); !strings.Contains(msg, "已取消") {
 		t.Fatalf("取消消息应含「已取消」: %v", e)
+	}
+}
+
+func TestExecCancellationBypassesQueuedRequest(t *testing.T) {
+	p := startEngine(t, DefaultOptions())
+	p.send(10, "tools/call", map[string]any{"name": "exec", "arguments": map[string]any{
+		"command": "sleep 30 & echo ready; wait", "timeoutMs": 3000,
+	}})
+	if first := p.readLine(); first["method"] != "ada/stdout" {
+		t.Fatalf("取消前应收到 stdout: %v", first)
+	}
+
+	queued := mustJSON(map[string]any{"jsonrpc": "2.0", "id": 11, "method": "tools/call",
+		"params": map[string]any{"name": "exec", "arguments": map[string]any{"command": "echo queued"}}})
+	cancelled := mustJSON(map[string]any{"jsonrpc": "2.0", "method": "notifications/cancelled",
+		"params": map[string]any{"requestId": 10}})
+	batch := append(append(queued, '\n'), append(cancelled, '\n')...)
+	if _, err := p.c.Write(batch); err != nil {
+		t.Fatal(err)
+	}
+
+	response := p.readLine()
+	rerr, _ := response["error"].(map[string]any)
+	message, _ := rerr["message"].(string)
+	if response["id"] != float64(10) || !strings.Contains(message, "已取消") {
+		t.Fatalf("排队请求不能阻止取消当前命令: %v", response)
+	}
+	for {
+		response = p.readLine()
+		if response["id"] == float64(11) {
+			if response["error"] != nil {
+				t.Fatalf("后续排队调用应正常完成: %v", response)
+			}
+			break
+		}
+	}
+}
+
+func TestPingRespondsDuringExec(t *testing.T) {
+	p := startEngine(t, DefaultOptions())
+	p.send(10, "tools/call", map[string]any{"name": "exec", "arguments": map[string]any{
+		"command": "sleep 30 & echo ready; wait", "timeoutMs": 3000,
+	}})
+	if first := p.readLine(); first["method"] != "ada/stdout" {
+		t.Fatalf("ping 前应收到 stdout: %v", first)
+	}
+	p.send(11, "ping", nil)
+	if response := p.readLine(); response["id"] != float64(11) || response["result"] == nil {
+		t.Fatalf("ping 必须在命令完成前回应: %v", response)
+	}
+	p.notify("notifications/cancelled", map[string]any{"requestId": 10})
+	response := p.readLine()
+	rerr, _ := response["error"].(map[string]any)
+	if rerr["code"] != float64(ErrCodeTimeout) {
+		t.Fatalf("应收到命令取消结果: %v", response)
+	}
+}
+
+func TestQueuedRequestCanBeCancelledBeforeExecution(t *testing.T) {
+	p := startEngine(t, DefaultOptions())
+	p.send(10, "tools/call", map[string]any{"name": "exec", "arguments": map[string]any{
+		"command": "sleep 30 & echo ready; wait", "timeoutMs": 3000,
+	}})
+	if first := p.readLine(); first["method"] != "ada/stdout" {
+		t.Fatalf("取消前应收到 stdout: %v", first)
+	}
+	path := filepath.Join(t.TempDir(), "cancelled.txt")
+	requests := []map[string]any{
+		{"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": map[string]any{
+			"name": "file_write", "arguments": map[string]any{"path": path, "data": "eA=="},
+		}},
+		{"jsonrpc": "2.0", "method": "notifications/cancelled", "params": map[string]any{"requestId": 11}},
+		{"jsonrpc": "2.0", "method": "notifications/cancelled", "params": map[string]any{"requestId": 10}},
+	}
+	var batch []byte
+	for _, request := range requests {
+		batch = append(batch, append(mustJSON(request), '\n')...)
+	}
+	if _, err := p.c.Write(batch); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int{10, 11} {
+		response := p.readLine()
+		rerr, _ := response["error"].(map[string]any)
+		message, _ := rerr["message"].(string)
+		if response["id"] != float64(id) || !strings.Contains(message, "已取消") {
+			t.Fatalf("请求 %d 应被取消: %v", id, response)
+		}
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("已取消的排队请求不应写入文件: %v", err)
+	}
+}
+
+func TestFullQueueStillProcessesPingAndCancellation(t *testing.T) {
+	p := startEngine(t, DefaultOptions())
+	p.send(10, "tools/call", map[string]any{"name": "exec", "arguments": map[string]any{
+		"command": "sleep 30 & echo ready; wait", "timeoutMs": 3000,
+	}})
+	if first := p.readLine(); first["method"] != "ada/stdout" {
+		t.Fatalf("填满队列前应收到 stdout: %v", first)
+	}
+	var batch []byte
+	for id := 100; id < 180; id++ {
+		request := map[string]any{"jsonrpc": "2.0", "id": id, "method": "tools/call",
+			"params": map[string]any{"name": "file_stat", "arguments": map[string]any{"path": t.TempDir()}}}
+		batch = append(batch, append(mustJSON(request), '\n')...)
+	}
+	batch = append(batch, []byte("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n")...)
+	batch = append(batch, []byte("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":10}}\n")...)
+	if _, err := p.c.Write(batch); err != nil {
+		t.Fatal(err)
+	}
+	responses, rejected := 0, 0
+	pinged, cancelled := false, false
+	for responses < 80 || !pinged || !cancelled {
+		response := p.readLine()
+		id, _ := response["id"].(float64)
+		rerr, _ := response["error"].(map[string]any)
+		switch {
+		case id >= 100 && id < 180:
+			responses++
+			if rerr["code"] == float64(ErrCodeInternal) {
+				rejected++
+			} else if response["result"] == nil {
+				t.Fatalf("入队的 file_stat 应正常完成: %v", response)
+			}
+		case id == 2:
+			pinged = response["result"] != nil
+		case id == 10:
+			message, _ := rerr["message"].(string)
+			if !strings.Contains(message, "已取消") {
+				t.Fatalf("队列满时仍应处理取消: %v", response)
+			}
+			cancelled = true
+		default:
+			t.Fatalf("意外响应: %v", response)
+		}
+	}
+	if rejected == 0 {
+		t.Fatal("队列应有界，不能无限累积请求")
 	}
 }
 

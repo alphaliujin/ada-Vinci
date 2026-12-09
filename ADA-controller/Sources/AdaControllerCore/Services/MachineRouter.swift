@@ -89,6 +89,8 @@ public actor MachineRouter: MachineRouting {
             states[machine] = .online
             lastUsed[machine] = ContinuousClock.now
             return result
+        } catch is UnsentCallCancellation {
+            throw CancellationError()
         } catch let error as MachineSessionError {
             // 工具错误是正常的协议响应，通道仍可用，保留会话。
             if case .toolError = error { throw error }

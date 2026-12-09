@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"time"
 
 	"github.com/alpha/ada-vinci/internal/proto"
 )
@@ -65,18 +66,19 @@ func Tools() []string {
 	return append([]string(nil), toolsOrder...)
 }
 
-// Serve 在一条 exec 通道上运行 MCP server：读 goroutine 逐行解析请求喂给
-// reqs 通道，worker 串行分发；通知不经队列直接处理（取消须立即生效）。
-// 阻塞至 EOF/读取错误/ctx 取消。
+const (
+	maxQueuedRequests  = 64
+	directReplyTimeout = 5 * time.Second
+)
+
+// Serve 串行执行 tools/call；其余请求与取消通知由读循环即时处理。
 func Serve(ctx context.Context, rw io.ReadWriter, opts Options) error {
 	opts = opts.withDefaults()
-	// 仅 proto.Channel 具备带原因码的半关闭；测试用 net.Pipe 等实现退化为 no-op。
 	abort := func() {}
 	if cr, ok := rw.(interface{ CloseReason(uint16) error }); ok {
-		// 输出排空停滞说明结果可能已被截断。协议 v1 没有专门的「排空失败」
-		// 关闭码，用 PROTOCOL 作通用异常关闭（同 agent/forward.go 的上游
-		// 错误处理）；用 NORMAL 会把截断伪装成正常结束。
 		abort = func() { _ = cr.CloseReason(proto.CloseProtocol) }
+	} else if closer, ok := rw.(io.Closer); ok {
+		abort = func() { _ = closer.Close() }
 	}
 	e := &engine{
 		w:        &ndjsonWriter{w: rw},
@@ -84,18 +86,53 @@ func Serve(ctx context.Context, rw io.ReadWriter, opts Options) error {
 		abort:    abort,
 		inFlight: map[string]context.CancelFunc{},
 	}
-	reqs := make(chan rpcRequest)
+	type queuedRequest struct {
+		request rpcRequest
+		ctx     context.Context
+		cancel  context.CancelFunc
+	}
+	reqs := make(chan queuedRequest, maxQueuedRequests)
 	workerDone := make(chan struct{})
 	// serveCtx 随 Serve 返回而取消：客户端断开后必须终止在途命令，
 	// 否则 NoTimeouts 的 exec 会让 worker 永不返回、CLOSE 永不上送。
 	serveCtx, cancelServe := context.WithCancel(ctx)
+	directWriteFailed := false
+	writeDirect := func(send func()) error {
+		done := make(chan struct{})
+		go func() {
+			send()
+			close(done)
+		}()
+		timer := time.NewTimer(directReplyTimeout)
+		defer timer.Stop()
+		var err error
+		select {
+		case <-done:
+			return nil
+		case <-ctx.Done():
+			err = ctx.Err()
+		case <-timer.C:
+			err = context.DeadlineExceeded
+		}
+		directWriteFailed = true
+		cancelServe()
+		go abort()
+		return err
+	}
 	go func() {
 		defer close(workerDone)
-		for r := range reqs {
-			if serveCtx.Err() != nil {
-				continue // 通道已结束：丢弃排队请求，不再启动新命令
+		for call := range reqs {
+			if serveCtx.Err() == nil {
+				if call.ctx.Err() != nil {
+					e.reply(call.request.ID, nil, &rpcError{Code: ErrCodeTimeout, Message: "请求已取消"})
+				} else {
+					e.dispatch(call.ctx, call.request)
+				}
 			}
-			e.dispatch(serveCtx, r)
+			call.cancel()
+			e.mu.Lock()
+			delete(e.inFlight, string(call.request.ID))
+			e.mu.Unlock()
 		}
 	}()
 	// 所有退出路径统一收尾：先取消在途 exec（杀树），再关 reqs 排干队列。
@@ -104,7 +141,15 @@ func Serve(ctx context.Context, rw io.ReadWriter, opts Options) error {
 	defer func() {
 		cancelServe()
 		close(reqs)
-		<-workerDone
+		if directWriteFailed {
+			// 异常关闭也可能卡在底层写入，不能再次无限等待 worker。
+			select {
+			case <-workerDone:
+			case <-time.After(outputDrainGrace):
+			}
+		} else {
+			<-workerDone
+		}
 	}()
 
 	sc := bufio.NewScanner(rw)
@@ -120,21 +165,57 @@ func Serve(ctx context.Context, rw io.ReadWriter, opts Options) error {
 		var r rpcRequest
 		if err := json.Unmarshal(line, &r); err != nil || r.JSONRPC != "2.0" || r.Method == "" {
 			// 坏行只回 -32700（id null），引擎继续服务后续请求。
-			e.w.send(rpcResponse{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{Code: -32700, Message: "解析失败"}})
+			if err := writeDirect(func() {
+				e.reply(json.RawMessage("null"), nil, &rpcError{Code: -32700, Message: "解析失败"})
+			}); err != nil {
+				return err
+			}
 			continue
 		}
 		if r.isNotification() {
 			e.handleNotification(r)
 			continue
 		}
+		if r.Method != "tools/call" {
+			if err := writeDirect(func() { e.dispatch(serveCtx, r) }); err != nil {
+				return err
+			}
+			continue
+		}
+		// 入队前登记取消，避免通知先于 worker 启动时丢失。
+		cctx, cancel := context.WithCancel(serveCtx)
+		key := string(r.ID)
+		e.mu.Lock()
+		if _, exists := e.inFlight[key]; exists {
+			e.mu.Unlock()
+			cancel()
+			if err := writeDirect(func() {
+				e.reply(r.ID, nil, &rpcError{Code: -32600, Message: "重复请求 ID"})
+			}); err != nil {
+				return err
+			}
+			continue
+		}
+		e.inFlight[key] = cancel
+		e.mu.Unlock()
 		select {
-		case reqs <- r:
-		case <-ctx.Done():
-			return ctx.Err()
+		case reqs <- queuedRequest{request: r, ctx: cctx, cancel: cancel}:
+		default:
+			cancel()
+			e.mu.Lock()
+			delete(e.inFlight, key)
+			e.mu.Unlock()
+			if err := writeDirect(func() {
+				e.reply(r.ID, nil, &rpcError{Code: ErrCodeInternal, Message: "请求过多，请稍后重试"})
+			}); err != nil {
+				return err
+			}
 		}
 	}
 	if err := sc.Err(); err != nil {
-		e.w.send(rpcResponse{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{Code: -32700, Message: "行超长或读取失败"}})
+		_ = writeDirect(func() {
+			e.reply(json.RawMessage("null"), nil, &rpcError{Code: -32700, Message: "行超长或读取失败"})
+		})
 		return err
 	}
 	return ctx.Err() // 正常 EOF 时为 nil
@@ -201,19 +282,7 @@ func (e *engine) toolCall(ctx context.Context, r rpcRequest) {
 		e.reply(r.ID, nil, &rpcError{Code: -32602, Message: "未知工具 " + p.Name})
 		return
 	}
-	// 登记 in-flight 以支持 notifications/cancelled；完成后取消并清理登记。
-	cctx, cancel := context.WithCancel(ctx)
-	key := string(r.ID)
-	e.mu.Lock()
-	e.inFlight[key] = cancel
-	e.mu.Unlock()
-	defer func() {
-		cancel()
-		e.mu.Lock()
-		delete(e.inFlight, key)
-		e.mu.Unlock()
-	}()
-	res, rerr := te.h(e, cctx, p.Arguments)
+	res, rerr := te.h(e, ctx, p.Arguments)
 	e.reply(r.ID, res, rerr)
 }
 
