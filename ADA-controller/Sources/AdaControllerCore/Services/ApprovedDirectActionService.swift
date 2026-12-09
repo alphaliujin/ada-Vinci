@@ -395,12 +395,15 @@ public struct ApprovedDirectActionService: Sendable {
         guard let path = Self.nonEmpty(arguments["path"] as? String) else {
             throw DirectToolError.invalidArguments("path 必填")
         }
-        let p = POSIXShell.quote(path)
         let statCommand = platform == .linux
-            ? "stat -L -c '%s\\t%F\\t%Y\\t%a' -- $p"
-            : "stat -L -f '%z\\t%HT\\t%m\\t%Lp' $p"
+            ? "stat -L -c '%s\\t%F\\t%Y\\t%a' -- \"$p\""
+            : "stat -L -f '%z\\t%HT\\t%m\\t%Lp' \"$p\""
+        let script = """
+        p=\(POSIXShell.quote(path))
+        \(statCommand)
+        """
         let result = try await runner.run(machine: machine, password: password,
-                                          script: statCommand, timeout: .seconds(30))
+                                          script: script, timeout: .seconds(30))
         try Self.throwIfConnectionFailure(result)
         if result.exitCode != 0 {
             throw DirectToolError.notFound(path)

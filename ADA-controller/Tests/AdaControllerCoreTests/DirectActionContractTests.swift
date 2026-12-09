@@ -31,10 +31,10 @@ final class DirectActionContractTests: XCTestCase {
                  onStderr: (@Sendable (Data) -> Void)?,
                  maxCollectedBytes: Int?) async throws -> SSHProcessResult {
             let command = arguments.last ?? ""
-            lock.lock()
-            calls.append(Call(command: command, stdin: stdin))
-            let result = results.isEmpty ? nil : results.removeFirst()
-            lock.unlock()
+            let result: SSHProcessResult? = lock.withLock {
+                calls.append(Call(command: command, stdin: stdin))
+                return results.isEmpty ? nil : results.removeFirst()
+            }
             if let result {
                 if let onStdout { onStdout(result.stdout) }
                 if let onStderr { onStderr(result.stderr) }
@@ -282,6 +282,10 @@ final class DirectActionContractTests: XCTestCase {
                                             arguments: ["path": "/tmp/f"])
         XCTAssertEqual(regularJSON["mode"] as? String, "-rw-r--r--")
         XCTAssertEqual(regularJSON["isDir"] as? Bool, false)
+        let regularCommand = regular.runner.calls[1].command
+        XCTAssertTrue(regularCommand.contains("p="), regularCommand)
+        XCTAssertTrue(regularCommand.contains("/tmp/f"), regularCommand)
+        XCTAssertTrue(regularCommand.contains("\"$p\""), regularCommand)
 
         let directory = makeFixture(results: [ok("4096\tdirectory\t1800000000\t755\n")])
         let dirJSON = try await perform(directory, tool: "file_stat",

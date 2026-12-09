@@ -43,11 +43,11 @@ final class DirectLoginServiceTests: XCTestCase {
                  onStdout: (@Sendable (Data) -> Void)?,
                  onStderr: (@Sendable (Data) -> Void)?,
                  maxCollectedBytes: Int?) async throws -> SSHProcessResult {
-            lock.lock()
-            invocations.append(Invocation(arguments: arguments, environment: environment,
-                                          password: password, passwordFIFO: passwordFIFO))
-            let result = results.isEmpty ? nil : results.removeFirst()
-            lock.unlock()
+            let result: SSHProcessResult? = lock.withLock {
+                invocations.append(Invocation(arguments: arguments, environment: environment,
+                                              password: password, passwordFIFO: passwordFIFO))
+                return results.isEmpty ? nil : results.removeFirst()
+            }
             if let error { throw error }
             guard let result else {
                 throw DirectLoginError.sshFailure("fake 没有更多结果")

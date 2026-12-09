@@ -123,14 +123,26 @@ final class DirectConnectUITests: XCTestCase {
 
     private func launch(mode: String) {
         app.launchEnvironment["ADA_CONTROLLER_UITEST_SSH"] = mode
+        // 忽略 macOS 保存的窗口状态：手工多实例操作后，应用可能恢复成「无窗口」。
+        app.launchArguments += ["-ApplePersistenceIgnoreState", "YES"]
         app.launch()
         app.activate()
     }
 
     private func openDirectConnectSheet() {
-        let button = app.buttons["direct-connect-button"]
-        XCTAssertTrue(button.waitForExistence(timeout: 5), "侧栏应有直连按钮")
-        button.click()
+        // 侧栏可能因状态更新重建：每次点击前重新查询，避免持有 stale AX 元素。
+        for _ in 0..<3 {
+            let button = app.buttons["direct-connect-button"]
+            guard button.waitForExistence(timeout: 5) else {
+                XCTFail("侧栏应有直连按钮")
+                return
+            }
+            button.click()
+            if app.textFields["direct-host-field"].waitForExistence(timeout: 2) {
+                return
+            }
+        }
+        XCTFail("无法打开直连被控机表单")
     }
 
     private func element(_ identifier: String) -> XCUIElement {
