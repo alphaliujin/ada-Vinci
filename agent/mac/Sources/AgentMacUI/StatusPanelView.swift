@@ -64,6 +64,11 @@ public struct StatusPanelView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             HStack {
                 Button("重新加载配置") { model.reload() }
+                    .disabled(model.isReloading)
+                    .help(model.isReloading ? "正在重启 agent…" : "停止并重启 agent，读取最新配置")
+                if model.isReloading {
+                    ProgressView().controlSize(.small)
+                }
                 Spacer()
                 Button("退出") { model.quit() }
             }

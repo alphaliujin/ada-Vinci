@@ -4,6 +4,9 @@ import Combine
 import AgentMac
 import AdaTransport
 
+/// 构造 agent 实例的工厂；测试注入替身，生产默认创建设备 agent。
+public typealias AgentFactory = @MainActor (AgentConfig) -> any AgentRunning
+
 @MainActor
 public final class AgentViewModel: ObservableObject {
     @Published public private(set) var status = AgentStatus(state: .stopped)
@@ -11,23 +14,48 @@ public final class AgentViewModel: ObservableObject {
     @Published public private(set) var configError: String?
     @Published public private(set) var runtimeError: String?
     @Published public private(set) var machineName = ""
+    /// 重载进行中：界面据此禁用按钮，避免重复点击排队出多个实例。
+    @Published public private(set) var isReloading = false
 
-    private var agent: Agent?
+    private var agent: (any AgentRunning)?
     private var runTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     private var runID = 0
     private let configURL: URL
+    private let makeAgent: AgentFactory
 
-    public init(configURL: URL = ConfigLoader.defaultURL) {
+    public init(configURL: URL = ConfigLoader.defaultURL,
+                agentFactory: @escaping AgentFactory = { Agent(config: $0) }) {
         self.configURL = configURL
+        self.makeAgent = agentFactory
         startRefreshLoop()
         startAgent()
     }
 
     public var configPath: String { configURL.path }
 
-    public func startAgent() {
-        stopAgent()
+    /// 重新加载配置：先等旧实例真正停止，再按磁盘上的最新配置启动新实例。
+    /// 旧实例仍在注册同一机器名时启动新实例，会让两者通过 relay 的
+    /// 「重连顶替」互相踢下线，客户端通道反复断开。
+    public func reload() {
+        guard !isReloading else { return }
+        isReloading = true
+        Task { [weak self] in
+            await self?.stopAgent()
+            self?.startAgent()
+            self?.isReloading = false
+        }
+    }
+
+    public func quit() {
+        Task { [weak self] in
+            await self?.stopAgent()
+            NSApplication.shared.terminate(nil)
+        }
+    }
+
+    /// 装载配置并启动 agent；调用方负责先停止上一实例。
+    private func startAgent() {
         runID += 1
         runtimeError = nil
         do {
@@ -37,7 +65,7 @@ public final class AgentViewModel: ObservableObject {
             }
             configError = nil
             machineName = cfg.name
-            let agent = Agent(config: AgentConfig(relayURL: url, token: cfg.token, name: cfg.name))
+            let agent = makeAgent(AgentConfig(relayURL: url, token: cfg.token, name: cfg.name))
             self.agent = agent
             let runID = runID
             runTask = Task { [weak self] in
@@ -57,20 +85,15 @@ public final class AgentViewModel: ObservableObject {
         }
     }
 
-    public func reload() {
-        startAgent()
-    }
-
-    public func quit() {
-        stopAgent()
-        NSApplication.shared.terminate(nil)
-    }
-
-    private func stopAgent() {
+    /// 停止当前实例：`stop()` 置位停止标志并关闭会话，正在注册/已连接的
+    /// run() 都会据此退出且不再重连，因此 await 它返回后再启动新实例即可
+    /// 保证不会有两个实例同时注册。
+    private func stopAgent() async {
+        let current = agent
+        agent = nil
         runTask?.cancel()
         runTask = nil
-        if let agent { Task { await agent.stop() } }
-        agent = nil
+        if let current { await current.stop() }
         status = AgentStatus(state: .stopped)
     }
 

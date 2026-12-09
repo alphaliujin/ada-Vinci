@@ -7,15 +7,19 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		1968B5B36EDCD0073D45A986 /* InstanceLockTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9AA0346DE7F8439841F95D85 /* InstanceLockTests.swift */; };
 		1C6ACC82F468473B96BC2A7F /* Config.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDE6F2F3031A1BA28BBFF89E /* Config.swift */; };
 		2905C441FE2E016878BC260E /* AdaTransport in Frameworks */ = {isa = PBXBuildFile; productRef = 81F408299BDCA645CFA71620 /* AdaTransport */; };
 		3621544F80408DD19D60DE22 /* libAgentMacUI.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 1C8D079D931A3D20FD346A27 /* libAgentMacUI.a */; };
+		4250B1BE2BA58AF7177342EC /* InstanceLock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2369979BBF0DF79573974ADF /* InstanceLock.swift */; };
+		47A8C6A08A63A67E3E52B6AC /* AgentRunning.swift in Sources */ = {isa = PBXBuildFile; fileRef = 811603F58DCCFF9E2A70EF1C /* AgentRunning.swift */; };
 		537C8C5546991D2BBF4BD503 /* AgentMac in Frameworks */ = {isa = PBXBuildFile; productRef = 4B75BD2B2B97B08B1457156C /* AgentMac */; };
 		674D7A19221C31DC856348DA /* AgentMacApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C96562678F5849FF86DE1C1 /* AgentMacApp.swift */; };
 		8ED92C8D6323DA45AB062829 /* StatusFormat.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA6A2FD203D8E9DF1C099227 /* StatusFormat.swift */; };
 		B4C01794B5BF6935392FE7E3 /* libAgentMacUI.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 1C8D079D931A3D20FD346A27 /* libAgentMacUI.a */; };
 		C25994D3EDF02408C535B319 /* StatusFormatTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54CCDA64674F52CCFF41AAEF /* StatusFormatTests.swift */; };
 		C30601406017051136E9BC86 /* ConfigTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D4F8F5D353576B72B16D4A5 /* ConfigTests.swift */; };
+		C6BBAEADE00A96C1DEB2492C /* AgentViewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84D63D8F3CE5CE442F167DC5 /* AgentViewModelTests.swift */; };
 		C6DD576D41C4D5FED2CFD0F3 /* AgentViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF575E2A1F628BCF9A2CDBBC /* AgentViewModel.swift */; };
 		E83225C049ECB76A7DB63F7F /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61DD65A15CADD872B8A0D6DB /* AppDelegate.swift */; };
 		F34A838B070E34639022C4F5 /* AgentMac in Frameworks */ = {isa = PBXBuildFile; productRef = 99B2B27B7F0D672B5F9EF6FD /* AgentMac */; };
@@ -41,11 +45,15 @@
 
 /* Begin PBXFileReference section */
 		1C8D079D931A3D20FD346A27 /* libAgentMacUI.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libAgentMacUI.a; sourceTree = BUILT_PRODUCTS_DIR; };
+		2369979BBF0DF79573974ADF /* InstanceLock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstanceLock.swift; sourceTree = "<group>"; };
 		3D4F8F5D353576B72B16D4A5 /* ConfigTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfigTests.swift; sourceTree = "<group>"; };
 		54CCDA64674F52CCFF41AAEF /* StatusFormatTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusFormatTests.swift; sourceTree = "<group>"; };
 		61DD65A15CADD872B8A0D6DB /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
+		811603F58DCCFF9E2A70EF1C /* AgentRunning.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentRunning.swift; sourceTree = "<group>"; };
+		84D63D8F3CE5CE442F167DC5 /* AgentViewModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentViewModelTests.swift; sourceTree = "<group>"; };
 		8C96562678F5849FF86DE1C1 /* AgentMacApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentMacApp.swift; sourceTree = "<group>"; };
 		9197C4814C2DF64741604EB5 /* AdaCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = AdaCore; path = ../../AdaCore; sourceTree = SOURCE_ROOT; };
+		9AA0346DE7F8439841F95D85 /* InstanceLockTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstanceLockTests.swift; sourceTree = "<group>"; };
 		A69A1303D10E4CAF705B9D9E /* agent-mac.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "agent-mac.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		AC991A80ACC3110F8731D8D5 /* AgentMacUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AgentMacUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		BDE6F2F3031A1BA28BBFF89E /* Config.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Config.swift; sourceTree = "<group>"; };
@@ -91,8 +99,10 @@
 		3443B8BFCA3AC108F6567FBA /* AgentMacUI */ = {
 			isa = PBXGroup;
 			children = (
+				811603F58DCCFF9E2A70EF1C /* AgentRunning.swift */,
 				CF575E2A1F628BCF9A2CDBBC /* AgentViewModel.swift */,
 				BDE6F2F3031A1BA28BBFF89E /* Config.swift */,
+				2369979BBF0DF79573974ADF /* InstanceLock.swift */,
 				EA6A2FD203D8E9DF1C099227 /* StatusFormat.swift */,
 				C0FAD7DA3DCDFB4F72A0F3D2 /* StatusPanelView.swift */,
 			);
@@ -103,7 +113,9 @@
 		6E4061BB3F1A0221A5480866 /* AgentMacUITests */ = {
 			isa = PBXGroup;
 			children = (
+				84D63D8F3CE5CE442F167DC5 /* AgentViewModelTests.swift */,
 				3D4F8F5D353576B72B16D4A5 /* ConfigTests.swift */,
+				9AA0346DE7F8439841F95D85 /* InstanceLockTests.swift */,
 				54CCDA64674F52CCFF41AAEF /* StatusFormatTests.swift */,
 			);
 			name = AgentMacUITests;
@@ -274,8 +286,10 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				47A8C6A08A63A67E3E52B6AC /* AgentRunning.swift in Sources */,
 				C6DD576D41C4D5FED2CFD0F3 /* AgentViewModel.swift in Sources */,
 				1C6ACC82F468473B96BC2A7F /* Config.swift in Sources */,
+				4250B1BE2BA58AF7177342EC /* InstanceLock.swift in Sources */,
 				8ED92C8D6323DA45AB062829 /* StatusFormat.swift in Sources */,
 				F7927774CDF64012B116BD6E /* StatusPanelView.swift in Sources */,
 			);
@@ -294,7 +308,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				C6BBAEADE00A96C1DEB2492C /* AgentViewModelTests.swift in Sources */,
 				C30601406017051136E9BC86 /* ConfigTests.swift in Sources */,
+				1968B5B36EDCD0073D45A986 /* InstanceLockTests.swift in Sources */,
 				C25994D3EDF02408C535B319 /* StatusFormatTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
