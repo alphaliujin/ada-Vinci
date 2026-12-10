@@ -348,6 +348,14 @@ public final class AppState: ObservableObject {
         chatController.interrupt()
     }
 
+    /// 终止当前任务：停止 Claude 子进程并收尾会话。
+    /// 与 stopTurn（仅中断当前轮次）不同，子进程退出后需重新打开会话才会重试。
+    public func terminateTask() {
+        guard activeSession != nil else { return }
+        log(.info, "会话", "用户终止当前任务（停止 Claude 子进程）")
+        Task { await chatController.shutdown() }
+    }
+
     /// 删除会话（不可恢复）：停止其进程 → 删除转录文件 → 清理会话级 MCP 配置 →
     /// 从侧栏移除。调用方必须先经用户确认（sessionPendingDeletion + 主窗口 alert）。
     ///

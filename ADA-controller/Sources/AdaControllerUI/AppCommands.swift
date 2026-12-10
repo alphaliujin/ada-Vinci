@@ -2,7 +2,7 @@
 // 应用菜单命令（设计文档 §7.4 键盘约定）：
 // - ⌘N 新建对话（替换系统「新建」项）；
 // - ⌘, 设置（SettingsLink；Settings scene 由后续任务提供）；
-// - 「对话」菜单：停止生成（⌘.）、刷新机器（⌘R）。
+// - 「对话」菜单：停止生成（⌘.）、终止任务（⇧⌘.）、刷新机器（⌘R）。
 //
 // 命令只调用 AppState 的公开动作，不直接触碰服务。
 
@@ -36,6 +36,11 @@ public struct AppCommands: Commands {
                 appState.stopTurn()
             }
             .keyboardShortcut(".", modifiers: .command)
+
+            Button("终止任务") {
+                appState.terminateTask()
+            }
+            .keyboardShortcut(".", modifiers: [.command, .shift])
 
             Button("刷新机器") {
                 appState.refreshMachines()

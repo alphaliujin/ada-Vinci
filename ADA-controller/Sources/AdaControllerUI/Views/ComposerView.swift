@@ -339,7 +339,14 @@ private struct ComposerTextEditor: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
-            text.wrappedValue = textView.string
+            let value = textView.string
+            // AppKit 在文本存储更新途中同步回调；此时 SwiftUI 可能正处于视图更新，
+            // 直接写 @Binding 会触发 “Modifying state during view update”。异步
+            // 合并到主队列再写，并跳过内容未变化的重复回调。
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.text.wrappedValue != value else { return }
+                self.text.wrappedValue = value
+            }
         }
     }
 
