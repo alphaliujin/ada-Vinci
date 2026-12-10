@@ -532,7 +532,7 @@ shasum -a 256 build/ada-relay-linux-amd64
 - [ ] **Step 3: 写入 SMTP 配置与密码文件**
 
 1. 本地创建 0600 的 `smtp-password` 文件（内容为发信密码），`workbench upload` 到 `/root`，服务器 `install -m 600 -o ada-relay -g ada-relay` 到 `/etc/ada-relay/smtp-password`，删除上传副本。
-2. yaml 增加 `mail:` 段（`smtp_host: mail.nsfocus.com`、`smtp_port: 465`、`username: liujin`、`password_file`、`from`/`to` 为预设地址）。输出一律 masked。
+2. yaml 增加 `mail:` 段（`smtp_host: mail.nsfocus.com`、`smtp_port: 465`、`username: liujin`、`password_file`、`settings_file: /var/lib/ada-relay/mail-settings.json`、`from`/`to` 为预设地址）。输出一律 masked。
 
 - [ ] **Step 4: 部署与启动验证**
 
@@ -552,6 +552,114 @@ shasum -a 256 build/ada-relay-linux-amd64
 删除服务器上所有临时文件（上传的密码文件、迁移脚本），确认 `relay.yaml`、token 文件、密码文件均 0600，日志中无 token。
 
 ---
+
+### Task 9: 邮件设置存储、发信接口与 API（扩展）
+
+**Files:**
+- Modify: `relay/config.go`, `relay/config_test.go`, `relay.example.yaml`
+- Create: `relay/mailsettings.go`, `relay/mailsettings_test.go`
+- Modify: `relay/mail.go`, `relay/mail_test.go`
+- Modify: `relay/server.go`, `relay/admin.go`, `relay/main.go`, `relay/adminrotate_test.go`
+
+**Interfaces:**
+- Produces:
+  - `MailConfig.SettingsFile string`（yaml `settings_file`）；mail 启用时必填。
+  - `func loadMailSettings(path, fallbackFrom, fallbackTo string) (*mailSettingsStore, error)`
+  - `func (s *mailSettingsStore) current() (from, to string)`
+  - `func (s *mailSettingsStore) save(from, to string) error`
+  - `func normalizeMailAddress(s string) (string, error)`
+  - `mailSender.send(ctx context.Context, from, to, subject, body string) error`
+  - `ServerDeps.MailSettings *mailSettingsStore`
+  - `handleMailSettingsGet` / `handleMailSettingsPut`，路由 `GET/PUT /api/mail-settings`（adminAuth）。
+
+- [ ] **Step 1: 写失败测试**
+
+- `mailsettings_test.go`：`TestMailSettingsFallback`（文件缺失用 yaml 值）、
+  `TestMailSettingsLoadsFile`、`TestMailSettingsRejectsLoosePermissions`、
+  `TestMailSettingsSavePersists`（0600、重启加载一致）、
+  `TestMailSettingsSaveFailureKeepsMemory`、`TestNormalizeMailAddress`
+  （合法、空、含换行、显示名只留纯地址）。
+- `config_test.go`：mail 启用但缺 `settings_file` → 报错；完整配置通过。
+- `mail_test.go`：fake SMTP 断言 MAIL FROM / RCPT TO 来自 `send` 参数。
+- `adminrotate_test.go`：fake mailer 新签名；`TestRotateUsesCurrentMailSettings`
+  （保存新地址后轮换，mailer 收到新 from/to，正文仍含 token）。
+- API 测试：`TestMailSettingsAPIAuth`（无 auth 401）、`TestMailSettingsAPIGetPut`
+  （GET 默认值、PUT 后 GET 变化且文件 0600）、`TestMailSettingsAPIInvalid`（400）、
+  `TestMailSettingsAPIDisabled`（mail/settings 为 nil → 503）、
+  `TestMailSettingsAPIPersistFailure`（500）。
+
+- [ ] **Step 2: 运行测试确认失败**
+
+Run: `go test ./relay -run 'TestMailSettings|TestNormalizeMailAddress' -v`
+Expected: FAIL（类型/接口不存在）。
+
+- [ ] **Step 3: 实现**
+
+- 配置：`MailConfig.SettingsFile`；`Validate()` 在 mail 启用时要求非空。
+- `mailSettingsStore`：文件 JSON `{"version":1,"from":...,"to":...}`，0600；
+  缺失回退 yaml 值；`save` 临时文件 + rename + 尽力目录 fsync，成功后更新内存。
+- `normalizeMailAddress`：`net/mail.ParseAddress`，返回 `addr.Address`，
+  空/含控制字符报错。
+- `mail.go`：接口加 from/to 参数；`smtpSender.cfg` 去掉 from/to；
+  `Mail`/`Rcpt`/`buildMailMessage` 使用参数。
+- `server.go`：`ServerDeps` 加 `MailSettings`；`newServer` 保存字段。
+- `admin.go`：轮换处理器在 mail/settings 任一为 nil 时 503，发信传
+  `s.mailSettings.current()`；新增 GET/PUT 处理器与路由（adminAuth）。
+  PUT 解码 `{from,to}`，400/503/500 语义按设计；成功 200 返回规范化值。
+- `main.go`：`loadMailSettings(cfg.Mail.SettingsFile, cfg.Mail.From, cfg.Mail.To)` 注入。
+- `relay.example.yaml`：mail 段增加 `settings_file`。
+
+- [ ] **Step 4: 运行测试确认通过**
+
+Run: `go test ./relay -run 'TestMailSettings|TestRotateAdminToken|TestSMTP|TestConfig' -v`
+Expected: PASS。
+Run: `go test -count=1 ./...`
+Expected: PASS。
+
+- [ ] **Step 5: 提交**
+
+```bash
+git add relay/config.go relay/config_test.go relay.example.yaml relay/mailsettings.go relay/mailsettings_test.go relay/mail.go relay/mail_test.go relay/server.go relay/admin.go relay/main.go relay/adminrotate_test.go
+git commit -m "feat(relay): 发件/收件邮箱可配置的存储与 API"
+```
+
+---
+
+### Task 10: 仪表盘邮件设置表单与文档（扩展）
+
+**Files:**
+- Modify: `relay/web/index.html`, `relay/web_test.go`, `README.md`
+
+- [ ] **Step 1: 写失败测试**
+
+`web_test.go`：页面包含 `id="mailSection"`、`id="mailFrom"`、`id="mailTo"`、
+`id="mailSave"`；带 admin token 的 `GET /api/mail-settings` 在无 mail 的测试服务器上返回 503。
+
+- [ ] **Step 2: 实现**
+
+- 登录后显示「邮件设置」区：两个输入（发件邮箱 / 收件邮箱）、保存按钮、提示行。
+- 登录成功时调用 `loadMailSettings()`：200 填充；503 显示「邮件未配置」并禁用。
+- 保存：`PUT /api/mail-settings`，JSON `{from,to}`；成功提示「已保存」，用返回的
+  规范化值更新输入；400/503/500 分别给出明确提示；不把响应外内容写入页面。
+- README：`settings_file`、Web 修改 from/to 的语义与安全提示（发件地址需与
+  SMTP 账号匹配；改地址需 admin）。
+
+- [ ] **Step 3: 运行测试**
+
+Run: `go test ./relay -run 'TestWeb' -v`
+Expected: PASS。
+Run: `go test -count=1 ./...`
+Expected: PASS。
+
+- [ ] **Step 4: 提交**
+
+```bash
+git add relay/web/index.html relay/web_test.go README.md
+git commit -m "feat(relay): 仪表盘邮件设置表单与文档"
+```
+
+> 注：Task 8（生产部署）在 Task 9/10 完成并复审后执行；部署配置必须包含
+> `mail.settings_file`，验收增加 Web 改地址与下一次轮换发往新地址。
 
 ## Self-Review 记录
 

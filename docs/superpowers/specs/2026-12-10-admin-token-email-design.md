@@ -230,3 +230,56 @@ mail:
 - 限流器的窗口清理策略与并发实现细节。
 - `smtpSender` 的 TLS/超时参数（在 §5.3 约束内）。
 - 测试用假 SMTP 服务器与假 store 的放置位置。
+
+## 14. 扩展：发件/收件邮箱 Web 可配置（2026-12-11，已批准）
+
+### 目标
+
+- 登录后的仪表盘新增「邮件设置」区，可修改**发件邮箱 from** 与**收件邮箱 to**。
+- 修改持久化到 `mail.settings_file`（0600 JSON），保存后立即生效，无需重启；
+  文件缺失时回退到 yaml 的 `mail.from` / `mail.to`。
+- 新增 `GET/PUT /api/mail-settings`，两者都要求 admin 鉴权；未配置 SMTP 时 503；
+  非法地址返回 400。
+- 轮换发信使用当前设置；轮换接口、限流与会话语义不变。
+
+### 非目标 / 反目标
+
+- 不在 Web 修改 SMTP 主机、端口、账号或密码（仍在 `relay.yaml` / `smtp-password`）。
+- 不支持多个收件人或按机器路由收件人。
+- 请求轮换的匿名方仍然不能指定地址；只有已登录 admin 能改预设值。
+- 不把 SMTP 密码写入 settings 文件、API 响应或日志。
+
+### 设计
+
+- `MailConfig.SettingsFile`（yaml `settings_file`）：mail 启用时必填。
+- `mailSettingsStore`：`loadMailSettings(path, fallbackFrom, fallbackTo)`、
+  `current() (from, to string)`、`save(from, to string) error`。
+  - 文件存在：0600 校验，JSON `{"version":1,"from":...,"to":...}`；
+  - 文件缺失：使用 yaml 回退值（校验合法性），不主动创建文件；
+  - 保存：`net/mail` 解析后只存纯地址，拒绝换行/空值；临时文件 + rename +
+    尽力目录 fsync；落盘成功后才更新内存。
+- `mailSender` 接口改为 `send(ctx, from, to, subject, body)`；`smtpSender`
+  不再从 yaml 固定 from/to，MAIL FROM / RCPT TO / 邮件头都使用调用参数。
+- 轮换处理器发信前读取 `mailSettings.current()`；`mail` 或 `mailSettings`
+  任一缺失都返回 503。
+- `ServerDeps` 增加 `MailSettings *mailSettingsStore`；main 按
+  `loadMailSettings(cfg.Mail.SettingsFile, cfg.Mail.From, cfg.Mail.To)` 注入。
+- 仪表盘：登录后新增「邮件设置」表单（from/to 两个输入 + 保存），
+  读取 `GET /api/mail-settings`；未配置时显示「邮件未配置」。
+- 安全：改地址需要 admin 会话或 Bearer admin token；界面提示发件地址需与
+  SMTP 账号匹配；日志只记录变更与来源 IP。
+
+### 测试
+
+- store：回退值、文件加载、非法地址、原子保存、保存失败不改内存、权限检查。
+- API：401 未鉴权、GET/PUT 正常、非法 400、未配置 503、持久化失败 500。
+- 发送：fake mailer 收到当前 from/to；改设置后轮换邮件发往新地址、正文仍含 token。
+- Web：页面包含邮件设置区与两个输入、保存按钮。
+- 既有轮换、限流、会话清空测试保持通过。
+
+### 部署差异（Task 8）
+
+- yaml 的 `mail:` 段增加 `settings_file: /var/lib/ada-relay/mail-settings.json`。
+- 验收增加：GET 返回 yaml 默认值；PUT 改地址后保存成功；下一次轮换邮件
+  发往新地址；重启后设置保持。
+
