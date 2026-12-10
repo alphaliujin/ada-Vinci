@@ -4,10 +4,14 @@
 // 约定：
 // - 只检查配置中仍存在且未被认证异常暂停的机器；
 // - 同一机器共享在途检查，重叠刷新不会产生重复登录尝试；
-// - 全局最多 3 个检查在飞；每台由注入的 checker 自行施加 8 秒超时；
+// - 全局最多 3 个检查在飞；每台由注入的 checker 自行施加 20 秒超时；
 // - stop() 终止流；invalidate(id:) 使删除后的迟到结果无法落地。
 
 import Foundation
+import os
+
+private let directMonitorLog = Logger(subsystem: "com.ada-vinci.ADA-controller",
+                                     category: "direct-monitor")
 
 /// 后台检查能力（不含首次信任流程）。
 public protocol DirectMachineChecking: Sendable {
@@ -186,18 +190,24 @@ public actor DirectMonitorService {
             do {
                 _ = try await checker.check(entry.machine, password: entry.password)
                 state = .online
-            } catch DirectLoginError.timedOut, DirectLoginError.sshFailure {
-                state = .offline
-            } catch DirectLoginError.authenticationFailed,
-                    DirectLoginError.hostKeyConflict,
-                    DirectLoginError.unsupportedPlatform,
-                    DirectLoginError.passwordRequired,
-                    DirectLoginError.fingerprintNotConfirmed,
-                    DirectLoginError.invalidMachine {
-                state = .unknown
-                pause = true
-            } catch {
-                state = .unknown
+            } catch let failure {
+                let reason = failure.localizedDescription
+                switch failure as? DirectLoginError {
+                case .timedOut?, .sshFailure?:
+                    state = .offline
+                    directMonitorLog.error(
+                        "直连检查失败 \(entry.machine.name, privacy: .public)：\(reason, privacy: .public)")
+                case .authenticationFailed?, .hostKeyConflict?, .unsupportedPlatform?,
+                        .passwordRequired?, .fingerprintNotConfirmed?, .invalidMachine?:
+                    state = .unknown
+                    pause = true
+                    directMonitorLog.error(
+                        "直连检查暂停 \(entry.machine.name, privacy: .public)：\(reason, privacy: .public)")
+                default:
+                    state = .unknown
+                    directMonitorLog.error(
+                        "直连检查异常 \(entry.machine.name, privacy: .public)：\(reason, privacy: .public)")
+                }
             }
             return (MachineStatus(name: entry.machine.name, state: state, channels: 0), pause)
         }

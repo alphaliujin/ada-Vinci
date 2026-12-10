@@ -171,7 +171,7 @@ public struct DirectLoginService: DirectSSHVerifying, DirectMachineChecking, Dir
         let first = try await run(machine: machine,
                                   remoteCommand: "/bin/sh -c 'uname -s'",
                                   password: password,
-                                  timeout: .seconds(15))
+                                  timeout: .seconds(20))
         try Task.checkCancellation()
         if first.timedOut { throw DirectLoginError.timedOut }
         if Self.isHostKeyConflict(first) { throw DirectLoginError.hostKeyConflict }
@@ -187,7 +187,7 @@ public struct DirectLoginService: DirectSSHVerifying, DirectMachineChecking, Dir
         let windowsProbe = try await run(machine: machine,
                                          remoteCommand: "cmd /c ver",
                                          password: password,
-                                         timeout: .seconds(15))
+                                         timeout: .seconds(20))
         if windowsProbe.timedOut { throw DirectLoginError.timedOut }
         if Self.isHostKeyConflict(windowsProbe) { throw DirectLoginError.hostKeyConflict }
         if Self.isAuthenticationFailure(windowsProbe) { throw DirectLoginError.authenticationFailed }
@@ -198,7 +198,9 @@ public struct DirectLoginService: DirectSSHVerifying, DirectMachineChecking, Dir
         throw DirectLoginError.sshFailure(Self.sanitized(first))
     }
 
-    /// 后台状态检查：固定只读命令、8 秒超时；不获取指纹、不新增任何信任。
+    /// 后台状态检查：固定只读命令、20 秒超时（密码认证在慢速/旧版 sshd 上
+    /// 可能超过 8 秒；ConnectTimeout 为 10 秒，探活超时必须不小于它）；
+    /// 不获取指纹、不新增任何信任。
     public func check(_ machine: DirectMachine, password: String?) async throws -> DirectPlatform {
         try Task.checkCancellation()
         try validate(machine)
@@ -208,7 +210,7 @@ public struct DirectLoginService: DirectSSHVerifying, DirectMachineChecking, Dir
         let result = try await run(machine: machine,
                                    remoteCommand: "/bin/sh -c 'uname -s'",
                                    password: password,
-                                   timeout: .seconds(8))
+                                   timeout: .seconds(20))
         if result.timedOut { throw DirectLoginError.timedOut }
         if Self.isHostKeyConflict(result) { throw DirectLoginError.hostKeyConflict }
         if Self.isAuthenticationFailure(result) { throw DirectLoginError.authenticationFailed }
