@@ -5,7 +5,7 @@
 // - 编辑器高度随行数在 1–8 行之间增长（按换行与近似折行估算）；
 // - 回车直接发送，⇧回车插入换行；输入法组字期间回车先确认候选词；
 // - 进程运行中停止按钮为红色，空闲时灰色不可点（interrupt）；
-// - 进程非 running 时编辑器与发送禁用，下方以文案解释原因（不弹阻塞 alert）。
+// - 编辑器始终可编辑；进程非 running 或上一轮任务未结束时不可发送（回车按换行处理）；
 //
 // 编辑器为何不用 SwiftUI TextEditor：TextEditor 把裸 Return 直接交给底层
 // NSTextView 的按键绑定，`.onKeyPress` 无法稳定拦截；包装 NSTextView 后可在
@@ -38,12 +38,12 @@ struct ComposerView: View {
 
     // MARK: - 编辑器
 
-    private var canType: Bool {
-        appState.activeSession != nil && chat.state.isRunning
-    }
-
+    /// 输入框始终可编辑；能否发送由会话、进程与轮次状态共同决定。
     private var canSend: Bool {
-        canType && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        appState.activeSession != nil
+            && chat.state.isRunning
+            && !chat.isTurnActive
+            && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// 1–8 行自适应：按换行数与每行约 60 字符的折行数估算，再夹在上下限之间。
@@ -61,18 +61,20 @@ struct ComposerView: View {
         }
         switch chat.state {
         case .running:
-            return "输入消息，回车发送；⇧回车换行"
+            return chat.isTurnActive
+                ? "Claude 正在执行任务；可先输入，结束后发送"
+                : "输入消息，回车发送；⇧回车换行"
         case .starting:
             return "正在启动 Claude…"
         case .failed, .stopped, .idle:
-            return "当前会话不可发送"
+            return "可先输入；当前会话不可发送"
         }
     }
 
     private var editor: some View {
         ZStack(alignment: .topLeading) {
             ComposerTextEditor(text: $draft,
-                               isEditable: canType,
+                               isEditable: true,
                                onSubmit: handleReturnKey)
                 .frame(height: editorHeight)
             if draft.isEmpty {
@@ -134,12 +136,11 @@ struct ComposerView: View {
         }
     }
 
-    /// 裸回车：能发送就发送并吞掉按键；草稿为空时也吞掉，避免插入空行。
+    /// 裸回车：可发送时发送并吞掉按键；否则交回文本系统插入换行。
     /// 带修饰键的回车（⇧/⌥/⌘/⌃）不会走到这里，由文本系统保留默认换行语义。
     private func handleReturnKey() -> Bool {
-        if canSend {
-            send()
-        }
+        guard canSend else { return false }
+        send()
         return true
     }
 
@@ -153,7 +154,13 @@ struct ComposerView: View {
         } else {
             switch chat.state {
             case .running:
-                EmptyView()
+                if chat.isTurnActive {
+                    Text("Claude 正在执行任务；完成或点终止后可发送。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    EmptyView()
+                }
             case .starting:
                 Label("正在启动 Claude…", systemImage: "hourglass")
                     .font(.caption)
@@ -188,7 +195,7 @@ struct ComposerView: View {
 ///   点击编辑框任意位置都能聚焦（与 SwiftUI TextEditor 的行为一致）。
 private struct ComposerTextEditor: NSViewRepresentable {
     @Binding var text: String
-    /// 进程非 running 时设为 false（不可编辑）。
+    /// 是否允许编辑；输入区始终为 true，发送与否由 ComposerView 控制。
     var isEditable: Bool
     /// 返回 true 表示按键已处理，不再插入换行。
     var onSubmit: @MainActor () -> Bool

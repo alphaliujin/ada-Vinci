@@ -40,6 +40,8 @@ public final class ChatController: ObservableObject {
     @Published public private(set) var toolProgress: [String: Int] = [:]
     /// 子进程生命周期状态。
     @Published public private(set) var state: ClaudeProcessState = .idle
+    /// 当前轮次是否仍在执行：为 true 时禁止再次发送（输入框仍可编辑）。
+    @Published public private(set) var isTurnActive = false
     /// 原始事件文本（最近 500 条，已掩码、按条截断），供「原始事件」面板排查。
     @Published public private(set) var rawEvents: [String] = []
     /// 当前关注机器（随用户消息写入 CLI，协助模型选择目标机器）。
@@ -164,6 +166,7 @@ public final class ChatController: ObservableObject {
         focusMachine = nil
         model = config.model
         state = .starting
+        isTurnActive = false
 
         // 会话绑定在本轮启动时固定：空列表是本机会话（不加载 ada MCP），
         // 非空时 helper 只接受绑定列表内的 machine。绑定来源是会话本身，而不是
@@ -395,12 +398,17 @@ public final class ChatController: ObservableObject {
 
     // MARK: - 输入与会话控制
 
-    /// 发送一条用户文本（仅 running 时有效；其它状态是安全空操作）。
+    /// 发送一条用户文本（仅 running 且上一轮已结束时有效；其它是安全空操作）。
     public func send(_ text: String) {
         guard state == .running else {
             log(.warn, "claude", "进程未运行，忽略发送请求")
             return
         }
+        guard !isTurnActive else {
+            log(.warn, "claude", "上一轮任务未结束，忽略发送请求")
+            return
+        }
+        isTurnActive = true
         // 消息已被接受：此前的中断/切换失败提示不再适用（设计约定允许清除）。
         actionNotice = nil
         let focus = focusMachine
@@ -422,6 +430,8 @@ public final class ChatController: ObservableObject {
             // 等待期间可能已切换会话：迟到的结果不得污染新会话的提示。
             guard let self, self.generation == currentGeneration else { return }
             if confirmed {
+                // CLI 已接受中断，这一轮不会再产出结果；立即允许下一条消息。
+                self.isTurnActive = false
                 self.actionNotice = nil
             } else {
                 self.actionNotice = "中断未获 CLI 确认，请稍后重试"
@@ -642,6 +652,7 @@ public final class ChatController: ObservableObject {
         model = nil
         reducer = ChatEventReducer()
         state = .idle
+        isTurnActive = false
     }
 
     /// 立即把当前会话写入 TranscriptStore，并通知 AppState。
@@ -689,6 +700,7 @@ public final class ChatController: ObservableObject {
         switch event {
         case .stateChanged(let newState):
             state = newState
+            if newState != .running { isTurnActive = false }
             switch newState {
             case .starting, .idle:
                 break
@@ -727,6 +739,8 @@ public final class ChatController: ObservableObject {
             }
 
             if case .result(let isError, let summary, _, _, _) = businessEvent {
+                // 一轮结束（成功或出错）后才允许发送下一条。
+                isTurnActive = false
                 if isError {
                     let lower = summary.lowercased()
                     if lower.contains("not logged in") {
@@ -773,6 +787,7 @@ public final class ChatController: ObservableObject {
     /// 把失败状态与可操作文案发布出去，并写一条错误日志。
     private func fail(_ message: String) {
         state = .failed(message)
+        isTurnActive = false
         log(.error, "claude", message)
     }
 

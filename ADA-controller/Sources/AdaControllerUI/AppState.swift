@@ -295,10 +295,18 @@ public final class AppState: ObservableObject {
         guard !deletingSessionIDs.contains(session.id) else { return false }
 
         // 目标校验：会话正在切换时，控制器里的进程属于旧会话，不能发送。
-        guard chatController.sessionID == session.id, chatController.state == .running else {
-            let reason = chatController.sessionID == session.id
-                ? "Claude 进程未运行（\(chatController.state.displayText)）"
-                : "会话正在切换"
+        // 上一轮任务未结束时同样拒绝，避免把消息排进 CLI 的任务队列。
+        guard chatController.sessionID == session.id,
+              chatController.state == .running,
+              !chatController.isTurnActive else {
+            let reason: String
+            if chatController.sessionID != session.id {
+                reason = "会话正在切换"
+            } else if chatController.state != .running {
+                reason = "Claude 进程未运行（\(chatController.state.displayText)）"
+            } else {
+                reason = "上一轮任务尚未结束"
+            }
             appendSystemRow("消息未发送：\(reason)。请稍候重试或新建对话。", to: &session)
             log(.warn, "会话", "发送失败：\(reason)")
             return false
