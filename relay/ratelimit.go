@@ -13,6 +13,9 @@ const (
 	rotateGlobalCooldown = 5 * time.Minute
 	rotatePerIPWindow    = time.Hour
 	rotatePerIPLimit     = 3
+	// 每 IP map 的条目阈值：超过后在 allow 内顺带清扫所有过期 bucket，
+	// 防止大量一次性 IP 无限撑大内存。
+	rotatePerIPMapLimit = 1024
 )
 
 type rotationLimiter struct {
@@ -45,6 +48,11 @@ func (l *rotationLimiter) allow(ip string, now time.Time) (ok bool, retryAfter t
 		l.perIP[ip] = live
 	}
 
+	// 仅当 map 超阈值时做全量清扫：常态每次只清理当前 IP，开销仍为 O(1)。
+	if len(l.perIP) > rotatePerIPMapLimit {
+		l.sweepExpiredLocked(now)
+	}
+
 	var globalWait time.Duration
 	if now.Before(l.global.Add(rotateGlobalCooldown)) {
 		globalWait = l.global.Add(rotateGlobalCooldown).Sub(now)
@@ -64,4 +72,22 @@ func (l *rotationLimiter) allow(ip string, now time.Time) (ok bool, retryAfter t
 	l.global = now
 	l.perIP[ip] = append(live, now)
 	return true, 0
+}
+
+// sweepExpiredLocked 删除所有窗口外记录为空的 bucket；调用者必须持有 l.mu。
+// 遍历中删除 map 条目是安全的。
+func (l *rotationLimiter) sweepExpiredLocked(now time.Time) {
+	for ip, records := range l.perIP {
+		live := records[:0]
+		for _, ts := range records {
+			if now.Before(ts.Add(rotatePerIPWindow)) {
+				live = append(live, ts)
+			}
+		}
+		if len(live) == 0 {
+			delete(l.perIP, ip)
+		} else {
+			l.perIP[ip] = live
+		}
+	}
 }

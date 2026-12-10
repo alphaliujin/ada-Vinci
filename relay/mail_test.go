@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/base64"
+	"errors"
 	"mime"
 	"net"
 	"net/smtp"
@@ -392,6 +393,12 @@ func TestSMTPSenderAuthFailure(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "[REDACTED]") {
 		t.Fatalf("服务器回显密码时应掩码，实际: %v", err)
+	}
+	// 错误链也不能取回含明文密码的内层错误。
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		if strings.Contains(e.Error(), password) {
+			t.Fatalf("错误链中不得包含 SMTP 密码: %v", e)
+		}
 	}
 	srv.wait(t)
 	if srv.mailFrom != "" {

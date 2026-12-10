@@ -107,8 +107,10 @@ func (s *smtpSender) send(ctx context.Context, subject, body string) error {
 		addr := net.JoinHostPort(s.cfg.host, strconv.Itoa(s.cfg.port))
 		return maskPassword(fmt.Errorf("连接 SMTP 服务器 %s: %w", addr, err), s.cfg.password)
 	}
+	// QUIT 失败时 net/smtp 不会关闭底层 conn，所以统一在此兜底关闭；
+	// Quit 成功后再次 Close 无害。
+	defer client.Close()
 	if err := s.sendMessage(client, subject, body); err != nil {
-		client.Close()
 		return maskPassword(err, s.cfg.password)
 	}
 	// DATA 已收到 250，投递已成立；QUIT 失败不影响结果。
@@ -205,23 +207,18 @@ func mailConnDeadline(ctx context.Context) time.Time {
 	return deadline
 }
 
-// maskPassword 返回错误文本中密码被替换为 [REDACTED] 的错误；
-// 保留原始错误链用于 errors.Is/As。密码不会存入返回的错误对象。
+// maskPassword 返回错误文本中密码被替换为 [REDACTED] 的错误。
+// 返回的 maskedError 不实现 Unwrap：内层错误可能仍含明文密码，
+// 不能让 %+v 或未来的 unwrap 日志把它带出来；现有调用方也不需要 errors.Is/As。
 func maskPassword(err error, password string) error {
 	if err == nil || password == "" || !strings.Contains(err.Error(), password) {
 		return err
 	}
-	return &maskedError{
-		msg: strings.ReplaceAll(err.Error(), password, "[REDACTED]"),
-		err: err,
-	}
+	return &maskedError{msg: strings.ReplaceAll(err.Error(), password, "[REDACTED]")}
 }
 
 type maskedError struct {
 	msg string
-	err error
 }
 
 func (e *maskedError) Error() string { return e.msg }
-
-func (e *maskedError) Unwrap() error { return e.err }

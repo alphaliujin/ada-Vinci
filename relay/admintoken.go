@@ -123,6 +123,12 @@ func writeAdminTokenFile(path, token string) error {
 	if err := os.Rename(tmpName, path); err != nil {
 		return fmt.Errorf("替换 admin token 文件 %s: %w", path, err)
 	}
+	// Rename 已成功，尽力 fsync 目录让目录项本身落盘；失败忽略：
+	// 此时磁盘与内存已一致，向上报错反而会造成状态不同步，且部分平台不支持目录 Sync。
+	if dir, err := os.Open(filepath.Dir(path)); err == nil {
+		_ = dir.Sync()
+		_ = dir.Close()
+	}
 	return nil
 }
 

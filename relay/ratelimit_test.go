@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
@@ -98,6 +99,26 @@ func TestRotationLimiterBothLimitsBlockedUsesLaterRetry(t *testing.T) {
 	at := t0.Add(11 * time.Minute)
 	if ok, retry := l.allow(ip, at); ok || retry != 49*time.Minute {
 		t.Fatalf("双重受限 allow() = (%v, %v), want (false, 49m)", ok, retry)
+	}
+}
+
+// map 超过阈值后，allow 会顺带清扫所有窗口外的 bucket，防止一次性 IP 撑大内存。
+func TestRotationLimiterSweepsExpiredIPs(t *testing.T) {
+	t0 := rotationTestBase()
+	l := newRotationLimiter()
+
+	// 直接填充 >1024 个一次性 IP；走 allow 会受全局冷却限制无法快速铺满。
+	for i := 0; i < rotatePerIPMapLimit+1; i++ {
+		l.perIP[fmt.Sprintf("198.51.100.%d", i)] = []time.Time{t0}
+	}
+
+	// 推进到窗口之外，再 allow 一个全新 IP，触发清扫。
+	at := t0.Add(rotatePerIPWindow)
+	if ok, retry := l.allow("203.0.113.1", at); !ok || retry != 0 {
+		t.Fatalf("窗口外 allow() = (%v, %v), want (true, 0)", ok, retry)
+	}
+	if got := len(l.perIP); got > 2 {
+		t.Fatalf("清扫后 perIP 条目数 = %d, want <= 2", got)
 	}
 }
 
