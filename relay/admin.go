@@ -155,6 +155,9 @@ func (s *Server) registerAdminRoutes(mux *http.ServeMux, readOnly bool) {
 	mux.HandleFunc("GET /api/events", s.adminAuth(s.handleEvents))
 	if !readOnly {
 		mux.HandleFunc("POST /api/machines/{name}/kick", s.adminAuth(s.handleKick))
+		mux.HandleFunc("GET /api/tokens", s.adminAuth(s.handleTokensList))
+		mux.HandleFunc("POST /api/tokens", s.adminAuth(s.handleTokenCreate))
+		mux.HandleFunc("DELETE /api/tokens/{id}", s.adminAuth(s.handleTokenDelete))
 	}
 }
 

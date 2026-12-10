@@ -145,3 +145,56 @@ func TestAdminListenMustBeLoopback(t *testing.T) {
 		t.Fatalf("回环 IPv6 admin_listen 应通过: %v", err)
 	}
 }
+
+const validAppTokenYAML = `
+listen: ":443"
+tls:
+  mode: autocert
+  hosts: ["relay.example.com"]
+  cache_dir: "./acme"
+auth:
+  mode: app_token
+  admin_token: "admin-token-0123456789abcdef"
+  machines:
+    web-server: "machine-token-0123456789abcdef"
+`
+
+func TestLoadConfigAppTokenMode(t *testing.T) {
+	cfg, err := LoadConfig(writeCfg(t, validAppTokenYAML))
+	if err != nil {
+		t.Fatalf("app_token 模式不应要求 client_token: %v", err)
+	}
+	if cfg.Auth.Mode != AuthModeAppToken {
+		t.Fatalf("mode = %q, want %q", cfg.Auth.Mode, AuthModeAppToken)
+	}
+	if cfg.Auth.AppTokensFile != "app-tokens.json" {
+		t.Fatalf("默认 app_tokens_file = %q", cfg.Auth.AppTokensFile)
+	}
+}
+
+func TestLoadConfigStaticModeIsDefault(t *testing.T) {
+	cfg, err := LoadConfig(writeCfg(t, validAutocertYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Auth.Mode != AuthModeStatic {
+		t.Fatalf("未配置 mode 时应默认 static，得到 %q", cfg.Auth.Mode)
+	}
+}
+
+func TestLoadConfigRejectsUnknownAuthMode(t *testing.T) {
+	bad := strings.Replace(validAppTokenYAML, "mode: app_token", "mode: magic", 1)
+	_, err := LoadConfig(writeCfg(t, bad))
+	if err == nil || !strings.Contains(err.Error(), "auth.mode") {
+		t.Fatalf("未知 auth.mode 应被拒绝，实际: %v", err)
+	}
+}
+
+func TestLoadConfigStaticModeStillRequiresClientToken(t *testing.T) {
+	bad := strings.Replace(validAutocertYAML,
+		`  client_token: "client-token-0123456789abcdef"`+"\n", "", 1)
+	_, err := LoadConfig(writeCfg(t, bad))
+	if err == nil || !strings.Contains(err.Error(), "client_token") {
+		t.Fatalf("static 模式缺少 client_token 应被拒绝，实际: %v", err)
+	}
+}

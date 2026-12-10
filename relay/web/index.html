@@ -24,6 +24,10 @@ button.danger:hover { background: #4a2626; border-color: #7a3a3a; }
 #login form { background: #1b1f25; border: 1px solid #2a2f37; border-radius: 10px; padding: 24px; display: grid; gap: 12px; min-width: 320px; }
 #login input { font: inherit; padding: 8px 10px; background: #14161a; color: inherit; border: 1px solid #39404a; border-radius: 6px; }
 #login .err { color: #e06c6c; font-size: 12px; min-height: 1em; }
+input { font: inherit; padding: 6px 10px; background: #14161a; color: inherit; border: 1px solid #39404a; border-radius: 6px; }
+.row { display: flex; gap: 8px; margin-bottom: 10px; align-items: center; flex-wrap: wrap; }
+.once { background: #1d2a1d; border: 1px solid #3a5a3a; border-radius: 8px; padding: 10px; margin-bottom: 10px; word-break: break-all; }
+.once code { user-select: all; }
 </style>
 </head>
 <body>
@@ -34,6 +38,17 @@ button.danger:hover { background: #4a2626; border-color: #7a3a3a; }
 <main>
   <section><h2>被控（agents）</h2><div id="machines"></div></section>
   <section><h2>控制端（Controller）</h2><div id="clients"></div></section>
+  <section id="tokensSection" style="display:none">
+    <h2>控制端令牌（App Token）</h2>
+    <div class="sub" id="tokenLimit"></div>
+    <div class="row" style="margin-top:8px">
+      <input id="tokenLabel" placeholder="用途标签，例如 我的 Mac" maxlength="64">
+      <button id="tokenCreate">生成令牌</button>
+    </div>
+    <div class="once" id="tokenOnce" style="display:none"></div>
+    <div id="tokens"></div>
+    <div class="sub" style="margin-top:6px">把生成的令牌填入控制端「设置 → 一般 → 客户端令牌」；明文只显示一次，最多保存 100 个。</div>
+  </section>
 </main>
 <div id="login"><form id="loginForm">
   <h2>管理员登录</h2>
@@ -113,6 +128,79 @@ function connect() {
     renderClients(snap.clients || []);
   });
   es.onerror = () => { $("status").textContent = "重连中…"; };
+  loadTokens();
+}
+
+function fmtTime(s) {
+  if (!s) return "—";
+  const d = new Date(s);
+  return isNaN(d) ? "—" : d.toLocaleString();
+}
+
+async function loadTokens() {
+  const resp = await fetch("/api/tokens");
+  if (!resp.ok) { $("tokensSection").style.display = "none"; return; }
+  const data = await resp.json();
+  renderTokens(data.tokens || [], data.limit || 100);
+  $("tokensSection").style.display = "";
+}
+
+function renderTokens(ts, limit) {
+  $("tokenLimit").textContent = "已保存 " + ts.length + " / " + limit + " 个";
+  if (!ts.length) { $("tokens").innerHTML = '<div class="empty">尚未生成令牌</div>'; return; }
+  let h = "<table><tr><th>标签</th><th>创建</th><th>最近使用</th><th>次数</th><th>ID</th><th></th></tr>";
+  for (const tk of ts) {
+    h += "<tr>"
+      + "<td>" + esc(tk.label) + "</td>"
+      + "<td>" + esc(fmtTime(tk.created_at)) + "</td>"
+      + "<td>" + esc(fmtTime(tk.last_used_at)) + "</td>"
+      + "<td>" + tk.use_count + "</td>"
+      + '<td class="sub">' + esc(tk.id) + "</td>"
+      + '<td><button class="danger" data-del="' + esc(tk.id) + '">删除</button></td>'
+      + "</tr>";
+  }
+  $("tokens").innerHTML = h + "</table>";
+  for (const b of document.querySelectorAll("[data-del]")) {
+    b.addEventListener("click", () => deleteToken(b.dataset.del));
+  }
+}
+
+async function createToken() {
+  $("tokenOnce").style.display = "none";
+  const label = $("tokenLabel").value.trim();
+  const resp = await fetch("/api/tokens", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ label }),
+  });
+  if (resp.status === 409) {
+    alert("最多保存 100 个 token，请先删除不再使用的令牌");
+    return;
+  }
+  if (!resp.ok) {
+    alert("生成失败（HTTP " + resp.status + "）");
+    return;
+  }
+  const data = await resp.json();
+  $("tokenLabel").value = "";
+  const box = $("tokenOnce");
+  box.style.display = "";
+  box.innerHTML = "新令牌（只显示这一次，请立即复制到控制端）：<br><code>"
+    + esc(data.token) + "</code> ";
+  const copy = document.createElement("button");
+  copy.textContent = "复制";
+  copy.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(data.token); copy.textContent = "已复制"; }
+    catch { copy.textContent = "复制失败，请手动选择"; }
+  });
+  box.appendChild(copy);
+  await loadTokens();
+}
+
+async function deleteToken(id) {
+  if (!confirm("删除这个令牌？使用它的控制端将立即无法连接。")) return;
+  await fetch("/api/tokens/" + encodeURIComponent(id), { method: "DELETE" });
+  await loadTokens();
 }
 
 async function kick(name) {
@@ -141,6 +229,8 @@ $("logout").addEventListener("click", async () => {
   await fetch("/api/logout", { method: "POST" });
   location.reload();
 });
+
+$("tokenCreate").addEventListener("click", createToken);
 
 (async () => {
   const resp = await fetch("/api/machines");

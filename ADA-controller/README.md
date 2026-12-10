@@ -129,8 +129,10 @@ swift scripts/make-icon.swift
 
 1. **打开 App**。ad-hoc 自构建版本首次打开可能被 Gatekeeper 拦截，处理方式见下文
    「Gatekeeper 与自构建产物」。
-2. **填写 relay**（⌘, → 一般）：relay 地址（`ws://` 或 `wss://`）与 client token。
-   token 常驻系统钥匙串（service `com.ada-vinci.ADA-controller`，account
+2. **填写 relay**（⌘, → 一般）：relay 地址（`ws://` 或 `wss://`）与客户端令牌。
+   若 relay 使用 `auth.mode: app_token`，先在 relay 管理面「控制端令牌」生成一个
+   令牌再粘贴到这里；`static` 模式则填写服务器配置里的 `client_token`。
+   令牌常驻系统钥匙串（service `com.ada-vinci.ADA-controller`，account
    `client-token`），不会写入 `config.json`、日志或界面明文；会话启动时会写入
    权限 0600 的 helper 运行配置供随包 helper 使用（见下文数据目录）。可用
    「测试连接」验证。

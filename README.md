@@ -131,7 +131,12 @@ ada-vinci/
 
 ### relay/ —— ada-relay
 
-- 端点：`/agent`（机器 token）、`/client`（client token），均 `Authorization: Bearer`。
+- 端点：`/agent`（机器 token）、`/client`（client token 或管理面生成的 app token），均 `Authorization: Bearer`。
+- 控制端认证支持两种模式（`auth.mode`）：
+  - `static`（默认）：所有控制端共用一个静态 `client_token`；
+  - `app_token`：在本机管理面/仪表盘「控制端令牌」生成随机令牌（最多 100 个），
+    明文只在生成时显示一次，服务器只保存 SHA-256 摘要与使用记录；删除后立即失效。
+    控制端把令牌填入「设置 → 一般 → 客户端令牌」并保存在本机钥匙串。
 - 注册表按 `machineName` 路由；display identity 为「主机名（私网IP）」，重名追加 `-2/-3`。
 - 桥接层剥离 OPEN 的 `target`，在目标连接上重新分配通道 ID，双向泵字节并透传 WINDOW。
 - 管理面 `admin_listen`（默认 `127.0.0.1:8080`）提供列表/kick + SSE；公网 443 上复用同一套只读 API 与仪表盘（登录 cookie 会话）。
@@ -226,6 +231,13 @@ go run ./relay -config relay.yaml
 ```
 
 token 用 `openssl rand -hex 32` 生成，每台机器一个独立 token 登记在 `auth.machines`。
+
+控制端令牌二选一：
+
+- `auth.mode: static`：填写 `auth.client_token`，所有控制端共用；
+- `auth.mode: app_token`：访问本机管理面（默认 `http://127.0.0.1:8080`）的
+  「控制端令牌」区域生成令牌（最多 100 个），把明文填入控制端设置并保存。
+  服务器只在 `auth.app_tokens_file` 保存摘要；删除令牌后对应控制端立即无法连接。
 
 ### 2. 配置并启动 agent
 

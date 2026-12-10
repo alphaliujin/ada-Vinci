@@ -79,6 +79,11 @@ type Server struct {
 	notifyMu      sync.Mutex
 	notifyPending bool
 	sseTick       atomic.Int64 // SSE 周期快照间隔（纳秒；测试可调）
+
+	// app token 存储：app_token 模式下首次认证/管理请求时加载。
+	appTokensOnce sync.Once
+	appTokens     *appTokenStore
+	appTokensErr  error
 }
 
 func NewServer(cfg *Config, logger *slog.Logger) *Server {
@@ -160,13 +165,40 @@ func bearerToken(r *http.Request) string {
 	return strings.TrimSpace(h[len(prefix):])
 }
 
+// tokens 返回 app token 存储（首次调用时加载）；static 模式不会调用。
+func (s *Server) tokens() (*appTokenStore, error) {
+	s.appTokensOnce.Do(func() {
+		s.appTokens, s.appTokensErr = loadAppTokenStore(s.cfg.Auth.AppTokensFile)
+		if s.appTokensErr != nil {
+			s.log.Error("加载 app token 存储失败",
+				"path", s.cfg.Auth.AppTokensFile, "err", s.appTokensErr)
+		}
+	})
+	return s.appTokens, s.appTokensErr
+}
+
 // classify 按 token 判定角色与归属机器（常量时间比较，§2）。
 func (s *Server) classify(token string) (role, machineName string, ok bool) {
 	if token == "" {
 		return "", "", false
 	}
-	if constantTimeEqual(token, s.cfg.Auth.ClientToken) {
-		return roleClient, "", true
+	switch s.cfg.Auth.Mode {
+	case AuthModeAppToken:
+		// 仅接受管理面生成的 app token；静态 client_token 不再生效。
+		store, err := s.tokens()
+		if err != nil {
+			return "", "", false
+		}
+		if used, saveErr := store.authenticate(token); used {
+			if saveErr != nil {
+				s.log.Warn("app token 使用记录写入失败", "err", saveErr)
+			}
+			return roleClient, "", true
+		}
+	default:
+		if constantTimeEqual(token, s.cfg.Auth.ClientToken) {
+			return roleClient, "", true
+		}
 	}
 	for name, tok := range s.cfg.Auth.Machines {
 		if constantTimeEqual(token, tok) {

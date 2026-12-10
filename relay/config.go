@@ -37,6 +37,12 @@ const (
 	TLSModeOff      = "off"      // 明文，仅限本地开发
 )
 
+// 控制端认证模式。
+const (
+	AuthModeStatic   = "static"    // 单个静态 client_token（旧配置默认）
+	AuthModeAppToken = "app_token" // 管理面生成/撤销的 app token
+)
+
 // minTokenLen 高熵 token 的最小长度（gen 建议：openssl rand -hex 32）。
 const minTokenLen = 16
 
@@ -59,9 +65,12 @@ type TLSConfig struct {
 }
 
 type AuthConfig struct {
-	ClientToken string            `yaml:"client_token"`
-	AdminToken  string            `yaml:"admin_token"`
-	Machines    map[string]string `yaml:"machines"` // 机器名 → 设备 token
+	// Mode：static（默认，单 client_token）| app_token（管理面生成的多 token）。
+	Mode          string            `yaml:"mode"`
+	ClientToken   string            `yaml:"client_token"`
+	AdminToken    string            `yaml:"admin_token"`
+	AppTokensFile string            `yaml:"app_tokens_file"`
+	Machines      map[string]string `yaml:"machines"` // 机器名 → 设备 token
 }
 
 type LimitsConfig struct {
@@ -111,6 +120,12 @@ func LoadConfig(path string) (*Config, error) {
 
 // applyDefaults 仅对零值字段填默认。
 func (c *Config) applyDefaults() {
+	if c.Auth.Mode == "" {
+		c.Auth.Mode = AuthModeStatic
+	}
+	if c.Auth.Mode == AuthModeAppToken && c.Auth.AppTokensFile == "" {
+		c.Auth.AppTokensFile = "app-tokens.json"
+	}
 	if c.AdminListen == "" {
 		c.AdminListen = "127.0.0.1:8080"
 	}
@@ -165,8 +180,17 @@ func (c *Config) Validate() error {
 	default:
 		add("tls.mode 必须是 autocert | files | off，得到 %q", c.TLS.Mode)
 	}
-	if len(c.Auth.ClientToken) < minTokenLen {
-		add("auth.client_token 长度须 ≥ %d（openssl rand -hex 32）", minTokenLen)
+	switch c.Auth.Mode {
+	case AuthModeStatic:
+		if len(c.Auth.ClientToken) < minTokenLen {
+			add("auth.client_token 长度须 ≥ %d（openssl rand -hex 32）", minTokenLen)
+		}
+	case AuthModeAppToken:
+		if c.Auth.AppTokensFile == "" {
+			add("auth.app_tokens_file 不能为空（app_token 模式）")
+		}
+	default:
+		add("auth.mode 必须是 static | app_token，得到 %q", c.Auth.Mode)
 	}
 	if len(c.Auth.AdminToken) < minTokenLen {
 		add("auth.admin_token 长度须 ≥ %d（openssl rand -hex 32）", minTokenLen)

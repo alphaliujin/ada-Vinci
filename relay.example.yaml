@@ -12,8 +12,13 @@ tls:
   # key_file: /etc/ada-relay/key.pem
 
 auth:
-  client_token: "REPLACE_openssl_rand_hex_32"
+  # static：单个 client_token（旧行为，默认）；app_token：管理面生成/撤销的多个令牌。
+  mode: static
+  client_token: "REPLACE_openssl_rand_hex_32"   # static 模式必填；app_token 模式可留空
   admin_token: "REPLACE_openssl_rand_hex_32"
+  # app_token 模式的令牌存储（0600；最多 100 个；只存 SHA-256 摘要）。
+  # 未填写时默认相对工作目录的 app-tokens.json。
+  # app_tokens_file: /var/lib/ada-relay/app-tokens.json
   machines:
     web-server: "REPLACE_openssl_rand_hex_32"
     dev-mac: "REPLACE_openssl_rand_hex_32"

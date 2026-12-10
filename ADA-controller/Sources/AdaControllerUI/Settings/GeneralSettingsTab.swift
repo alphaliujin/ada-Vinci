@@ -64,7 +64,7 @@ struct GeneralSettingsTab: View {
                     SecureField("客户端令牌", text: $draft.tokenDraft,
                                 prompt: Text(draft.tokenPresent
                                              ? "已保存在钥匙串（输入新值可替换）"
-                                             : "未设置：粘贴客户端令牌"))
+                                             : "未设置：粘贴中转服务器生成的 app token"))
                         .textFieldStyle(.roundedBorder)
                         .onChange(of: draft.tokenDraft) { _, newValue in
                             // 只记录「用户输入过」；空输入不会删除已有 token。
@@ -109,6 +109,8 @@ struct GeneralSettingsTab: View {
     /// token 行的说明文字：区分「已在钥匙串」与「已导入待保存」两种状态。
     private var tokenHint: String {
         var text = "令牌只保存在系统钥匙串，绝不写入配置文件、日志或界面明文。"
+            + "app token 在中转服务器管理面生成（auth.mode: app_token）；"
+            + "static 模式仍使用 server 配置里的 client_token。"
         if draft.importedToken != nil {
             text += "已从导入结果获得令牌，点「保存」后写入钥匙串。"
         }
