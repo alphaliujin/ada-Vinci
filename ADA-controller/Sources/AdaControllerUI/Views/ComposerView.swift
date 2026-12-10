@@ -1,14 +1,10 @@
 // ComposerView.swift
-// 输入区：多行编辑器 + 发送/停止按钮 + 模型/effort/关注机器工具条（设计文档 §7.2）。
+// 输入区：多行编辑器 + 发送/停止按钮 + 状态说明（设计文档 §7.2）。
 //
 // 交互约定：
 // - 编辑器高度随行数在 1–8 行之间增长（按换行与近似折行估算）；
 // - 回车直接发送，⇧回车插入换行；输入法组字期间回车先确认候选词；
-// - 进程运行中额外显示停止按钮（interrupt）；
-// - 模型菜单：会话内即时切换（控制通道 set_model）；
-// - effort 菜单：标注「下一会话」，写入配置、下次启动生效；
-// - 关注机器：从当前会话的绑定列表选择，随用户消息写入 CLI；
-//   本机会话不显示可选主机，也不能指定远端机器；
+// - 进程运行中停止按钮为红色，空闲时灰色不可点（interrupt）；
 // - 进程非 running 时编辑器与发送禁用，下方以文案解释原因（不弹阻塞 alert）。
 //
 // 编辑器为何不用 SwiftUI TextEditor：TextEditor 把裸 Return 直接交给底层
@@ -25,21 +21,13 @@ struct ComposerView: View {
     @EnvironmentObject private var appState: AppState
     @Binding var draft: String
 
-    /// 可选模型（与 CLI 常见模型别名一致）。
-    private let modelOptions = ["sonnet", "opus", "haiku", "fable"]
-    /// effort 取值（与 ConfigStore.validate 允许的集合一致）。
-    private let effortOptions = ["low", "medium", "high", "xhigh", "max"]
-
     var body: some View {
         VStack(spacing: 8) {
             HStack(alignment: .bottom, spacing: 8) {
                 editor
                 actionButtons
             }
-            HStack(spacing: 12) {
-                modelMenu
-                effortMenu
-                focusMenu
+            HStack {
                 Spacer(minLength: 8)
                 explanation
             }
@@ -153,86 +141,6 @@ struct ComposerView: View {
             send()
         }
         return true
-    }
-
-    // MARK: - 工具条
-
-    private var modelMenu: some View {
-        Menu {
-            ForEach(modelOptions, id: \.self) { option in
-                Button {
-                    chat.setModel(option)
-                } label: {
-                    Label(option, systemImage: chat.model == option ? "checkmark" : "circle")
-                }
-            }
-        } label: {
-            Label(chat.model ?? "默认模型", systemImage: "cpu")
-                .font(.caption)
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .disabled(!chat.state.isRunning)
-        .help("会话内即时切换模型")
-    }
-
-    private var effortMenu: some View {
-        Menu {
-            Button {
-                appState.setEffortForNextSession(nil)
-            } label: {
-                Label("默认", systemImage: appState.config.effort == nil ? "checkmark" : "circle")
-            }
-            Divider()
-            ForEach(effortOptions, id: \.self) { option in
-                Button {
-                    appState.setEffortForNextSession(option)
-                } label: {
-                    Label(option,
-                          systemImage: appState.config.effort == option ? "checkmark" : "circle")
-                }
-            }
-        } label: {
-            Label("下一会话：\(appState.config.effort ?? "默认")", systemImage: "speedometer")
-                .font(.caption)
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .help("思考强度仅对下一会话生效")
-    }
-
-    @ViewBuilder
-    private var focusMenu: some View {
-        let machines = MachineNames.normalized(appState.activeSession?.boundMachines ?? [])
-        if machines.isEmpty {
-            Label("本机会话", systemImage: "laptopcomputer")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .help("本会话未绑定被控机器，不能操作远端主机")
-        } else {
-            Menu {
-                Button {
-                    chat.setFocusMachine(nil)
-                } label: {
-                    Label("自动判断", systemImage: chat.focusMachine == nil ? "checkmark" : "circle")
-                }
-                Divider()
-                ForEach(machines, id: \.self) { machine in
-                    Button {
-                        chat.setFocusMachine(machine)
-                    } label: {
-                        Label(machine,
-                              systemImage: chat.focusMachine == machine ? "checkmark" : "circle")
-                    }
-                }
-            } label: {
-                Label("关注机器：\(chat.focusMachine ?? "自动")", systemImage: "desktopcomputer")
-                    .font(.caption)
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help("在当前消息里提示 Claude 关注的目标机器（仅限已绑定的主机）")
-        }
     }
 
     /// 进程不可发送时的解释文案（running 时留空）。
