@@ -104,6 +104,8 @@ struct DirectActionApprovalSheet: View {
     let onAllow: () -> Void
     let onDeny: () -> Void
 
+    @State private var submitted = false
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
@@ -140,14 +142,20 @@ struct DirectActionApprovalSheet: View {
             HStack(spacing: 10) {
                 Spacer()
                 Button("拒绝", role: .cancel) {
+                    guard !submitted else { return }
+                    submitted = true
                     onDeny()
                 }
                 .keyboardShortcut(.defaultAction)
+                .disabled(submitted)
                 .accessibilityIdentifier("direct-deny-button")
                 Button("允许这一次") {
+                    guard !submitted else { return }
+                    submitted = true
                     onAllow()
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(submitted)
                 .accessibilityIdentifier("direct-approve-button")
             }
         }

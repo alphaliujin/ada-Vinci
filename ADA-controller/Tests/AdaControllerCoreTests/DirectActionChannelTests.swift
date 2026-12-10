@@ -225,6 +225,31 @@ final class DirectActionChannelTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
+    /// CLI 重试同一操作（或用户重复点击）时，相同目标+工具+参数只应审批一次、执行一次。
+    func testIdenticalConcurrentCallsShareOneApprovalAndExecution() async throws {
+        let fixture = try await makeFixture()
+        let first = call(fixture, token: UUID())
+        let second = call(fixture, token: UUID())
+
+        let requestValue = await waitForRequest(fixture.approval)
+        let request = try XCTUnwrap(requestValue)
+        // 给第二个连接到达并命中签名去重的时间。
+        try? await Task.sleep(for: .milliseconds(100))
+        let stillOne = await fixture.approval.currentRequest()
+        XCTAssertEqual(stillOne?.id, request.id, "相同操作不应生成第二个审批请求")
+
+        _ = await fixture.approval.approveOnce(requestID: request.id)
+        let firstResult = try await first.value
+        let secondResult = try await second.value
+        XCTAssertEqual(firstResult, secondResult, "重复请求应共享同一次执行结果")
+        let count = await fixture.executor.count()
+        XCTAssertEqual(count, 1, "相同操作只能执行一次")
+
+        await fixture.server.stop()
+        await fixture.approval.endSession(fixture.sessionID)
+        try? FileManager.default.removeItem(at: fixture.socketDirectory)
+    }
+
     /// 删除机器后，即使会话仍在运行也必须立即拒绝后续申请。
     func testInvalidatedMachineIsRejectedAfterDeletion() async throws {
         let fixture = try await makeFixture()

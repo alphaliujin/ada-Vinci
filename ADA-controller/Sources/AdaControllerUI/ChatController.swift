@@ -514,13 +514,18 @@ public final class ChatController: ObservableObject {
     // MARK: - 直连审批
 
     /// 用户允许一次直连操作；UI 只回传请求 ID，参数由门闩冻结。
+    /// 先本地关闭 sheet，避免等待后端执行完才消失。
     public func approveDirectAction(requestID: UUID) {
+        directActionRequest = nil
         guard let approval = directApproval else { return }
         Task { _ = await approval.approveOnce(requestID: requestID) }
     }
 
     /// 用户拒绝（或关闭审批界面）一次直连操作。
     public func denyDirectAction(requestID: UUID, reason: String = "用户拒绝") {
+        if directActionRequest?.id == requestID {
+            directActionRequest = nil
+        }
         guard let approval = directApproval else { return }
         Task { await approval.deny(requestID: requestID, reason: reason) }
     }

@@ -104,8 +104,16 @@ public actor DirectActionServer {
     private var acceptTask: Task<Void, Never>?
     private var openFDs: Set<Int32> = []
     /// 已批准、正在执行的操作：取消消息/关闭会话时可终止本地 ssh。
-    private var executing: [UUID: Task<Data, Error>] = [:]
+    private var executing: [UUID: Task<ExecutionOutcome, Never>] = [:]
+    /// 相同「机器+工具+规范化参数」的在飞执行：CLI 重试或重复点击共享同一次执行。
+    private var inFlightBySignature: [String: Task<ExecutionOutcome, Never>] = [:]
     private var stopped = false
+
+    /// 一次直连操作的最终结果（成功 JSON 或错误文案）。
+    private struct ExecutionOutcome: Sendable {
+        let result: Data?
+        let message: String?
+    }
 
     public init(socketPath: String,
                 sessionID: UUID,
@@ -241,46 +249,78 @@ public actor DirectActionServer {
         let arguments = (object["arguments"] as? [String: Any]) ?? [:]
         let argumentsData = (try? JSONSerialization.data(withJSONObject: arguments)) ?? Data("{}".utf8)
 
-        let outcome = await approval.submit(sessionID: sessionID,
-                                            machineID: machine.id,
-                                            machineName: machine.name,
-                                            tool: tool,
-                                            arguments: argumentsData,
-                                            requestID: requestID)
-        switch outcome {
-        case .denied(let reason):
-            try? await SocketLineIO.writeAsync(fd: fd,
-                                               object: ["id": idString, "ok": false,
-                                                        "message": reason])
-        case .allowed(let action):
-            // 执行前再次确认 UUID 仍有效。
-            guard let current = machineProvider(action.machineID),
-                  current.id == action.machineID else {
-                try? await SocketLineIO.writeAsync(fd: fd, object: [
-                    "id": idString, "ok": false, "message": "机器已被删除，拒绝执行",
-                ])
-                return
-            }
-            do {
-                let execution = Task { try await executor.execute(action) }
-                executing[requestID] = execution
-                defer { executing.removeValue(forKey: requestID) }
-                let resultData = try await execution.value
-                let resultObject = (try? JSONSerialization.jsonObject(with: resultData)) ?? [:]
-                try? await SocketLineIO.writeAsync(fd: fd, object: [
-                    "id": idString, "ok": true, "result": resultObject,
-                ])
-            } catch is CancellationError {
-                try? await SocketLineIO.writeAsync(fd: fd, object: [
-                    "id": idString, "ok": false, "message": "操作已取消",
-                ])
-            } catch {
-                try? await SocketLineIO.writeAsync(fd: fd, object: [
-                    "id": idString, "ok": false,
-                    "message": error.localizedDescription,
-                ])
+        let signature = Self.signature(machineID: machine.id, tool: tool,
+                                       arguments: argumentsData)
+        if let shared = inFlightBySignature[signature] {
+            // 相同操作正在审批/执行：共享结果，不再生成第二个审批或第二次执行。
+            executing[requestID] = shared
+            let outcome = await shared.value
+            executing.removeValue(forKey: requestID)
+            await respond(outcome, idString: idString, fd: fd)
+            return
+        }
+
+        let task = Task<ExecutionOutcome, Never> { [approval, executor, machineProvider] in
+            let outcome = await approval.submit(sessionID: sessionID,
+                                                machineID: machine.id,
+                                                machineName: machine.name,
+                                                tool: tool,
+                                                arguments: argumentsData,
+                                                requestID: requestID)
+            switch outcome {
+            case .denied(let reason):
+                return ExecutionOutcome(result: nil, message: reason)
+            case .allowed(let action):
+                // 执行前再次确认 UUID 仍有效。
+                guard let current = machineProvider(action.machineID),
+                      current.id == action.machineID else {
+                    return ExecutionOutcome(result: nil, message: "机器已被删除，拒绝执行")
+                }
+                do {
+                    let data = try await executor.execute(action)
+                    return ExecutionOutcome(result: data, message: nil)
+                } catch is CancellationError {
+                    return ExecutionOutcome(result: nil, message: "操作已取消")
+                } catch {
+                    return ExecutionOutcome(result: nil,
+                                           message: error.localizedDescription)
+                }
             }
         }
+        inFlightBySignature[signature] = task
+        executing[requestID] = task
+        let outcome = await task.value
+        inFlightBySignature.removeValue(forKey: signature)
+        executing.removeValue(forKey: requestID)
+        await respond(outcome, idString: idString, fd: fd)
+    }
+
+    private func respond(_ outcome: ExecutionOutcome, idString: String, fd: Int32) async {
+        if let resultData = outcome.result {
+            let resultObject = (try? JSONSerialization.jsonObject(with: resultData)) ?? [:]
+            try? await SocketLineIO.writeAsync(fd: fd, object: [
+                "id": idString, "ok": true, "result": resultObject,
+            ])
+        } else {
+            try? await SocketLineIO.writeAsync(fd: fd, object: [
+                "id": idString, "ok": false,
+                "message": outcome.message ?? "工具调用失败",
+            ])
+        }
+    }
+
+    /// 规范化参数（键排序）后再生成签名，保证同一请求的 JSON 顺序差异不影响去重。
+    private static func signature(machineID: UUID, tool: String, arguments: Data) -> String {
+        let canonical: Data
+        if let object = try? JSONSerialization.jsonObject(with: arguments),
+           let sorted = try? JSONSerialization.data(withJSONObject: object,
+                                                    options: [.sortedKeys]) {
+            canonical = sorted
+        } else {
+            canonical = arguments
+        }
+        return machineID.uuidString.lowercased() + "|" + tool + "|"
+            + canonical.base64EncodedString()
     }
 }
 
