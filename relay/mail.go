@@ -126,7 +126,8 @@ func (s *smtpSender) connect(ctx context.Context) (*smtp.Client, error) {
 
 // sendMessage 在已建立的会话上完成认证与投递。
 func (s *smtpSender) sendMessage(client *smtp.Client, from, to, subject, body string) error {
-	if err := client.Auth(smtp.PlainAuth("", s.cfg.username, s.cfg.password, s.cfg.host)); err != nil {
+	auth := &autoAuth{host: s.cfg.host, username: s.cfg.username, password: s.cfg.password}
+	if err := client.Auth(auth); err != nil {
 		return fmt.Errorf("SMTP 认证失败: %w", err)
 	}
 	if err := client.Mail(from); err != nil {
@@ -147,6 +148,61 @@ func (s *smtpSender) sendMessage(client *smtp.Client, from, to, subject, body st
 		return fmt.Errorf("SMTP 结束 DATA 失败: %w", err)
 	}
 	return nil
+}
+
+// loginAuth 实现 SMTP AUTH LOGIN（企业邮箱常仅通告该机制，标准库未内置）。
+// Start 只返回机制名；Next 按内部步骤依次返回用户名、密码，不依赖挑战文本
+// （各服务器提示可不同）。额外挑战返回错误，错误文本不含凭据。
+type loginAuth struct {
+	username string
+	password string
+	step     int
+}
+
+func (a *loginAuth) Start(*smtp.ServerInfo) (string, []byte, error) {
+	return "LOGIN", nil, nil
+}
+
+func (a *loginAuth) Next(_ []byte, more bool) ([]byte, error) {
+	if !more {
+		return nil, nil
+	}
+	a.step++
+	switch a.step {
+	case 1:
+		return []byte(a.username), nil
+	case 2:
+		return []byte(a.password), nil
+	default:
+		return nil, fmt.Errorf("SMTP AUTH LOGIN: 服务器发起了意外的额外挑战")
+	}
+}
+
+// autoAuth 按服务器 EHLO 通告的 AUTH 机制选择认证方式：
+// 含 LOGIN 时使用 loginAuth，否则回退到 smtp.PlainAuth。
+type autoAuth struct {
+	host     string
+	username string
+	password string
+	auth     smtp.Auth
+}
+
+func (a *autoAuth) Start(server *smtp.ServerInfo) (string, []byte, error) {
+	for _, mech := range server.Auth {
+		if strings.EqualFold(mech, "LOGIN") {
+			a.auth = &loginAuth{username: a.username, password: a.password}
+			return a.auth.Start(server)
+		}
+	}
+	a.auth = smtp.PlainAuth("", a.username, a.password, a.host)
+	return a.auth.Start(server)
+}
+
+func (a *autoAuth) Next(fromServer []byte, more bool) ([]byte, error) {
+	if a.auth == nil {
+		return nil, fmt.Errorf("SMTP AUTH: 未选择认证机制（Start 未被调用）")
+	}
+	return a.auth.Next(fromServer, more)
 }
 
 // dialTLS 建立生产连接：465 隐式 TLS，587 STARTTLS；最低 TLS 1.2。

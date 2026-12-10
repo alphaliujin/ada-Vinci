@@ -161,12 +161,16 @@ func TestLoadMailSenderRejectsEmptyPassword(t *testing.T) {
 
 // fakeSMTPServer 是单连接的假 SMTP 服务器：按行读取命令并返回固定响应，
 // DATA 后收集正文直到单独的 "." 行。记录 AUTH/MAIL FROM/RCPT TO/DATA 内容。
+// login 为 true 时只通告 AUTH LOGIN，否则只通告 AUTH PLAIN。
 type fakeSMTPServer struct {
 	ln       net.Listener
 	failAuth bool
+	login    bool
 	done     chan struct{}
 
 	auth     string
+	authUser string
+	authPass string
 	mailFrom string
 	rcptTo   string
 	data     string
@@ -175,11 +179,16 @@ type fakeSMTPServer struct {
 
 func startFakeSMTPServer(t *testing.T, failAuth bool) *fakeSMTPServer {
 	t.Helper()
+	return startFakeSMTPServerMode(t, failAuth, false)
+}
+
+func startFakeSMTPServerMode(t *testing.T, failAuth, login bool) *fakeSMTPServer {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("启动假 SMTP 服务器: %v", err)
 	}
-	s := &fakeSMTPServer{ln: ln, failAuth: failAuth, done: make(chan struct{})}
+	s := &fakeSMTPServer{ln: ln, failAuth: failAuth, login: login, done: make(chan struct{})}
 	go s.serve()
 	t.Cleanup(func() { ln.Close() })
 	return s
@@ -253,10 +262,41 @@ func (s *fakeSMTPServer) serve() {
 		cmd, rest, _ := strings.Cut(line, " ")
 		switch strings.ToUpper(cmd) {
 		case "EHLO", "HELO":
-			bw.WriteString("250-fake ESMTP\r\n250-AUTH PLAIN\r\n250 HELP\r\n")
+			if s.login {
+				bw.WriteString("250-fake ESMTP\r\n250-AUTH LOGIN\r\n250 HELP\r\n")
+			} else {
+				bw.WriteString("250-fake ESMTP\r\n250-AUTH PLAIN\r\n250 HELP\r\n")
+			}
 			bw.Flush()
 		case "AUTH":
 			s.auth = rest
+			if s.login {
+				if !strings.EqualFold(rest, "LOGIN") {
+					// 只通告 LOGIN 的服务器对 PLAIN 也回用户名挑战，
+					// 与生产环境一致，复现 PlainAuth 的 unexpected server challenge。
+					write("334 VXNlcm5hbWU6")
+					continue
+				}
+				write("334 VXNlcm5hbWU6")
+				userLine, err := readFakeSMTPLine(br)
+				if err != nil {
+					return
+				}
+				s.authUser = decodeBase64OrEmpty(userLine)
+				write("334 UGFzc3dvcmQ6")
+				passLine, err := readFakeSMTPLine(br)
+				if err != nil {
+					return
+				}
+				s.authPass = decodeBase64OrEmpty(passLine)
+				if s.failAuth {
+					// 模拟 535 响应回显密码，验证客户端掩码。
+					write("535 5.7.8 Authentication failed for password " + s.authPass)
+				} else {
+					write("235 2.7.0 Authentication successful")
+				}
+				continue
+			}
 			if s.failAuth {
 				// 模拟异常/恶意服务器在 535 响应里回显密码，验证客户端掩码。
 				write("535 5.7.8 Authentication failed for password " + authPasswordFromCommand(rest))
@@ -299,6 +339,24 @@ func authPasswordFromCommand(cmd string) string {
 		return ""
 	}
 	return chunks[2]
+}
+
+// readFakeSMTPLine 读取一行并去掉 CRLF，供 AUTH LOGIN 的多轮挑战使用。
+func readFakeSMTPLine(br *bufio.Reader) (string, error) {
+	line, err := br.ReadString('\n')
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimRight(line, "\r\n"), nil
+}
+
+// decodeBase64OrEmpty 解码 AUTH LOGIN 的凭据行；测试场景不做严格校验。
+func decodeBase64OrEmpty(s string) string {
+	raw, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
 }
 
 func TestSMTPSenderDelivers(t *testing.T) {
@@ -389,6 +447,105 @@ func TestSMTPSenderAuthFailure(t *testing.T) {
 		t.Fatalf("服务器回显密码时应掩码，实际: %v", err)
 	}
 	// 错误链也不能取回含明文密码的内层错误。
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		if strings.Contains(e.Error(), password) {
+			t.Fatalf("错误链中不得包含 SMTP 密码: %v", e)
+		}
+	}
+	srv.wait(t)
+	if srv.mailFrom != "" {
+		t.Fatalf("认证失败后不应发送 MAIL，得到 %q", srv.mailFrom)
+	}
+}
+
+// TestSMTPSenderLoginAuth 验证服务器只通告 AUTH LOGIN 时能完成认证与投递。
+func TestSMTPSenderLoginAuth(t *testing.T) {
+	const (
+		user     = "mailer@example.com"
+		password = "s3cret-smtp-pass"
+		from     = "relay@example.com"
+		to       = "admin@example.com"
+	)
+	srv := startFakeSMTPServerMode(t, false, true)
+	sender := &smtpSender{
+		cfg: smtpMailConfig{
+			host:     "127.0.0.1",
+			port:     587,
+			username: user,
+			password: password,
+		},
+		dial: srv.dial,
+	}
+	body := "你的 ada-relay 管理员令牌：\r\n\r\n" + mailTestToken + "\r\n"
+	if err := sender.send(context.Background(), from, to, "ada-relay 管理员令牌", body); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	srv.wait(t)
+
+	if got, want := srv.auth, "LOGIN"; got != want {
+		t.Fatalf("AUTH 机制 = %q, want %q（服务器只通告 LOGIN）", got, want)
+	}
+	if srv.authUser != user {
+		t.Fatalf("AUTH LOGIN 用户名 = %q, want %q", srv.authUser, user)
+	}
+	if srv.authPass != password {
+		t.Fatalf("AUTH LOGIN 密码 = %q, want %q", srv.authPass, password)
+	}
+
+	verbs := make([]string, 0, len(srv.commands))
+	for _, line := range srv.commands {
+		verb, _, _ := strings.Cut(line, " ")
+		verbs = append(verbs, strings.ToUpper(verb))
+	}
+	if got, want := strings.Join(verbs, ","), "EHLO,AUTH,MAIL,RCPT,DATA,QUIT"; got != want {
+		t.Fatalf("SMTP 命令序列 = %s, want %s", got, want)
+	}
+
+	if want := "FROM:<" + from + ">"; srv.mailFrom != want {
+		t.Fatalf("MAIL 命令 = %q, want %q", srv.mailFrom, want)
+	}
+	if want := "TO:<" + to + ">"; srv.rcptTo != want {
+		t.Fatalf("RCPT 命令 = %q, want %q", srv.rcptTo, want)
+	}
+	for _, want := range []string{
+		"From: " + from,
+		"To: " + to,
+		"Subject: =?utf-8?q?",
+		"Content-Transfer-Encoding: 8bit",
+		mailTestToken,
+	} {
+		if !strings.Contains(srv.data, want) {
+			t.Fatalf("DATA 内容缺少 %q，实际:\n%s", want, srv.data)
+		}
+	}
+	if strings.Contains(srv.data, password) {
+		t.Fatal("邮件内容不得包含 SMTP 密码")
+	}
+}
+
+// TestSMTPSenderLoginAuthFailure 验证 LOGIN 认证失败且服务器回显密码时仍会掩码。
+func TestSMTPSenderLoginAuthFailure(t *testing.T) {
+	const password = "wrong-smtp-password"
+	srv := startFakeSMTPServerMode(t, true, true)
+	sender := &smtpSender{
+		cfg: smtpMailConfig{
+			host:     "127.0.0.1",
+			port:     587,
+			username: "mailer@example.com",
+			password: password,
+		},
+		dial: srv.dial,
+	}
+	err := sender.send(context.Background(), "relay@example.com", "admin@example.com", "ada-relay 管理员令牌", mailTestToken)
+	if err == nil {
+		t.Fatal("服务器拒绝 LOGIN 认证时 send 应返回错误")
+	}
+	if strings.Contains(err.Error(), password) {
+		t.Fatalf("错误信息不得包含 SMTP 密码: %v", err)
+	}
+	if !strings.Contains(err.Error(), "[REDACTED]") {
+		t.Fatalf("服务器回显密码时应掩码，实际: %v", err)
+	}
 	for e := err; e != nil; e = errors.Unwrap(e) {
 		if strings.Contains(e.Error(), password) {
 			t.Fatalf("错误链中不得包含 SMTP 密码: %v", e)
