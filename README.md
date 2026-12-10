@@ -69,7 +69,7 @@ ada-vinci/
 │   ├── registry.go              #   机器注册表（在线状态、心跳、流量）
 │   ├── identity.go              #   展示标识：主机名（私网IP）
 │   ├── admin.go / sse.go        #   管理 API（仅回环）与 SSE 事件流
-│   ├── web.go + web/index.html  #   内嵌 Web 仪表盘（go:embed，公网只读挂载）
+│   ├── web.go + web/index.html  #   内嵌 Web 仪表盘（go:embed，公网可读 + 令牌管理）
 │   ├── config.go                #   YAML 配置加载与校验（权限过宽拒绝启动）
 │   └── *_test.go                #   单元/集成测试；swift_interop_test.go 为 Go↔Swift e2e
 │
@@ -134,12 +134,12 @@ ada-vinci/
 - 端点：`/agent`（机器 token）、`/client`（client token 或管理面生成的 app token），均 `Authorization: Bearer`。
 - 控制端认证支持两种模式（`auth.mode`）：
   - `static`（默认）：所有控制端共用一个静态 `client_token`；
-  - `app_token`：在本机管理面/仪表盘「控制端令牌」生成随机令牌（最多 100 个），
+  - `app_token`：在管理面或公网仪表盘「控制端令牌」生成随机令牌（最多 100 个），
     明文只在生成时显示一次，服务器只保存 SHA-256 摘要与使用记录；删除后立即失效。
     控制端把令牌填入「设置 → 一般 → 客户端令牌」并保存在本机钥匙串。
 - 注册表按 `machineName` 路由；display identity 为「主机名（私网IP）」，重名追加 `-2/-3`。
 - 桥接层剥离 OPEN 的 `target`，在目标连接上重新分配通道 ID，双向泵字节并透传 WINDOW。
-- 管理面 `admin_listen`（默认 `127.0.0.1:8080`）提供列表/kick + SSE；公网 443 上复用同一套只读 API 与仪表盘（登录 cookie 会话）。
+- 管理面 `admin_listen`（默认 `127.0.0.1:8080`）提供列表/kick + SSE；公网 443 上复用列表 API 与仪表盘（登录 cookie 会话），并开放控制端令牌管理，踢人仍仅限本机。
 
 ### agent/ —— 远端 agent
 
@@ -235,9 +235,10 @@ token 用 `openssl rand -hex 32` 生成，每台机器一个独立 token 登记�
 控制端令牌二选一：
 
 - `auth.mode: static`：填写 `auth.client_token`，所有控制端共用；
-- `auth.mode: app_token`：访问本机管理面（默认 `http://127.0.0.1:8080`）的
-  「控制端令牌」区域生成令牌（最多 100 个），把明文填入控制端设置并保存。
-  服务器只在 `auth.app_tokens_file` 保存摘要；删除令牌后对应控制端立即无法连接。
+- `auth.mode: app_token`：访问仪表盘（`https://relay.zaowu.team/` 或本机
+  `http://127.0.0.1:8080`）的「控制端令牌」区域生成令牌（最多 100 个），把明文
+  填入控制端设置并保存。服务器只在 `auth.app_tokens_file` 保存摘要；删除令牌后
+  对应控制端立即无法连接。
 
 ### 2. 配置并启动 agent
 
@@ -277,7 +278,7 @@ ADA-controller：打开 App，在设置中填入 relay 地址与 client token，
 
 ## 项目状态
 
-- relay 已部署生产（`wss://relay.zaowu.team`），公网只读仪表盘 + 本机管理面在线。
+- relay 已部署生产（`wss://relay.zaowu.team`），公网仪表盘（列表只读 + 令牌管理）与本机管理面在线。
 - P0–P5 完成：协议、relay、Win/Linux agent、AdaCore 互操作、agent-mac.app、AdaLocal.app。
 - P6 验收：macOS 与 Windows 真机已通过；Linux 独立远端复验待硬件。
 - ADA-controller v0.1.0 完成（179 个单测），真实 GUI/relay 往返与公证待人工验收。

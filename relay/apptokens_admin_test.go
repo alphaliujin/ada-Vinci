@@ -173,3 +173,41 @@ func TestAdminTokenBadRequest(t *testing.T) {
 		t.Fatalf("坏 JSON = %d, want 400", resp.StatusCode)
 	}
 }
+
+// 公网只读仪表盘也必须能管理控制端令牌（仍需 admin 鉴权）；踢人仍仅限本机。
+func TestPublicDashboardTokenManagement(t *testing.T) {
+	r := startAppTokenRelay(t)
+
+	resp, _ := publicReq(t, r, http.MethodGet, "/api/tokens", "", nil, "")
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("公网未鉴权列表 = %d, want 401", resp.StatusCode)
+	}
+	resp, body := publicReq(t, r, http.MethodPost, "/api/tokens", testAdminToken, nil,
+		`{"label":"公网生成"}`)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("公网生成 = %d, want 201（%s）", resp.StatusCode, body)
+	}
+	var created struct {
+		Token string `json:"token"`
+		ID    string `json:"id"`
+	}
+	if err := json.Unmarshal(body, &created); err != nil || created.Token == "" {
+		t.Fatalf("公网生成响应非法: %v（%s）", err, body)
+	}
+	resp, _ = publicReq(t, r, http.MethodGet, "/api/tokens", testAdminToken, nil, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("公网列表 = %d, want 200", resp.StatusCode)
+	}
+	resp, _ = publicReq(t, r, http.MethodDelete, "/api/tokens/"+created.ID,
+		testAdminToken, nil, "")
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("公网删除 = %d, want 204", resp.StatusCode)
+	}
+
+	// 踢人仍只在管理面。
+	resp, _ = publicReq(t, r, http.MethodPost,
+		"/api/machines/"+testMachineName+"/kick", testAdminToken, nil, "")
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("公网踢人 = %d, want 404", resp.StatusCode)
+	}
+}

@@ -155,10 +155,11 @@ func (s *Server) registerAdminRoutes(mux *http.ServeMux, readOnly bool) {
 	mux.HandleFunc("GET /api/events", s.adminAuth(s.handleEvents))
 	if !readOnly {
 		mux.HandleFunc("POST /api/machines/{name}/kick", s.adminAuth(s.handleKick))
-		mux.HandleFunc("GET /api/tokens", s.adminAuth(s.handleTokensList))
-		mux.HandleFunc("POST /api/tokens", s.adminAuth(s.handleTokenCreate))
-		mux.HandleFunc("DELETE /api/tokens/{id}", s.adminAuth(s.handleTokenDelete))
 	}
+	// 令牌管理在公网只读仪表盘也开放（仍须 admin token/login）；公网无踢人。
+	mux.HandleFunc("GET /api/tokens", s.adminAuth(s.handleTokensList))
+	mux.HandleFunc("POST /api/tokens", s.adminAuth(s.handleTokenCreate))
+	mux.HandleFunc("DELETE /api/tokens/{id}", s.adminAuth(s.handleTokenDelete))
 }
 
 // AdminHandler 本机管理面路由（全量，含 kick）。
