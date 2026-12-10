@@ -221,14 +221,16 @@ struct GeneralSettingsTab: View {
                 HStack(spacing: 14) {
                     Text("权限模式")
                         .foregroundStyle(.secondary)
-                    Text("auto（固定）")
+                    Text("bypassPermissions（固定）")
                         .font(.system(.body, design: .monospaced))
+                        .foregroundStyle(.orange)
                     Spacer()
                 }
-                Text("控制端调用 Claude CLI 一律使用 auto 模式：由 CLI 自身的安全判定"
-                     + "自动批准常规操作；直连机器的工具调用仍会在 App 内逐次确认。")
+                Text("控制端调用 Claude CLI 一律使用 bypassPermissions：本机工具全部"
+                     + "自动放行、不再弹出确认；直连机器的工具调用仍会在 App 内逐次确认。"
+                     + "请仅在受控环境中使用。")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
 
                 Divider()

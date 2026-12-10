@@ -60,7 +60,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var effort: String?
     /// 自定义 agent 名称（claude --agent）；nil 表示使用 CLI 默认或用户设置。
     public var agent: String?
-    /// 权限模式；控制端调用 CLI 时固定使用 auto（此字段保留兼容旧配置）。
+    /// 权限模式；控制端调用 CLI 时固定使用 bypassPermissions（此字段保留兼容旧配置）。
     public var permissionMode: PermissionMode
     /// 远程 MCP 工具是否逐次要求确认；默认 false（自动放行）。
     public var remoteToolsRequireApproval: Bool
@@ -82,7 +82,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
                 model: String? = nil,
                 effort: String? = nil,
                 agent: String? = nil,
-                permissionMode: PermissionMode = .auto,
+                permissionMode: PermissionMode = .bypass,
                 remoteToolsRequireApproval: Bool = false,
                 environment: [String: String] = [:],
                 customSystemPrompt: String? = nil,
@@ -128,7 +128,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         effort = try container.decodeIfPresent(String.self, forKey: .effort)
         agent = try container.decodeIfPresent(String.self, forKey: .agent)
         permissionMode = try container.decodeIfPresent(PermissionMode.self,
-                                                       forKey: .permissionMode) ?? .auto
+                                                       forKey: .permissionMode) ?? .bypass
         remoteToolsRequireApproval = try container.decodeIfPresent(
             Bool.self, forKey: .remoteToolsRequireApproval) ?? false
         let environmentKeys = try container.decodeIfPresent([String].self,

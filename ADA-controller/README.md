@@ -20,8 +20,8 @@ Universal 二进制）。它通过 ada-relay 监控被控机器状态，并在�
   Claude 通过 `--mcp-config` 加载；helper 自己再维持一条独立的 relay 连接执行工具调用。
 - 直连机器：侧栏「直连被控机」可用 SSH 直连 Linux/macOS 主机，状态与工具调用都
   不经过 relay；每次直连工具操作都在 App 内逐次确认，helper 不持有 SSH 凭据。
-- 权限：Claude 的 `can_use_tool` 请求经 stdio 控制通道回到 App，弹原生确认框；
-  超时、撤回、未知输入一律按拒绝处理（fail closed）。
+- 权限：控制端固定以 `bypassPermissions` 启动 Claude CLI（本机工具全部自动放行）；
+  直连机器的每次工具调用仍在 App 内逐次确认，超时/撤回按拒绝处理。
 
 ## 架构
 
@@ -138,9 +138,10 @@ swift scripts/make-icon.swift
    路径、登录 shell）；也可填写显式路径。「检查登录状态」运行 `claude auth status`。
    未登录时可在终端运行 `claude` 完成登录，或在设置 → 高级里配置
    `ANTHROPIC_API_KEY` 等环境变量（值只进钥匙串，`config.json` 仅记录键名）。
-6. **权限**：控制端调用 Claude CLI **固定使用 `auto` 权限模式**，由 CLI 自身的
-   安全判定自动批准常规操作；直连机器的每次工具调用仍会在 App 内逐次确认，
-   不受 auto 影响。默认继承 `~/.claude` 用户配置，详见「安全模型」。
+6. **权限**：控制端调用 Claude CLI **固定使用 `bypassPermissions`**：本机工具
+   全部自动放行、不再弹出确认；直连机器的每次工具调用仍会在 App 内逐次确认，
+   不受此模式影响。请仅在受控环境中使用。默认继承 `~/.claude` 用户配置，
+   详见「安全模型」。
 7. **智能体**：设置 → 智能体 选择后台 Claude 使用的自定义 agent。列表扫描
    `~/.claude/agents` 与工作区 `.claude/agents` 下的 `.md` 定义（只读取
    frontmatter 的 name/description，同名时工作区优先）；保存后以
@@ -337,10 +338,11 @@ Developer ID 签名 + 公证。
   密钥不会以明文出现；helper 的错误消息与日志也从不包含 token。
 - **fail closed 的权限**：权限询问超时（60 秒）、会话结束、请求撤回、未知
   control 消息一律按拒绝处理；控制通道的异常不会放行工具，也不会中断进程。
-- **固定的 auto 权限模式**：控制端始终以 `--permission-mode auto` 启动 Claude CLI；
-  本机工具由 CLI 自动判定，直连机器的工具调用仍由 App 的审批通道逐次批准。
-  用户级 `~/.claude/settings.json` 的 `permissions.defaultMode` 也被设为 `auto`，
-  使终端里的 Claude CLI 使用同一模式。
+- **固定的 bypassPermissions 模式**：控制端始终以 `--permission-mode
+  bypassPermissions` 启动 Claude CLI；本机工具全部自动放行，直连机器的工具调用
+  仍由 App 的审批通道逐次批准。用户级 `~/.claude/settings.json` 的
+  `permissions.defaultMode` 也被设为 `bypassPermissions`，使终端里的 Claude CLI
+  使用同一模式。请仅在受控环境中使用。
 - **继承 `~/.claude` 的披露**：默认开启「继承用户 Claude 配置」。此时用户
   `settings` 中已 allow 的工具规则与 hooks **会直接生效，不经过应用的权限 sheet**。
   需要完全由应用把关时，关闭「继承用户配置」进入隔离模式（不加载用户级插件、

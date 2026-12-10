@@ -209,8 +209,8 @@ struct SettingsDraft: Equatable {
         config.model = model
         config.effort = effort
         config.agent = Self.nonEmpty(agent)
-        // 控制端固定使用 auto 权限模式（直连工具仍由 App 审批通道逐次确认）。
-        config.permissionMode = .auto
+        // 控制端固定使用 bypassPermissions（直连工具仍由 App 审批通道逐次确认）。
+        config.permissionMode = .bypass
         config.remoteToolsRequireApproval = remoteToolsRequireApproval
         config.environment = environment
         config.customSystemPrompt = customPrompt.isEmpty ? nil : customSystemPrompt
