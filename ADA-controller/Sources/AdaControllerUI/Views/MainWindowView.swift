@@ -5,6 +5,7 @@
 // - 标准 NavigationSplitView，侧栏约 260pt，详情为聊天视图；
 // - 启动级错误（缺 token / 配置损坏）以顶部内联横幅常驻展示，不阻塞浏览；
 // - 权限请求以 `.sheet(item:)` 呈现，选择后交给 AppState.resolvePermission；
+// - 直连审批 sheet 由 `ChatDetail` 呈现（观察 ChatController，批准后立即关闭）；
 // - 不自定义窗口 chrome，全部使用系统标准控件与材质。
 
 import SwiftUI
@@ -27,7 +28,7 @@ public struct MainWindowView: View {
                         .padding(.horizontal, 16)
                         .padding(.top, 12)
                 }
-                ChatView(chat: appState.chatController)
+                ChatDetail(chat: appState.chatController)
             }
             .navigationTitle(appState.activeSession?.title ?? "ADA-controller")
             .navigationSubtitle(bindingSubtitle)
@@ -40,23 +41,6 @@ public struct MainWindowView: View {
             }
         }
         .frame(minWidth: 960, minHeight: 620)
-        // 直连操作审批：App 内逐次确认，拒绝/关闭一律 fail closed。
-        .sheet(item: Binding(
-            get: { appState.chatController.directActionRequest },
-            set: { request in
-                if request == nil {
-                    appState.chatController.dismissDirectActionPrompt()
-                }
-            })) { request in
-            DirectActionApprovalSheet(
-                request: request,
-                onAllow: {
-                    appState.chatController.approveDirectAction(requestID: request.id)
-                },
-                onDeny: {
-                    appState.chatController.denyDirectAction(requestID: request.id)
-                })
-        }
         // 权限询问：同一时刻至多一个（PermissionCoordinator 串行发布）。
         .sheet(item: $appState.permissionRequest) { request in
             PermissionSheetView(request: request) { choice in
@@ -85,5 +69,25 @@ public struct MainWindowView: View {
         guard let session = appState.activeSession else { return "" }
         if session.isLocalSession { return "本机会话" }
         return "绑定主机：" + session.boundMachines.joined(separator: "、")
+    }
+}
+
+/// 聊天详情容器：直连审批状态属于 ChatController，sheet 必须挂在观察它的视图里；
+/// 否则「允许 / 拒绝」把请求置 nil 后，sheet 要等下一次 AppState 刷新才消失。
+private struct ChatDetail: View {
+    @ObservedObject var chat: ChatController
+
+    var body: some View {
+        ChatView(chat: chat)
+            .sheet(item: Binding(
+                get: { chat.directActionRequest },
+                set: { request in
+                    if request == nil { chat.dismissDirectActionPrompt() }
+                })) { request in
+                DirectActionApprovalSheet(
+                    request: request,
+                    onAllow: { chat.approveDirectAction(requestID: request.id) },
+                    onDeny: { chat.denyDirectAction(requestID: request.id) })
+            }
     }
 }
