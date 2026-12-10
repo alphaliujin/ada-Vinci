@@ -77,7 +77,7 @@ ADA-controller/
 │   │   └── Utilities/           # ProcessRunner、JSONLineCodec、路径、格式化、密钥掩码
 │   └── ada-mcp/                 # 随包 stdio MCP helper（嵌入 Contents/Helpers/ada-mcp）
 │   └── ada-ssh-askpass/         # 随包 SSH askpass helper（密码只经 0600 FIFO）
-├── Tests/AdaControllerCoreTests/ # 核心层单元测试（286 个）
+├── Tests/AdaControllerCoreTests/ # 核心层单元测试（288 个）
 ├── Tests/AdaControllerUITests/   # 直连登录/失败/取消/密钥变化/设置保存 UI 测试（5 个）
 └── scripts/
     ├── make-icon.swift          # 生成占位 AppIcon PNG
@@ -176,8 +176,12 @@ swift scripts/make-icon.swift
 - **绑定会话**：helper 配置与系统提示只包含绑定主机；`MCPServer` 在 JSON-RPC
   参数校验阶段拒绝列表外的 `machine`，调用不会到达 router 或被控主机；输入区的
   「关注机器」菜单也只列出绑定主机。
+- **路径判定**：会话启动时先解析每台绑定主机走哪条路径：转录里有直连 UUID
+  的按 UUID 固定到直连；没有记录的绑定名按当前配置判断——同名直连机器存在则
+  走直连（使用其当前 UUID），否则走中继。判定结果决定 helper 的 relay 机器
+  清单、直连审批通道与系统提示。
 - **旧会话**：升级前转录没有 `boundMachines` 字段，解码时按本机会话处理，不会
-  因缺字段默认获得远端权限。升级前的绑定名没有 `directBindings`，按 relay 机器
+  因缺字段默认获得远端权限。没有 `directBindings` 的旧绑定按上面的路径判定
   处理；新转录显式保存直连 UUID，删除/同名重建都不会误连到另一台机器。
 - **直连与 relay 混合**：同一会话可同时绑定两类主机。只有 relay 名字要求
   relay token；直连名字按 UUID 固定，不因删除或同名新机器而改变目标。
@@ -225,7 +229,7 @@ xcodebuild -project ADA-controller.xcodeproj -scheme AdaControllerApp \
   -configuration Debug -derivedDataPath ../build/ada-controller test
 ```
 
-当前共 286 个核心层单元测试（模型、配置/密钥、relay 监控与路由、进程生命周期、
+当前共 288 个核心层单元测试（模型、配置/密钥、relay 监控与路由、进程生命周期、
 控制通道与权限、事件归约、MCP server 与 helper、直连审批/通道/10 工具契约、
 转录/日志、格式化等）与 5 个 UI 测试（直连登录成功入列、失败不入列、验证中取消不落盘、
 主机密钥变化后确认替换、旧设置草稿保存不吞直连机器）。
@@ -432,7 +436,7 @@ Debug 构建与测试于 2026-12-09 重跑（直连功能）；Release 检查来
 自动化验证（已通过）：
 
 - [x] `xcodegen generate` 成功生成工程。
-- [x] `xcodebuild ... test`：286 个核心层测试 + 5 个 UI 测试全部通过（0 failures）。
+- [x] `xcodebuild ... test`：288 个核心层测试 + 5 个 UI 测试全部通过（0 failures）。
       覆盖直连配置/校验/Keychain 账户、登录验证与指纹确认、独立探活、审批门闩
       （拒绝/超时/重放/会话切换/删除机器均零执行）、本机 Unix socket 通道、
       10 个工具结果的 Linux/Darwin fixture，以及 MCP 对直连 exec 输出的渲染。

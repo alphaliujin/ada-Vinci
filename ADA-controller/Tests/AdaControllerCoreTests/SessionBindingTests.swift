@@ -76,6 +76,31 @@ final class SessionBindingTests: XCTestCase {
         XCTAssertTrue(binding.requiresRelayToken)
     }
 
+    /// 旧转录/手动构造的绑定没有直连 UUID 时，按当前配置判断路径：
+    /// 同名机器是直连 → 走直连；否则走中继。
+    func testNameOnlyBindingUsesCurrentMachineType() throws {
+        let directID = UUID()
+        let config = AppConfig(machines: ["win-pc"],
+                               directMachines: [machine("vps", id: directID)])
+        let binding = try SessionBinding.resolve(
+            session: session(bound: ["win-pc", "vps"]), config: config)
+
+        XCTAssertEqual(binding.relayNames, ["win-pc"])
+        XCTAssertEqual(binding.directIDs, [directID])
+        XCTAssertTrue(binding.requiresRelayToken)
+    }
+
+    func testNameOnlyDirectBindingNeedsNoRelayToken() throws {
+        let directID = UUID()
+        let config = AppConfig(directMachines: [machine("vps", id: directID)])
+        let binding = try SessionBinding.resolve(
+            session: session(bound: ["vps"]), config: config)
+
+        XCTAssertEqual(binding.relayNames, [])
+        XCTAssertEqual(binding.directIDs, [directID])
+        XCTAssertFalse(binding.requiresRelayToken)
+    }
+
     func testDeletedDirectIDCannotResolveToEitherSameNamedHost() throws {
         let oldID = UUID()
         // 同名的新直连主机与同名 relay 机器同时存在，制造“可误连”的反例。
