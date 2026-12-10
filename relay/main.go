@@ -33,6 +33,15 @@ func run() error {
 	}
 	log := newLogger(cfg.Log.Level)
 
+	tokens, err := loadAdminTokenStore(cfg.Auth)
+	if err != nil {
+		return err
+	}
+	mail, err := loadMailSender(cfg.Mail)
+	if err != nil {
+		return err
+	}
+
 	tlsCfg, err := buildTLSConfig(cfg)
 	if err != nil {
 		return err
@@ -49,7 +58,7 @@ func run() error {
 		return fmt.Errorf("监听管理面 %s: %w", cfg.AdminListen, err)
 	}
 
-	srv := NewServer(cfg, log)
+	srv := newServer(cfg, log, ServerDeps{AdminTokens: tokens, Mail: mail})
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 

@@ -68,6 +68,13 @@ type Server struct {
 	reg   *Registry
 	admin *adminStore
 
+	// admin token 与轮换依赖：main.go 注入文件 store 与邮件发送器；
+	// 测试可注入假时钟与假 store（ServerDeps）。
+	adminTokens   *adminTokenStore
+	mail          mailSender
+	rotateLimiter *rotationLimiter
+	now           func() time.Time
+
 	conns atomic.Int64 // 当前连接数（全局上限）
 
 	mu       sync.Mutex
@@ -86,14 +93,38 @@ type Server struct {
 	appTokensErr  error
 }
 
+// ServerDeps 是 newServer 的可选注入项；零值字段按配置或默认实现兜底。
+type ServerDeps struct {
+	AdminTokens *adminTokenStore
+	Mail        mailSender
+	Now         func() time.Time
+}
+
+// NewServer 以配置构造服务（生产入口，依赖使用默认实现）。
 func NewServer(cfg *Config, logger *slog.Logger) *Server {
+	return newServer(cfg, logger, ServerDeps{})
+}
+
+// newServer 构造服务并填充依赖默认值；main.go 注入文件 store 与 mailer，
+// 测试注入假 store、假 mailer 与假时钟。
+func newServer(cfg *Config, logger *slog.Logger, deps ServerDeps) *Server {
+	if deps.AdminTokens == nil {
+		deps.AdminTokens = newStaticAdminTokenStore(cfg.Auth.AdminToken)
+	}
+	if deps.Now == nil {
+		deps.Now = time.Now
+	}
 	s := &Server{
-		cfg:      cfg,
-		log:      logger,
-		reg:      NewRegistry(),
-		admin:    newAdminStore(adminSessionTTL),
-		hub:      newEventHub(),
-		sessions: map[*proto.Session]struct{}{},
+		cfg:           cfg,
+		log:           logger,
+		reg:           NewRegistry(),
+		admin:         newAdminStore(adminSessionTTL),
+		hub:           newEventHub(),
+		sessions:      map[*proto.Session]struct{}{},
+		adminTokens:   deps.AdminTokens,
+		mail:          deps.Mail,
+		rotateLimiter: newRotationLimiter(),
+		now:           deps.Now,
 	}
 	s.sseTick.Store(int64(5 * time.Second))
 	return s

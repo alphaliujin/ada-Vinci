@@ -1,10 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math"
 	"net"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -62,6 +66,13 @@ func (a *adminStore) remove(id string) {
 	a.mu.Unlock()
 }
 
+// clearAll 清空全部登录会话（admin token 轮换后旧会话立即失效）。
+func (a *adminStore) clearAll() {
+	a.mu.Lock()
+	a.m = map[string]time.Time{}
+	a.mu.Unlock()
+}
+
 // writeJSON 统一 JSON 响应。
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -72,7 +83,7 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 // adminAuth 管理面鉴权：Bearer admin token（常量时间）或登录 cookie。
 func (s *Server) adminAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if tok := bearerToken(r); tok != "" && constantTimeEqual(tok, s.cfg.Auth.AdminToken) {
+		if tok := bearerToken(r); tok != "" && constantTimeEqual(tok, s.adminTokens.current()) {
 			next(w, r)
 			return
 		}
@@ -94,7 +105,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
 		return
 	}
-	if !constantTimeEqual(req.Token, s.cfg.Auth.AdminToken) {
+	if !constantTimeEqual(req.Token, s.adminTokens.current()) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid token"})
 		return
 	}
@@ -119,6 +130,72 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		Name: adminCookieName, Value: "", Path: "/", MaxAge: -1,
 		HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode,
 	})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// clientIP 提取请求来源 IP；RemoteAddr 无端口时原样返回。
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+// adminTokenMailBody 构造轮换通知邮件正文；token 只出现在正文中。
+func adminTokenMailBody(token string, now time.Time, ip string) string {
+	return fmt.Sprintf("你的 ada-relay 管理员令牌：\n\n%s\n\n生成时间：%s\n来源 IP：%s\n\n此令牌已替换旧令牌，旧令牌立即失效。请勿转发此邮件。\n",
+		token, now.Format(time.RFC3339), ip)
+}
+
+// handleAdminTokenRotate 匿名轮换 admin token（邮件找回）：
+// 限流 → 邮件未配置 503 → 生成新 token → 发信 → 落盘并替换内存 → 清空会话 → 204。
+// 发信或落盘失败时旧 token 保持有效；日志与响应体绝不包含 token。
+func (s *Server) handleAdminTokenRotate(w http.ResponseWriter, r *http.Request) {
+	ip := clientIP(r)
+	now := s.now()
+
+	if ok, retryAfter := s.rotateLimiter.allow(ip, now); !ok {
+		secs := int(math.Ceil(retryAfter.Seconds()))
+		if secs < 1 {
+			secs = 1
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		s.log.Info("admin token 轮换", "ip", ip, "ok", false, "reason", "rate_limit")
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate limited"})
+		return
+	}
+
+	if s.mail == nil {
+		s.log.Info("admin token 轮换", "ip", ip, "ok", false, "reason", "mail_unconfigured")
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "mail not configured"})
+		return
+	}
+
+	token, err := generateAdminToken()
+	if err != nil {
+		s.log.Error("admin token 轮换", "ip", ip, "ok", false, "reason", "generate", "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "token generation failed"})
+		return
+	}
+
+	// 独立 context 限制发信时长（与 SMTP 整体预算一致），不随客户端断开取消。
+	ctx, cancel := context.WithTimeout(context.Background(), mailTotalTimeout)
+	defer cancel()
+	if err := s.mail.send(ctx, "ada-relay 管理员令牌", adminTokenMailBody(token, now, ip)); err != nil {
+		s.log.Warn("admin token 轮换", "ip", ip, "ok", false, "reason", "smtp", "err", err)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "mail send failed"})
+		return
+	}
+
+	if err := s.adminTokens.rotate(token); err != nil {
+		s.log.Error("admin token 轮换", "ip", ip, "ok", false, "reason", "persist", "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "persist failed"})
+		return
+	}
+
+	s.admin.clearAll()
+	s.log.Info("admin token 轮换", "ip", ip, "ok", true)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -160,6 +237,8 @@ func (s *Server) registerAdminRoutes(mux *http.ServeMux, readOnly bool) {
 	mux.HandleFunc("GET /api/tokens", s.adminAuth(s.handleTokensList))
 	mux.HandleFunc("POST /api/tokens", s.adminAuth(s.handleTokenCreate))
 	mux.HandleFunc("DELETE /api/tokens/{id}", s.adminAuth(s.handleTokenDelete))
+	// admin token 轮换匿名可用（找回流程在登录之前），安全边界由限流与邮件交付承担。
+	mux.HandleFunc("POST /api/admin-token/rotate", s.handleAdminTokenRotate)
 }
 
 // AdminHandler 本机管理面路由（全量，含 kick）。
