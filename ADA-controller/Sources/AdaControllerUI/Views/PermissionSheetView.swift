@@ -123,6 +123,16 @@ struct DirectActionApprovalSheet: View {
                 Spacer()
             }
 
+            GroupBox("这次操作会做什么") {
+                Text(DirectActionExplanation.explain(tool: request.tool,
+                                                     argumentsJSON: request.argumentsText))
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            }
+            .accessibilityIdentifier("direct-explanation")
+
             GroupBox("操作参数") {
                 ScrollView {
                     Text(request.argumentsText)

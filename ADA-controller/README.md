@@ -20,7 +20,8 @@ Universal 二进制）。它通过 ada-relay 监控被控机器状态，并在�
 - 远程工具：随包 helper `Contents/Helpers/ada-mcp` 是 stdio MCP server，
   Claude 通过 `--mcp-config` 加载；helper 自己再维持一条独立的 relay 连接执行工具调用。
 - 直连机器：侧栏「直连被控机」可用 SSH 直连 Linux/macOS 主机，状态与工具调用都
-  不经过 relay；每次直连工具操作都在 App 内逐次确认，helper 不持有 SSH 凭据。
+  不经过 relay；每次直连工具操作都在 App 内逐次确认（审批界面用一句中文说明这次
+  操作会做什么），helper 不持有 SSH 凭据。
 - 权限：控制端固定以 `bypassPermissions` 启动 Claude CLI（本机工具全部自动放行）；
   直连机器的每次工具调用仍在 App 内逐次确认，超时/撤回按拒绝处理。
 - 中文界面：系统提示要求模型用简体中文回复（含思考过程）；界面上的工具名、日志
@@ -73,7 +74,7 @@ ADA-controller/
 │   │   └── Utilities/           # ProcessRunner、JSONLineCodec、路径、格式化、密钥掩码
 │   └── ada-mcp/                 # 随包 stdio MCP helper（嵌入 Contents/Helpers/ada-mcp）
 │   └── ada-ssh-askpass/         # 随包 SSH askpass helper（密码只经 0600 FIFO）
-├── Tests/AdaControllerCoreTests/ # 核心层单元测试（275 个）
+├── Tests/AdaControllerCoreTests/ # 核心层单元测试（283 个）
 ├── Tests/AdaControllerUITests/   # 直连登录/失败/取消/密钥变化/设置保存 UI 测试（5 个）
 └── scripts/
     ├── make-icon.swift          # 生成占位 AppIcon PNG
@@ -219,7 +220,7 @@ xcodebuild -project ADA-controller.xcodeproj -scheme AdaControllerApp \
   -configuration Debug -derivedDataPath ../build/ada-controller test
 ```
 
-当前共 275 个核心层单元测试（模型、配置/密钥、relay 监控与路由、进程生命周期、
+当前共 283 个核心层单元测试（模型、配置/密钥、relay 监控与路由、进程生命周期、
 控制通道与权限、事件归约、MCP server 与 helper、直连审批/通道/10 工具契约、
 转录/日志、格式化等）与 5 个 UI 测试（直连登录成功入列、失败不入列、验证中取消不落盘、
 主机密钥变化后确认替换、旧设置草稿保存不吞直连机器）。
@@ -420,7 +421,7 @@ Debug 构建与测试于 2026-12-09 重跑（直连功能）；Release 检查来
 自动化验证（已通过）：
 
 - [x] `xcodegen generate` 成功生成工程。
-- [x] `xcodebuild ... test`：275 个核心层测试 + 5 个 UI 测试全部通过（0 failures）。
+- [x] `xcodebuild ... test`：283 个核心层测试 + 5 个 UI 测试全部通过（0 failures）。
       覆盖直连配置/校验/Keychain 账户、登录验证与指纹确认、独立探活、审批门闩
       （拒绝/超时/重放/会话切换/删除机器均零执行）、本机 Unix socket 通道、
       10 个工具结果的 Linux/Darwin fixture，以及 MCP 对直连 exec 输出的渲染。
