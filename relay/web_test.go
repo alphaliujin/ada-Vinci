@@ -91,3 +91,24 @@ func TestPublicReadOnlyDashboard(t *testing.T) {
 		t.Fatalf("公网 kick = %d, want 404", resp.StatusCode)
 	}
 }
+
+func TestWebAdminTokenRotate(t *testing.T) {
+	r := startRelay(t, nil)
+
+	// 登录页内嵌轮换按钮与提示行
+	resp, body := publicReq(t, r, http.MethodGet, "/", "", nil, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("仪表盘 = %d, want 200", resp.StatusCode)
+	}
+	for _, want := range []string{`id="rotateToken"`, `id="rotateHint"`, "生成新 token 并发送到邮箱"} {
+		if !bytes.Contains(body, []byte(want)) {
+			t.Errorf("页面缺少 %q", want)
+		}
+	}
+
+	// 无 mail 配置：公网匿名轮换返回 503（路由已注册，而非 404）
+	resp, _ = publicReq(t, r, http.MethodPost, "/api/admin-token/rotate", "", nil, "")
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("公网 rotate = %d, want 503", resp.StatusCode)
+	}
+}

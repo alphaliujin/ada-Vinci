@@ -24,6 +24,7 @@ button.danger:hover { background: #4a2626; border-color: #7a3a3a; }
 #login form { background: #1b1f25; border: 1px solid #2a2f37; border-radius: 10px; padding: 24px; display: grid; gap: 12px; min-width: 320px; }
 #login input { font: inherit; padding: 8px 10px; background: #14161a; color: inherit; border: 1px solid #39404a; border-radius: 6px; }
 #login .err { color: #e06c6c; font-size: 12px; min-height: 1em; }
+#login .hint { color: #8b95a3; font-size: 12px; min-height: 1em; }
 input { font: inherit; padding: 6px 10px; background: #14161a; color: inherit; border: 1px solid #39404a; border-radius: 6px; }
 .row { display: flex; gap: 8px; margin-bottom: 10px; align-items: center; flex-wrap: wrap; }
 .once { background: #1d2a1d; border: 1px solid #3a5a3a; border-radius: 8px; padding: 10px; margin-bottom: 10px; word-break: break-all; }
@@ -55,6 +56,8 @@ input { font: inherit; padding: 6px 10px; background: #14161a; color: inherit; b
   <input id="token" type="password" placeholder="admin token" autocomplete="current-password" required>
   <div class="err" id="loginErr"></div>
   <button type="submit">登录</button>
+  <button type="button" id="rotateToken">生成新 token 并发送到邮箱</button>
+  <div class="hint" id="rotateHint"></div>
 </form></div>
 <script>
 "use strict";
@@ -231,6 +234,31 @@ $("logout").addEventListener("click", async () => {
 });
 
 $("tokenCreate").addEventListener("click", createToken);
+
+$("rotateToken").addEventListener("click", async () => {
+  if (!confirm("当前 admin token 将立即失效，新 token 会发送到预设邮箱。继续？")) return;
+  const btn = $("rotateToken");
+  const hint = $("rotateHint");
+  btn.disabled = true;
+  hint.textContent = "";
+  try {
+    const resp = await fetch("/api/admin-token/rotate", { method: "POST" });
+    if (resp.status === 204) {
+      hint.textContent = "已发送到预设邮箱，请查收；旧 token 已失效";
+    } else if (resp.status === 429) {
+      const n = parseInt(resp.headers.get("Retry-After"), 10);
+      hint.textContent = "请 " + (isNaN(n) ? 1 : n) + " 秒后再试";
+    } else if (resp.status === 503) {
+      hint.textContent = "邮件未配置";
+    } else {
+      hint.textContent = "发送失败，请稍后再试";
+    }
+  } catch {
+    hint.textContent = "发送失败，请稍后再试";
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 (async () => {
   const resp = await fetch("/api/machines");
