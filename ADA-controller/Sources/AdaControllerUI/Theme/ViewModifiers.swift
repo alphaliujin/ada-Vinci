@@ -86,8 +86,71 @@ extension ClaudeProcessState {
     }
 }
 
-// MARK: - 通用构件
+extension LogLevel {
+    /// 日志级别的中文展示名。
+    var displayName: String {
+        switch self {
+        case .debug: return "调试"
+        case .info: return "信息"
+        case .warn: return "警告"
+        case .error: return "错误"
+        }
+    }
+}
 
+/// 日志来源的中文展示名；未收录的来源保持原文。
+enum LogSourceDisplay {
+    static func zh(_ source: String) -> String {
+        switch source {
+        case "claude": return "Claude"
+        case "claude stderr": return "Claude 错误输出"
+        case "relay": return "中继"
+        default: return source
+        }
+    }
+}
+
+/// 工具名的中文展示名；未知工具保留原标识符，避免猜测语义。
+enum ToolDisplayName {
+    static func zh(_ raw: String) -> String {
+        let short = raw.hasPrefix("mcp__ada__")
+            ? String(raw.dropFirst("mcp__ada__".count))
+            : raw
+        switch short {
+        // ada 远端工具
+        case "exec": return "执行命令"
+        case "file_read": return "读取文件"
+        case "file_write": return "写入文件"
+        case "file_edit": return "编辑文件"
+        case "file_list": return "列出目录"
+        case "file_stat": return "文件信息"
+        case "file_delete": return "删除文件"
+        case "process_list": return "进程列表"
+        case "process_kill": return "结束进程"
+        case "system_info": return "系统信息"
+        // Claude 本机常用工具
+        case "Bash": return "终端命令"
+        case "BashOutput": return "命令输出"
+        case "KillShell": return "结束命令"
+        case "Read": return "读取文件"
+        case "Write": return "写入文件"
+        case "Edit": return "编辑文件"
+        case "MultiEdit": return "批量编辑"
+        case "Glob": return "查找文件"
+        case "Grep": return "搜索内容"
+        case "WebFetch": return "抓取网页"
+        case "WebSearch": return "网页搜索"
+        case "Task": return "子任务"
+        case "TodoWrite": return "任务清单"
+        case "NotebookEdit": return "编辑笔记本"
+        case "Skill": return "技能"
+        case "SlashCommand": return "斜杠命令"
+        default: return short
+        }
+    }
+}
+
+// MARK: - 通用构件
 /// 纯色状态点；颜色语义由调用方通过 tint 传入。
 /// 带 accessibilityLabel，VoiceOver 可读出状态含义（设计文档 §7.4）。
 struct StatusDot: View {
@@ -228,5 +291,17 @@ enum DisplayText {
     static func cost(_ usd: Double?) -> String? {
         guard let usd else { return nil }
         return String(format: "$%.4f", usd)
+    }
+
+    /// result 事件的已知 subtype 转为中文；模型生成的摘要原样返回。
+    static func resultSummary(_ summary: String) -> String {
+        switch summary {
+        case "success": return "完成"
+        case "error_during_execution": return "执行过程中出错"
+        case "error_max_turns": return "达到最大轮次限制"
+        case "error_max_budget_usd": return "超出预算上限"
+        case "error_max_structured_output_retries": return "结构化输出重试次数超限"
+        default: return summary
+        }
     }
 }

@@ -94,7 +94,7 @@ struct ToolCallCardView: View {
             HStack(spacing: 4) {
                 ProgressView()
                     .controlSize(.small)
-                Text("运行中 · \(elapsedSeconds)s")
+                Text("运行中 · \(elapsedSeconds) 秒")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -211,13 +211,10 @@ struct ToolCallCardView: View {
         return nil
     }
 
-    /// 去掉 mcp__ada__ 前缀后的短名，便于阅读。
+    /// 工具名的中文展示名；去掉 mcp__ada__ 前缀后按内置映射显示。
     private var displayName: String {
         guard let rawToolName else { return "工具调用" }
-        if rawToolName.hasPrefix("mcp__ada__") {
-            return String(rawToolName.dropFirst("mcp__ada__".count))
-        }
-        return rawToolName
+        return ToolDisplayName.zh(rawToolName)
     }
 
     private var inputJSON: String? {

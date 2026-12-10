@@ -48,9 +48,9 @@ struct GeneralSettingsTab: View {
     // MARK: - relay
 
     private var relayGroup: some View {
-        GroupBox("relay") {
+        GroupBox("中继服务器") {
             VStack(alignment: .leading, spacing: 10) {
-                TextField("relay 地址（ws:// 或 wss://）", text: $draft.relayURL)
+                TextField("中继地址（ws:// 或 wss://）", text: $draft.relayURL)
                     .accessibilityIdentifier("settings-relay-field")
                     .textFieldStyle(.roundedBorder)
                     .font(.system(.body, design: .monospaced))
@@ -61,10 +61,10 @@ struct GeneralSettingsTab: View {
                 }
 
                 HStack(spacing: 8) {
-                    SecureField("client token", text: $draft.tokenDraft,
+                    SecureField("客户端令牌", text: $draft.tokenDraft,
                                 prompt: Text(draft.tokenPresent
                                              ? "已保存在钥匙串（输入新值可替换）"
-                                             : "未设置：粘贴 client token"))
+                                             : "未设置：粘贴客户端令牌"))
                         .textFieldStyle(.roundedBorder)
                         .onChange(of: draft.tokenDraft) { _, newValue in
                             // 只记录「用户输入过」；空输入不会删除已有 token。
@@ -74,7 +74,7 @@ struct GeneralSettingsTab: View {
                         clearToken()
                     }
                     .disabled(!draft.tokenPresent && draft.tokenDraft.isEmpty)
-                    .help("从钥匙串删除已保存的 client token")
+                    .help("从钥匙串删除已保存的客户端令牌")
                 }
 
                 Text(tokenHint)
@@ -90,7 +90,7 @@ struct GeneralSettingsTab: View {
                         ProgressView()
                             .controlSize(.small)
                     }
-                    Text("使用已保存的 relay 地址与 token；修改后需先保存。")
+                    Text("使用已保存的中继地址与令牌；修改后需先保存。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -108,9 +108,9 @@ struct GeneralSettingsTab: View {
 
     /// token 行的说明文字：区分「已在钥匙串」与「已导入待保存」两种状态。
     private var tokenHint: String {
-        var text = "token 只保存在系统钥匙串，绝不写入配置文件、日志或界面明文。"
+        var text = "令牌只保存在系统钥匙串，绝不写入配置文件、日志或界面明文。"
         if draft.importedToken != nil {
-            text += "已从导入结果获得 token，点「保存」后写入钥匙串。"
+            text += "已从导入结果获得令牌，点「保存」后写入钥匙串。"
         }
         return text
     }

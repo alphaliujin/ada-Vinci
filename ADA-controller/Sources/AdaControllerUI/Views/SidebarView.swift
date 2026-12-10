@@ -117,7 +117,7 @@ struct SidebarView: View {
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
-                .help("从既有应用导入 relay 地址、机器清单与 client token")
+                .help("从既有应用导入中继地址、机器清单与客户端令牌")
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
@@ -316,9 +316,9 @@ private struct LogsSheet: View {
         HStack(alignment: .top, spacing: 8) {
             Text(Self.timeFormatter.string(from: entry.timestamp))
                 .foregroundStyle(.secondary)
-            Text("[\(entry.level.rawValue)]")
+            Text("[\(entry.level.displayName)]")
                 .foregroundStyle(color(for: entry.level))
-            Text("\(entry.source):")
+            Text("\(LogSourceDisplay.zh(entry.source)):")
                 .foregroundStyle(.secondary)
             Text(entry.text)
         }

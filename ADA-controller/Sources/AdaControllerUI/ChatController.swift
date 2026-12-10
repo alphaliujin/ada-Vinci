@@ -207,9 +207,9 @@ public final class ChatController: ObservableObject {
         // 3. relay token 是 relay 绑定会话 helper 的必需参数；纯直连/本机会话不需要。
         let clientToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
         if sessionBinding.requiresRelayToken, clientToken.isEmpty {
-            fail("本会话绑定了 relay 机器（"
+            fail("本会话绑定了中继机器（"
                  + sessionBinding.relayNames.joined(separator: "、")
-                 + "），但尚未配置 relay client token："
+                 + "），但尚未配置中继客户端令牌："
                  + "请打开设置填写，或使用侧栏「导入」读取既有配置后重试。")
             return
         }

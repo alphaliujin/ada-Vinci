@@ -131,7 +131,7 @@ struct MessageRowView: View {
                     chip(cost)
                 }
             }
-            Text(summary)
+            Text(DisplayText.resultSummary(summary))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)

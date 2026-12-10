@@ -137,7 +137,7 @@ struct SettingsDraft: Equatable {
            let host = url.host, !host.isEmpty {
             result.relayError = nil
         } else {
-            result.relayError = "relay 地址必须是 ws:// 或 wss:// 开头且包含主机名，"
+            result.relayError = "中继地址必须是 ws:// 或 wss:// 开头且包含主机名，"
                 + "例如 wss://relay.example.com"
         }
 

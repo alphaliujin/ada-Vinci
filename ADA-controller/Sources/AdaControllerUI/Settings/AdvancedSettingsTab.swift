@@ -132,9 +132,9 @@ struct AdvancedSettingsTab: View {
                             HStack(alignment: .top, spacing: 6) {
                                 Text(Self.timeFormatter.string(from: entry.timestamp))
                                     .foregroundStyle(.secondary)
-                                Text("[\(entry.level.rawValue)]")
+                                Text("[\(entry.level.displayName)]")
                                     .foregroundStyle(color(for: entry.level))
-                                Text("\(entry.source): \(entry.text)")
+                                Text("\(LogSourceDisplay.zh(entry.source)): \(entry.text)")
                             }
                             .font(.system(.caption2, design: .monospaced))
                             .textSelection(.enabled)

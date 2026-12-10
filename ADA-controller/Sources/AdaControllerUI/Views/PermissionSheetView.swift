@@ -87,7 +87,7 @@ struct PermissionSheetView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Claude 请求使用工具")
                     .font(.headline)
-                Text(request.toolName)
+                Text(ToolDisplayName.zh(request.toolName))
                     .font(.system(.callout, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
@@ -115,7 +115,7 @@ struct DirectActionApprovalSheet: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("确认直连操作")
                         .font(.headline)
-                    Text("\(request.machineName) · \(request.tool)")
+                    Text("\(request.machineName) · \(ToolDisplayName.zh(request.tool))")
                         .font(.system(.callout, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)

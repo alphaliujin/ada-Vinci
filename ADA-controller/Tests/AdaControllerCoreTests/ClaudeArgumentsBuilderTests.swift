@@ -330,4 +330,16 @@ final class ClaudeArgumentsBuilderTests: XCTestCase {
         XCTAssertFalse(prompt.contains("- win-pc"))
         XCTAssertFalse(prompt.hasSuffix("\n"), "无自定义提示时不应有结尾空行")
     }
+
+    /// 系统提示要求模型用中文回答，思考过程同样使用中文。
+    func testSystemPromptRequestsChineseOutputIncludingThinking() {
+        for machines in [["win-pc"], []] {
+            let prompt = ClaudeArgumentsBuilder.systemPrompt(
+                for: makeOptions(machines: machines))
+            XCTAssertTrue(prompt.contains("简体中文"),
+                          "应要求使用简体中文：\(prompt)")
+            XCTAssertTrue(prompt.contains("思考过程"),
+                          "思考过程也应使用中文：\(prompt)")
+        }
+    }
 }

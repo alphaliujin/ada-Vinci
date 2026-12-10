@@ -71,7 +71,7 @@ struct MachinesSettingsTab: View {
         GroupBox("直连机器") {
             VStack(alignment: .leading, spacing: 8) {
                 if appState.config.directMachines.isEmpty {
-                    Text("尚未添加直连机器。直连不需要 relay token，"
+                    Text("尚未添加直连机器。直连不需要中继令牌，"
                          + "登录成功后即可在新建会话中选择。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -242,7 +242,7 @@ struct MachinesSettingsTab: View {
                     }
                     .help("读取 ~/.config/ada-vinci/relay-credentials.txt 中的 client_token")
                 }
-                Text("导入结果先填入表单（relay 地址 / 机器清单 / client token），"
+                Text("导入结果先填入表单（中继地址 / 机器清单 / 客户端令牌），"
                      + "点「保存」后才生效；token 只写入钥匙串，绝不回显。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -281,7 +281,7 @@ struct MachinesSettingsTab: View {
         var parts: [String] = []
         if let relayURL = imported.relayURL, !relayURL.isEmpty {
             draft.relayURL = relayURL
-            parts.append("relay 地址")
+            parts.append("中继地址")
         }
         if !imported.machines.isEmpty {
             draft.machines = imported.machines
@@ -289,11 +289,11 @@ struct MachinesSettingsTab: View {
         }
         if let token = imported.clientToken, !token.isEmpty {
             draft.importedToken = token
-            parts.append("client token")
+            parts.append("客户端令牌")
         }
         if parts.isEmpty {
             importMessage = "没有从\(source)中找到可导入的字段"
-                + "（relay 地址 / 机器清单 / client token）。"
+                + "（中继地址 / 机器清单 / 客户端令牌）。"
         } else {
             importMessage = "已从\(source)导入：\(parts.joined(separator: "、"))。"
                 + "点「保存」后生效。"

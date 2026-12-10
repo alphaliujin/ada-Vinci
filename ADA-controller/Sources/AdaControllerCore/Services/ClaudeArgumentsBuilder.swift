@@ -140,15 +140,17 @@ public enum ClaudeArgumentsBuilder {
     /// 第二道约束，真正的硬约束是空 MCP 配置与 helper 的允许列表。
     public static func systemPrompt(for options: ClaudeLaunchOptions) -> String {
         let machines = MachineNames.normalized(options.machines)
-        var lines: [String]
+        // 界面统一用中文：回复与思考过程都要求简体中文，代码/命令等保持原样。
+        var lines = ["始终使用简体中文回复，包括思考过程；"
+                     + "代码、命令、路径与专有名词保持原样。"]
         if machines.isEmpty {
-            lines = [
+            lines += [
                 "你是 ADA 控制端的本地 AI 助手。",
                 "本会话未绑定任何被控机器（本机会话）：只能使用本机工具完成任务，"
                     + "不要尝试远程操作，也不要调用任何 ada 远端工具（本会话未提供这些工具）。",
             ]
         } else {
-            lines = [
+            lines += [
                 "你是 ADA 控制端的 AI 助手，负责帮助用户安全地远程操作被控机器。",
                 "所有远程操作必须使用 ada 的 MCP 工具（mcp__ada__*，例如 mcp__ada__exec、"
                     + "mcp__ada__file_read），并在参数中显式提供 machine 指定目标机器；"

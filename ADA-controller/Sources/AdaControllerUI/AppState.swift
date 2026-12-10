@@ -106,7 +106,7 @@ public final class AppState: ObservableObject {
 
     /// 缺少 token 时的固定提示；导入/保存后据此清除同一条横幅。
     private static let missingTokenMessage =
-        "尚未配置 relay client token：请打开设置填写，或使用侧栏「导入」读取既有配置。"
+        "尚未配置中继客户端令牌：请打开设置填写，或使用侧栏「导入」读取既有配置。"
 
     // MARK: - 初始化
 
@@ -197,8 +197,8 @@ public final class AppState: ObservableObject {
             clientToken = try secretStore.get(account: SecretAccounts.clientToken)
         } catch {
             clientToken = nil
-            fatalError = "读取 relay token 失败：\(error.localizedDescription)"
-            log(.error, "钥匙串", fatalError ?? "读取 relay token 失败")
+            fatalError = "读取中继令牌失败：\(error.localizedDescription)"
+            log(.error, "钥匙串", fatalError ?? "读取中继令牌失败")
         }
     }
 
@@ -675,8 +675,8 @@ public final class AppState: ObservableObject {
                 try secretStore.set(token, account: SecretAccounts.clientToken)
                 clientToken = token
             } catch {
-                log(.error, "钥匙串", "写入 relay token 失败：\(error.localizedDescription)")
-                return "写入 relay token 失败：\(error.localizedDescription)"
+                log(.error, "钥匙串", "写入中继令牌失败：\(error.localizedDescription)")
+                return "写入中继令牌失败：\(error.localizedDescription)"
             }
         }
 
@@ -736,10 +736,10 @@ public final class AppState: ObservableObject {
             if fatalError == nil || fatalError == Self.missingTokenMessage {
                 fatalError = Self.missingTokenMessage
             }
-            log(.info, "钥匙串", "已清除 relay client token")
+            log(.info, "钥匙串", "已清除中继客户端令牌")
         } catch {
             log(.error, "钥匙串",
-                "清除 relay client token 失败：\(error.localizedDescription)")
+                "清除中继客户端令牌失败：\(error.localizedDescription)")
         }
     }
 
@@ -747,7 +747,7 @@ public final class AppState: ObservableObject {
     /// 其它启动期错误（如无法创建数据目录）保持原样；无 token 时保留缺 token 提示。
     private func clearStaleBanners(hasToken: Bool) {
         guard let message = fatalError else { return }
-        if message.hasPrefix("保存配置失败") || message.hasPrefix("读取 relay token 失败") {
+        if message.hasPrefix("保存配置失败") || message.hasPrefix("读取中继令牌失败") {
             fatalError = nil
         } else if hasToken, message == Self.missingTokenMessage {
             fatalError = nil
@@ -804,12 +804,12 @@ public final class AppState: ObservableObject {
     /// - 无论成败都停止并释放临时服务；结果文案绝不包含 token。
     public func testConnection() async -> String {
         guard let token = clientToken, !token.isEmpty else {
-            return "尚未配置 relay client token：请先在「一般」页填写并保存。"
+            return "尚未配置中继客户端令牌：请先在「一般」页填写并保存。"
         }
         guard let url = URL(string: config.relayURL),
               let scheme = url.scheme?.lowercased(), scheme == "ws" || scheme == "wss",
               let host = url.host, !host.isEmpty else {
-            return "relay 地址无效：\(config.relayURL)。请填写 ws:// 或 wss:// 开头的地址。"
+            return "中继地址无效：\(config.relayURL)。请填写 ws:// 或 wss:// 开头的地址。"
         }
 
         let service = RelayMonitorService(
@@ -851,23 +851,23 @@ public final class AppState: ObservableObject {
 
         guard let snapshot else {
             log(.warn, "relay", "测试连接失败：未获得任何状态快照")
-            return "测试连接失败：未从 relay 获得任何状态快照。"
+            return "测试连接失败：未从中继获得任何状态快照。"
         }
         let status = snapshot.relay
         switch status.state {
         case .connected:
             log(.info, "relay", "测试连接成功（耗时 \(seconds) 秒）")
-            return "连接成功：relay 已连接（耗时 \(seconds) 秒）。"
+            return "连接成功：中继已连接（耗时 \(seconds) 秒）。"
         case .failed:
             let reason = status.lastError ?? "未知原因"
             log(.warn, "relay", "测试连接失败：\(reason)")
-            return "连接失败：\(SecretMasker.mask(reason))。请检查 relay 地址与 client token。"
+            return "连接失败：\(SecretMasker.mask(reason))。请检查中继地址与客户端令牌。"
         case .connecting, .reconnecting:
             let detail = status.lastError.map { "（\(SecretMasker.mask($0))）" } ?? ""
             log(.warn, "relay",
                 "测试连接未完成：\(status.state.rawValue)\(detail)")
             return "连接未完成（等待 8 秒）：当前状态「\(status.state.displayName)」"
-                + "\(detail)。请检查网络、relay 地址与 token。"
+                + "\(detail)。请检查网络、中继地址与令牌。"
         case .stopped:
             log(.warn, "relay", "测试连接已停止")
             return "测试连接已停止。"
@@ -1037,7 +1037,7 @@ public final class AppState: ObservableObject {
         var appliedParts: [String] = []
         if let relayURL = imported.relayURL, !relayURL.isEmpty {
             updated.relayURL = relayURL
-            appliedParts.append("relay 地址")
+            appliedParts.append("中继地址")
         }
         if !imported.machines.isEmpty {
             updated.machines = imported.machines
@@ -1047,9 +1047,9 @@ public final class AppState: ObservableObject {
             do {
                 try secretStore.set(token, account: SecretAccounts.clientToken)
                 clientToken = token
-                appliedParts.append("client token")
+                appliedParts.append("客户端令牌")
             } catch {
-                log(.error, "导入", "写入 client token 失败：\(error.localizedDescription)")
+                log(.error, "导入", "写入客户端令牌失败：\(error.localizedDescription)")
             }
         }
         guard !appliedParts.isEmpty else {
