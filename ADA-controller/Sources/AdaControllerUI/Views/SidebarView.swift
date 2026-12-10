@@ -22,8 +22,7 @@ struct SidebarView: View {
     @State private var showRelayPopover = false
     @State private var showLogs = false
     @State private var showDirectConnect = false
-    @State private var importMessage: String?
-    @State private var showImportAlert = false
+    @State private var alert: SidebarAlert?
 
     var body: some View {
         List {
@@ -131,10 +130,26 @@ struct SidebarView: View {
             DirectConnectSheet()
                 .environmentObject(appState)
         }
-        .alert("导入配置", isPresented: $showImportAlert) {
-            Button("好", role: .cancel) {}
-        } message: {
-            Text(importMessage ?? "")
+        .alert(alertTitle,
+               isPresented: Binding(
+                   get: { alert != nil },
+                   set: { presented in
+                       if !presented { alert = nil }
+                   }),
+               presenting: alert) { item in
+            switch item {
+            case .importResult:
+                Button("好", role: .cancel) {}
+            case .confirmDelete(let name):
+                Button("删除", role: .destructive) {
+                    Task { await deleteMachine(named: name) }
+                }
+                Button("取消", role: .cancel) {}
+            case .deleteFailed:
+                Button("好", role: .cancel) {}
+            }
+        } message: { item in
+            Text(alertMessage(item))
         }
     }
 
@@ -205,7 +220,16 @@ struct SidebarView: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
-        .help("\(row.name)：\(row.state.displayName)")
+        .help("\(row.name)：\(row.state.displayName)（右键可重连或删除）")
+        .contextMenu {
+            Button("重新连接") {
+                appState.reconnectMachine(named: row.name)
+            }
+            Divider()
+            Button("删除机器…", role: .destructive) {
+                alert = .confirmDelete(row.name)
+            }
+        }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("机器 \(row.name)，\(row.state.displayName)")
         .accessibilityIdentifier("machine-row-\(row.name)")
@@ -252,12 +276,57 @@ struct SidebarView: View {
         }
     }
 
-    // MARK: - 导入
+    // MARK: - 导入与机器操作
 
     /// 执行一次导入并把结果展示为 alert。
     private func runImport(_ action: () -> String) {
-        importMessage = action()
-        showImportAlert = true
+        alert = .importResult(action())
+    }
+
+    /// 删除机器并在失败时展示错误（成功由列表刷新体现）。
+    private func deleteMachine(named name: String) async {
+        if let error = await appState.removeMachine(named: name) {
+            alert = .deleteFailed(error)
+        }
+    }
+
+    private var alertTitle: String {
+        switch alert {
+        case .importResult: return "导入配置"
+        case .confirmDelete: return "删除被控机器？"
+        case .deleteFailed: return "删除失败"
+        case nil: return ""
+        }
+    }
+
+    private func alertMessage(_ item: SidebarAlert) -> String {
+        switch item {
+        case .importResult(let message):
+            return message
+        case .confirmDelete(let name):
+            if appState.isDirectMachine(name) {
+                return "「\(name)」将从直连列表移除，并删除钥匙串中的密码与主机密钥记录；"
+                    + "不可恢复。已创建会话的历史记录不受影响。"
+            }
+            return "「\(name)」将从机器清单移除；已创建会话的绑定不受影响。"
+        case .deleteFailed(let message):
+            return message
+        }
+    }
+}
+
+/// 侧栏共用的单一 alert 状态：同一时刻只展示一个弹窗，避免多 alert 互相覆盖。
+private enum SidebarAlert: Identifiable {
+    case importResult(String)
+    case confirmDelete(String)
+    case deleteFailed(String)
+
+    var id: String {
+        switch self {
+        case .importResult(let message): return "import:\(message)"
+        case .confirmDelete(let name): return "delete:\(name)"
+        case .deleteFailed(let message): return "error:\(message)"
+        }
     }
 }
 

@@ -767,6 +767,52 @@ public final class AppState: ObservableObject {
         }
     }
 
+    /// 重连一台被控机器：直连机器清除暂停标记并立即探活；中继机器触发整体刷新。
+    public func reconnectMachine(named name: String) {
+        if let machine = config.directMachines.first(where: { $0.name == name }) {
+            log(.info, "直连", "手动重连 \(name)")
+            Task { await directMonitor?.refreshNow(id: machine.id) }
+        } else {
+            log(.info, "机器", "手动刷新 \(name) 的在线状态")
+            refreshMachines()
+        }
+    }
+
+    /// 从列表删除一台被控机器（直连或中继）；成功返回 nil，失败返回可展示的错误。
+    public func removeMachine(named name: String) async -> String? {
+        if let direct = config.directMachines.first(where: { $0.name == name }) {
+            do {
+                try await removeDirectMachine(id: direct.id)
+                return nil
+            } catch {
+                return "删除直连机器失败：\(error.localizedDescription)"
+            }
+        }
+        guard config.machines.contains(name) else {
+            return "机器「\(name)」不在配置中。"
+        }
+        var updated = config
+        updated.machines.removeAll { $0 == name }
+        do {
+            try configStore.save(updated)
+        } catch {
+            return "保存配置失败：\(error.localizedDescription)"
+        }
+        config = updated
+        // 先滤掉旧快照里的同名单，避免删除后列表短暂残留。
+        if var current = snapshot {
+            current.machines.removeAll { $0.name == name }
+            snapshot = current
+        }
+        if let token = clientToken, !token.isEmpty {
+            startMonitor(token: token)
+        } else {
+            stopMonitor()
+        }
+        log(.info, "机器", "已从列表删除 \(name)")
+        return nil
+    }
+
     /// 刷新全部被控机器的在线状态。
     public func refreshMachines() {
         guard monitor != nil || directMonitor != nil else {

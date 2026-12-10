@@ -115,6 +115,15 @@ public actor DirectMonitorService {
         publish()
     }
 
+    /// 立即重试一台机器：清除暂停标记后单独探活（用户手动「重连」）。
+    /// 机器不存在或服务已停止时是安全空操作。
+    public func refreshNow(id: UUID) async {
+        guard !stopped, entries.contains(where: { $0.machine.id == id }) else { return }
+        paused.remove(id)
+        _ = await probe(id)
+        publish()
+    }
+
     /// 当前状态（按配置顺序；尚未检查过的为 unknown）。
     public func currentStatuses() -> [MachineStatus] {
         entries.map { entry in

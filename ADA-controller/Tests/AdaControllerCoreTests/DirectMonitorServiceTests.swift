@@ -169,6 +169,32 @@ final class DirectMonitorServiceTests: XCTestCase {
         XCTAssertTrue(statuses.isEmpty, "删除后迟到的结果不得复活机器")
     }
 
+    /// 单台重连：清除暂停标记，只探活指定机器；其它机器不重复检查。
+    func testRefreshOneClearsPauseAndProbesOnlyThatMachine() async throws {
+        let auth = entry(0)
+        let healthy = entry(1)
+        let checker = FakeChecker(results: [
+            auth.machine.name: .failure(DirectLoginError.authenticationFailed),
+            healthy.machine.name: .success(.linux),
+        ])
+        let service = DirectMonitorService(
+            configuration: .init(entries: [auth, healthy]), checker: checker)
+
+        await service.refreshNow()
+        await service.refreshNow()
+        let pausedLoads = await checker.snapshot().invocations
+        XCTAssertEqual(pausedLoads.filter { $0 == auth.machine.name }.count, 1,
+                       "认证异常后全局刷新应跳过该机器")
+
+        await service.refreshNow(id: auth.machine.id)
+        let loads = await checker.snapshot().invocations
+        XCTAssertEqual(loads.filter { $0 == auth.machine.name }.count, 2,
+                       "单台重连应清除暂停并重新探活")
+        XCTAssertEqual(loads.filter { $0 == healthy.machine.name }.count, 2,
+                       "单台重连不应重复探活其它机器")
+        await service.stop()
+    }
+
     func testStopFinishesStream() async throws {
         let service = DirectMonitorService(configuration: .init(entries: [entry(0)]),
                                            checker: FakeChecker())
