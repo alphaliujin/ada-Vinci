@@ -41,6 +41,14 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	// 邮件设置只在启用邮件时加载；未启用时保持 nil（轮换/邮件设置接口返回 503）。
+	var mailSettings *mailSettingsStore
+	if mail != nil {
+		mailSettings, err = loadMailSettings(cfg.Mail.SettingsFile, cfg.Mail.From, cfg.Mail.To)
+		if err != nil {
+			return err
+		}
+	}
 
 	tlsCfg, err := buildTLSConfig(cfg)
 	if err != nil {
@@ -58,7 +66,7 @@ func run() error {
 		return fmt.Errorf("监听管理面 %s: %w", cfg.AdminListen, err)
 	}
 
-	srv := newServer(cfg, log, ServerDeps{AdminTokens: tokens, Mail: mail})
+	srv := newServer(cfg, log, ServerDeps{AdminTokens: tokens, Mail: mail, MailSettings: mailSettings})
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 

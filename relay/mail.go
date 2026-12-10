@@ -21,8 +21,9 @@ const (
 )
 
 // mailSender 是轮换处理器依赖的邮件发送抽象，便于测试注入。
+// from/to 由调用方（当前邮件设置）传入，不固化在 SMTP 配置中。
 type mailSender interface {
-	send(ctx context.Context, subject, body string) error
+	send(ctx context.Context, from, to, subject, body string) error
 }
 
 // smtpMailConfig 是 loadMailSender 解析后的内部 SMTP 配置（密码已读出）。
@@ -31,8 +32,6 @@ type smtpMailConfig struct {
 	port     int
 	username string
 	password string
-	from     string
-	to       string
 }
 
 // smtpSender 是标准库实现；dial 为测试注入点，生产为 nil（走 TLS dialer）。
@@ -56,8 +55,6 @@ func loadMailSender(mail MailConfig) (mailSender, error) {
 		port:     mail.SMTPPort,
 		username: mail.Username,
 		password: password,
-		from:     mail.From,
-		to:       mail.To,
 	}}, nil
 }
 
@@ -100,8 +97,9 @@ func buildMailMessage(from, to, subject, body string, now time.Time) []byte {
 }
 
 // send 完成一次 SMTP 投递：AUTH → MAIL FROM → RCPT TO → DATA → 写正文 → QUIT。
-// 任何错误路径都会关闭连接；错误文本中的密码会被掩码。
-func (s *smtpSender) send(ctx context.Context, subject, body string) error {
+// from/to 来自调用参数（当前邮件设置）；任何错误路径都会关闭连接；
+// 错误文本中的密码会被掩码。
+func (s *smtpSender) send(ctx context.Context, from, to, subject, body string) error {
 	client, err := s.connect(ctx)
 	if err != nil {
 		addr := net.JoinHostPort(s.cfg.host, strconv.Itoa(s.cfg.port))
@@ -110,7 +108,7 @@ func (s *smtpSender) send(ctx context.Context, subject, body string) error {
 	// QUIT 失败时 net/smtp 不会关闭底层 conn，所以统一在此兜底关闭；
 	// Quit 成功后再次 Close 无害。
 	defer client.Close()
-	if err := s.sendMessage(client, subject, body); err != nil {
+	if err := s.sendMessage(client, from, to, subject, body); err != nil {
 		return maskPassword(err, s.cfg.password)
 	}
 	// DATA 已收到 250，投递已成立；QUIT 失败不影响结果。
@@ -127,21 +125,21 @@ func (s *smtpSender) connect(ctx context.Context) (*smtp.Client, error) {
 }
 
 // sendMessage 在已建立的会话上完成认证与投递。
-func (s *smtpSender) sendMessage(client *smtp.Client, subject, body string) error {
+func (s *smtpSender) sendMessage(client *smtp.Client, from, to, subject, body string) error {
 	if err := client.Auth(smtp.PlainAuth("", s.cfg.username, s.cfg.password, s.cfg.host)); err != nil {
 		return fmt.Errorf("SMTP 认证失败: %w", err)
 	}
-	if err := client.Mail(s.cfg.from); err != nil {
+	if err := client.Mail(from); err != nil {
 		return fmt.Errorf("SMTP MAIL FROM 失败: %w", err)
 	}
-	if err := client.Rcpt(s.cfg.to); err != nil {
+	if err := client.Rcpt(to); err != nil {
 		return fmt.Errorf("SMTP RCPT TO 失败: %w", err)
 	}
 	w, err := client.Data()
 	if err != nil {
 		return fmt.Errorf("SMTP DATA 失败: %w", err)
 	}
-	if _, err := w.Write(buildMailMessage(s.cfg.from, s.cfg.to, subject, body, time.Now())); err != nil {
+	if _, err := w.Write(buildMailMessage(from, to, subject, body, time.Now())); err != nil {
 		w.Close()
 		return fmt.Errorf("SMTP 写入邮件失败: %w", err)
 	}

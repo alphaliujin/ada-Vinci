@@ -143,8 +143,6 @@ func TestLoadMailSenderReadsPassword(t *testing.T) {
 		port:     465,
 		username: "mailer@example.com",
 		password: "smtp-secret",
-		from:     "relay@example.com",
-		to:       "admin@example.com",
 	}
 	if sender.cfg != want {
 		t.Fatalf("sender.cfg = %+v, want %+v（密码应去除首尾空白）", sender.cfg, want)
@@ -317,13 +315,11 @@ func TestSMTPSenderDelivers(t *testing.T) {
 			port:     587,
 			username: user,
 			password: password,
-			from:     from,
-			to:       to,
 		},
 		dial: srv.dial,
 	}
 	body := "你的 ada-relay 管理员令牌：\r\n\r\n" + mailTestToken + "\r\n"
-	if err := sender.send(context.Background(), "ada-relay 管理员令牌", body); err != nil {
+	if err := sender.send(context.Background(), from, to, "ada-relay 管理员令牌", body); err != nil {
 		t.Fatalf("send: %v", err)
 	}
 	srv.wait(t)
@@ -379,12 +375,10 @@ func TestSMTPSenderAuthFailure(t *testing.T) {
 			port:     587,
 			username: "mailer@example.com",
 			password: password,
-			from:     "relay@example.com",
-			to:       "admin@example.com",
 		},
 		dial: srv.dial,
 	}
-	err := sender.send(context.Background(), "ada-relay 管理员令牌", mailTestToken)
+	err := sender.send(context.Background(), "relay@example.com", "admin@example.com", "ada-relay 管理员令牌", mailTestToken)
 	if err == nil {
 		t.Fatal("服务器拒绝认证时 send 应返回错误")
 	}

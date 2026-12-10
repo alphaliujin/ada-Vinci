@@ -81,8 +81,9 @@ type MailConfig struct {
 	SMTPPort     int    `yaml:"smtp_port"` // 仅 465（隐式 TLS）或 587（STARTTLS）
 	Username     string `yaml:"username"`
 	PasswordFile string `yaml:"password_file"`
-	From         string `yaml:"from"`
-	To           string `yaml:"to"`
+	SettingsFile string `yaml:"settings_file"` // Web 可修改的 from/to（0600 JSON）
+	From         string `yaml:"from"`          // 初始发件地址（settings 文件缺失时使用）
+	To           string `yaml:"to"`            // 初始收件地址（settings 文件缺失时使用）
 }
 
 type LimitsConfig struct {
@@ -226,7 +227,7 @@ func (c *Config) Validate() error {
 		}
 	}
 	mailSet := c.Mail.SMTPHost != "" || c.Mail.SMTPPort != 0 || c.Mail.Username != "" ||
-		c.Mail.PasswordFile != "" || c.Mail.From != "" || c.Mail.To != ""
+		c.Mail.PasswordFile != "" || c.Mail.SettingsFile != "" || c.Mail.From != "" || c.Mail.To != ""
 	if mailSet {
 		if c.Mail.SMTPHost == "" {
 			add("mail.smtp_host 不能为空")
@@ -240,11 +241,15 @@ func (c *Config) Validate() error {
 		if c.Mail.PasswordFile == "" {
 			add("mail.password_file 不能为空")
 		}
-		if c.Mail.From == "" {
-			add("mail.from 不能为空")
+		if c.Mail.SettingsFile == "" {
+			add("mail.settings_file 不能为空（Web 修改 from/to 的持久化文件）")
 		}
-		if c.Mail.To == "" {
-			add("mail.to 不能为空")
+		// from/to 用与 Web API 相同的规范化逻辑校验；空值/控制字符/非法地址均拒绝。
+		if _, err := normalizeMailAddress(c.Mail.From); err != nil {
+			add("mail.from 无效: %v", err)
+		}
+		if _, err := normalizeMailAddress(c.Mail.To); err != nil {
+			add("mail.to 无效: %v", err)
 		}
 		if c.Auth.AdminTokenFile == "" {
 			add("mail 需要 auth.admin_token_file（轮换后的令牌写入该文件）")

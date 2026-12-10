@@ -27,6 +27,8 @@ var rotateTokenRe = regexp.MustCompile(`[0-9a-f]{64}`)
 type fakeMailer struct {
 	mu      sync.Mutex
 	calls   int
+	from    string
+	to      string
 	subject string
 	body    string
 	err     error
@@ -35,7 +37,7 @@ type fakeMailer struct {
 	started chan struct{}
 }
 
-func (f *fakeMailer) send(_ context.Context, subject, body string) error {
+func (f *fakeMailer) send(_ context.Context, from, to, subject, body string) error {
 	if f.started != nil {
 		select {
 		case f.started <- struct{}{}:
@@ -48,16 +50,18 @@ func (f *fakeMailer) send(_ context.Context, subject, body string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
+	f.from = from
+	f.to = to
 	f.subject = subject
 	f.body = body
 	return f.err
 }
 
 // result 读取调用记录（并发安全）。
-func (f *fakeMailer) result() (calls int, subject, body string) {
+func (f *fakeMailer) result() (calls int, from, to, subject, body string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.calls, f.subject, f.body
+	return f.calls, f.from, f.to, f.subject, f.body
 }
 
 // rotateTestServer 构造文件 token store（初值 testAdminToken）与注入依赖的服务器。
@@ -77,6 +81,8 @@ func rotateTestServer(t *testing.T, mail mailSender) (*Server, *adminTokenStore,
 	deps := ServerDeps{AdminTokens: store, Now: func() time.Time { return rotateTestNow }}
 	if mail != nil {
 		deps.Mail = mail
+		// 轮换发信要求 mail 与 mailSettings 同时存在；注入回退到测试地址的 store。
+		deps.MailSettings = mailSettingsForTest(t)
 	}
 	srv := newServer(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), deps)
 	return srv, store, path
@@ -125,9 +131,13 @@ func TestRotateAdminTokenSuccess(t *testing.T) {
 		t.Fatalf("204 响应体应为空，得到 %q", body)
 	}
 
-	calls, subject, mailBody := mail.result()
+	calls, mailFrom, mailTo, subject, mailBody := mail.result()
 	if calls != 1 {
 		t.Fatalf("邮件发送次数 = %d, want 1", calls)
+	}
+	if mailFrom != mailSettingsTestFrom || mailTo != mailSettingsTestTo {
+		t.Fatalf("邮件 from/to = (%q, %q), want settings 默认值 (%q, %q)",
+			mailFrom, mailTo, mailSettingsTestFrom, mailSettingsTestTo)
 	}
 	if subject != "ada-relay 管理员令牌" {
 		t.Fatalf("邮件主题 = %q, want %q", subject, "ada-relay 管理员令牌")
@@ -200,7 +210,7 @@ func TestRotateAdminTokenMailFailureKeepsOld(t *testing.T) {
 	loginWith(t, ts.URL, testAdminToken)
 
 	// 响应体不得包含邮件里的新 token。
-	_, _, mailBody := mail.result()
+	_, _, _, _, mailBody := mail.result()
 	generated := rotateTokenRe.FindString(mailBody)
 	if generated == "" {
 		t.Fatalf("邮件正文缺少新 token：%q", mailBody)
@@ -231,7 +241,7 @@ func TestRotateAdminTokenPersistFailureKeepsOld(t *testing.T) {
 	loginWith(t, ts.URL, testAdminToken)
 
 	// 响应体不得包含邮件里的新 token。
-	_, _, mailBody := mail.result()
+	_, _, _, _, mailBody := mail.result()
 	generated := rotateTokenRe.FindString(mailBody)
 	if generated != "" && strings.Contains(string(body), generated) {
 		t.Fatalf("500 响应体泄露新 token：%q", body)
@@ -271,7 +281,7 @@ func TestRotateAdminTokenRateLimited(t *testing.T) {
 	if got := resp.Header.Get("Retry-After"); got != "300" {
 		t.Fatalf("Retry-After = %q, want %q", got, "300")
 	}
-	if calls, _, _ := mail.result(); calls != 1 {
+	if calls, _, _, _, _ := mail.result(); calls != 1 {
 		t.Fatalf("被限流的请求不应发信，calls = %d", calls)
 	}
 	if store.current() == testAdminToken {
@@ -351,10 +361,39 @@ func TestRotateAdminTokenConcurrent(t *testing.T) {
 	if allowed.code != http.StatusNoContent {
 		t.Fatalf("并发请求之一 = %d, want 204", allowed.code)
 	}
-	if calls, _, _ := mail.result(); calls != 1 {
+	if calls, _, _, _, _ := mail.result(); calls != 1 {
 		t.Fatalf("并发轮换应只发一封邮件，calls = %d", calls)
 	}
 	if store.current() == testAdminToken {
 		t.Fatal("并发轮换后 token 应已更新")
+	}
+}
+
+func TestRotateUsesCurrentMailSettings(t *testing.T) {
+	mail := &fakeMailer{}
+	srv, _, _ := rotateTestServer(t, mail)
+	ts := rotateHTTP(t, srv)
+
+	// 通过 API 保存新的 from/to。
+	resp, body := httpReq(t, ts.URL, http.MethodPut, "/api/mail-settings", testAdminToken, nil,
+		`{"from":"new-from@example.com","to":"new-to@example.com"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("保存邮件设置 = %d, want 200（%s）", resp.StatusCode, body)
+	}
+
+	resp, body = httpReq(t, ts.URL, http.MethodPost, "/api/admin-token/rotate", "", nil, "")
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("轮换 = %d, want 204（%s）", resp.StatusCode, body)
+	}
+
+	calls, from, to, _, mailBody := mail.result()
+	if calls != 1 {
+		t.Fatalf("邮件发送次数 = %d, want 1", calls)
+	}
+	if from != "new-from@example.com" || to != "new-to@example.com" {
+		t.Fatalf("邮件 from/to = (%q, %q), want 保存后的新地址", from, to)
+	}
+	if token := rotateTokenRe.FindString(mailBody); token == "" {
+		t.Fatalf("邮件正文仍应包含新 token：%q", mailBody)
 	}
 }

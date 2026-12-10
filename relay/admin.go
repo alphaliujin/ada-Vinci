@@ -166,7 +166,7 @@ func (s *Server) handleAdminTokenRotate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if s.mail == nil {
+	if s.mail == nil || s.mailSettings == nil {
 		s.log.Info("admin token 轮换", "ip", ip, "ok", false, "reason", "mail_unconfigured")
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "mail not configured"})
 		return
@@ -182,7 +182,8 @@ func (s *Server) handleAdminTokenRotate(w http.ResponseWriter, r *http.Request) 
 	// 独立 context 限制发信时长（与 SMTP 整体预算一致），不随客户端断开取消。
 	ctx, cancel := context.WithTimeout(context.Background(), mailTotalTimeout)
 	defer cancel()
-	if err := s.mail.send(ctx, "ada-relay 管理员令牌", adminTokenMailBody(token, now, ip)); err != nil {
+	from, to := s.mailSettings.current()
+	if err := s.mail.send(ctx, from, to, "ada-relay 管理员令牌", adminTokenMailBody(token, now, ip)); err != nil {
 		s.log.Warn("admin token 轮换", "ip", ip, "ok", false, "reason", "smtp", "err", err)
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "mail send failed"})
 		return
@@ -197,6 +198,51 @@ func (s *Server) handleAdminTokenRotate(w http.ResponseWriter, r *http.Request) 
 	s.admin.clearAll()
 	s.log.Info("admin token 轮换", "ip", ip, "ok", true)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleMailSettingsGet 返回当前发件/收件地址；mail 或 settings 缺失时 503。
+func (s *Server) handleMailSettingsGet(w http.ResponseWriter, _ *http.Request) {
+	if s.mail == nil || s.mailSettings == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "mail not configured"})
+		return
+	}
+	from, to := s.mailSettings.current()
+	writeJSON(w, http.StatusOK, map[string]string{"from": from, "to": to})
+}
+
+// handleMailSettingsPut 校验并原子保存发件/收件地址：
+// 400 非法输入、503 未配置邮件、500 落盘失败；成功 200 返回规范化值。
+func (s *Server) handleMailSettingsPut(w http.ResponseWriter, r *http.Request) {
+	if s.mail == nil || s.mailSettings == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "mail not configured"})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	var req struct {
+		From string `json:"from"`
+		To   string `json:"to"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
+		return
+	}
+	from, err := normalizeMailAddress(req.From)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid from address"})
+		return
+	}
+	to, err := normalizeMailAddress(req.To)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid to address"})
+		return
+	}
+	if err := s.mailSettings.save(from, to); err != nil {
+		s.log.Error("保存邮件设置", "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "persist failed"})
+		return
+	}
+	s.log.Info("邮件设置已更新", "ip", clientIP(r), "from", from, "to", to)
+	writeJSON(w, http.StatusOK, map[string]string{"from": from, "to": to})
 }
 
 func (s *Server) handleMachines(w http.ResponseWriter, _ *http.Request) {
@@ -239,6 +285,9 @@ func (s *Server) registerAdminRoutes(mux *http.ServeMux, readOnly bool) {
 	mux.HandleFunc("DELETE /api/tokens/{id}", s.adminAuth(s.handleTokenDelete))
 	// admin token 轮换匿名可用（找回流程在登录之前），安全边界由限流与邮件交付承担。
 	mux.HandleFunc("POST /api/admin-token/rotate", s.handleAdminTokenRotate)
+	// 发件/收件地址只允许已鉴权的 admin 修改；轮换请求方不能指定地址。
+	mux.HandleFunc("GET /api/mail-settings", s.adminAuth(s.handleMailSettingsGet))
+	mux.HandleFunc("PUT /api/mail-settings", s.adminAuth(s.handleMailSettingsPut))
 }
 
 // AdminHandler 本机管理面路由（全量，含 kick）。

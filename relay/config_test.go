@@ -254,6 +254,7 @@ mail:
   smtp_port: %d
   username: user
   password_file: /etc/ada-relay/smtp-password
+  settings_file: /var/lib/ada-relay/mail-settings.json
   from: relay@example.com
   to: admin@example.com
 `, port)
@@ -274,8 +275,11 @@ func TestConfigMailValidation(t *testing.T) {
 		{"端口 2525", validAdminTokenFileYAML + mailSection(2525), "smtp_port"},
 		{"缺 username", strings.Replace(full465, "  username: user\n", "", 1), "username"},
 		{"缺 password_file", strings.Replace(full465, "  password_file: /etc/ada-relay/smtp-password\n", "", 1), "password_file"},
+		{"缺 settings_file", strings.Replace(full465, "  settings_file: /var/lib/ada-relay/mail-settings.json\n", "", 1), "settings_file"},
 		{"缺 from", strings.Replace(full465, "  from: relay@example.com\n", "", 1), "from"},
 		{"缺 to", strings.Replace(full465, "  to: admin@example.com\n", "", 1), "to"},
+		{"from 非法", strings.Replace(full465, "  from: relay@example.com\n", "  from: not-an-email\n", 1), "mail.from"},
+		{"to 非法", strings.Replace(full465, "  to: admin@example.com\n", "  to: not-an-email\n", 1), "mail.to"},
 		// 每个 case 都是完整的 YAML 文档（不追加第二个顶层 auth: 块，避免重复键）。
 		{"有 mail 但无 admin_token_file", validAutocertYAML + mailSection(465), "admin_token_file"},
 	}

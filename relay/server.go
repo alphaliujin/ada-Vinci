@@ -68,10 +68,11 @@ type Server struct {
 	reg   *Registry
 	admin *adminStore
 
-	// admin token 与轮换依赖：main.go 注入文件 store 与邮件发送器；
+	// admin token 与轮换依赖：main.go 注入文件 store、邮件发送器与邮件设置；
 	// 测试可注入假时钟与假 store（ServerDeps）。
 	adminTokens   *adminTokenStore
 	mail          mailSender
+	mailSettings  *mailSettingsStore
 	rotateLimiter *rotationLimiter
 	now           func() time.Time
 
@@ -95,9 +96,10 @@ type Server struct {
 
 // ServerDeps 是 newServer 的可选注入项；零值字段按配置或默认实现兜底。
 type ServerDeps struct {
-	AdminTokens *adminTokenStore
-	Mail        mailSender
-	Now         func() time.Time
+	AdminTokens  *adminTokenStore
+	Mail         mailSender
+	MailSettings *mailSettingsStore
+	Now          func() time.Time
 }
 
 // NewServer 以配置构造服务（生产入口，依赖使用默认实现）。
@@ -123,6 +125,7 @@ func newServer(cfg *Config, logger *slog.Logger, deps ServerDeps) *Server {
 		sessions:      map[*proto.Session]struct{}{},
 		adminTokens:   deps.AdminTokens,
 		mail:          deps.Mail,
+		mailSettings:  deps.MailSettings,
 		rotateLimiter: newRotationLimiter(),
 		now:           deps.Now,
 	}

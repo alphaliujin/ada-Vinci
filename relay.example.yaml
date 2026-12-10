@@ -27,12 +27,14 @@ auth:
 
 # mail：管理员令牌轮换的邮件通知。整段缺省即未启用（轮换接口返回 503）；
 # 一旦填写任一字段，下列字段全部必填，且 auth.admin_token_file 必须配置。
+# from/to 是初始值；登录仪表盘可修改，修改结果存入 settings_file（0600 JSON）。
 # mail:
 #   smtp_host: mail.example.com
 #   smtp_port: 465          # 465 隐式 TLS；587 STARTTLS
 #   username: user
 #   password_file: /etc/ada-relay/smtp-password
-#   from: relay@example.com
+#   settings_file: /var/lib/ada-relay/mail-settings.json   # Web 保存的 from/to
+#   from: relay@example.com   # 发件地址须与 SMTP 账号匹配
 #   to: admin@example.com
 
 limits:
