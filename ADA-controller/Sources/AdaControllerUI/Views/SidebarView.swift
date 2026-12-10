@@ -216,6 +216,13 @@ struct SidebarView: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
+            Button("重连") {
+                appState.reconnectMachine(named: row.name)
+            }
+            .buttonStyle(.borderless)
+            .font(.caption2)
+            .help("重新连接 \(row.name)")
+            .accessibilityIdentifier("machine-reconnect-\(row.name)")
             Text(row.state.displayName)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
