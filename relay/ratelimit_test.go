@@ -1,0 +1,124 @@
+package main
+
+import (
+	"testing"
+	"time"
+)
+
+// 所有测试使用显式传入的假时钟，不实际等待。
+
+func rotationTestBase() time.Time {
+	return time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+}
+
+// 全局冷却：t0 允许；t0+1m 拒绝且剩余 4m；t0+5m 边界处再次允许。
+func TestRotationLimiterGlobalCooldown(t *testing.T) {
+	t0 := rotationTestBase()
+	l := newRotationLimiter()
+
+	if ok, retry := l.allow("192.0.2.1", t0); !ok || retry != 0 {
+		t.Fatalf("t0 allow() = (%v, %v), want (true, 0)", ok, retry)
+	}
+	if ok, retry := l.allow("192.0.2.2", t0.Add(time.Minute)); ok || retry != 4*time.Minute {
+		t.Fatalf("t0+1m allow() = (%v, %v), want (false, 4m)", ok, retry)
+	}
+	if ok, retry := l.allow("192.0.2.1", t0.Add(rotateGlobalCooldown)); !ok || retry != 0 {
+		t.Fatalf("t0+5m allow() = (%v, %v), want (true, 0)", ok, retry)
+	}
+}
+
+// 同一 IP 三次允许后拒绝；第四次拒绝的 retryAfter 为最早记录滑出窗口的剩余时长。
+func TestRotationLimiterPerIP(t *testing.T) {
+	t0 := rotationTestBase()
+	l := newRotationLimiter()
+	const ip = "192.0.2.10"
+
+	for i := 0; i < rotatePerIPLimit; i++ {
+		at := t0.Add(time.Duration(i) * rotateGlobalCooldown)
+		if ok, retry := l.allow(ip, at); !ok || retry != 0 {
+			t.Fatalf("第 %d 次 allow(%s, t0+%v) = (%v, %v), want (true, 0)",
+				i+1, ip, at.Sub(t0), ok, retry)
+		}
+	}
+
+	at := t0.Add(rotatePerIPLimit * rotateGlobalCooldown) // t0+15m，全局冷却已过
+	wantRetry := rotatePerIPWindow - rotatePerIPLimit*rotateGlobalCooldown
+	if ok, retry := l.allow(ip, at); ok || retry != wantRetry {
+		t.Fatalf("第 4 次 allow(%s, t0+15m) = (%v, %v), want (false, %v)", ip, ok, retry, wantRetry)
+	}
+	// 同一时刻不同 IP 只受全局冷却约束（此刻已过），应允许。
+	if ok, retry := l.allow("192.0.2.11", at); !ok || retry != 0 {
+		t.Fatalf("不同 IP 在 t0+15m allow() = (%v, %v), want (true, 0)", ok, retry)
+	}
+}
+
+// 窗口过期：t0 的记录在 t0+1h 滑出窗口后，配额不再占满。
+func TestRotationLimiterWindowExpires(t *testing.T) {
+	t0 := rotationTestBase()
+	l := newRotationLimiter()
+	const ip = "192.0.2.20"
+
+	for i := 0; i < rotatePerIPLimit; i++ {
+		if ok, _ := l.allow(ip, t0.Add(time.Duration(i)*rotateGlobalCooldown)); !ok {
+			t.Fatalf("第 %d 次 allow 应允许", i+1)
+		}
+	}
+	// t0+1h：t0 的记录恰好过期，剩两条不足配额，应再次允许；
+	// 若不清理过期记录仍是三条，会错误拒绝。
+	if ok, retry := l.allow(ip, t0.Add(rotatePerIPWindow)); !ok || retry != 0 {
+		t.Fatalf("窗口过期后 allow() = (%v, %v), want (true, 0)", ok, retry)
+	}
+}
+
+// 全局冷却跨 IP 共享：IP A 允许后 IP B 在冷却内被拒绝。
+func TestRotationLimiterGlobalSharedAcrossIPs(t *testing.T) {
+	t0 := rotationTestBase()
+	l := newRotationLimiter()
+
+	if ok, retry := l.allow("192.0.2.30", t0); !ok || retry != 0 {
+		t.Fatalf("IP A t0 allow() = (%v, %v), want (true, 0)", ok, retry)
+	}
+	if ok, retry := l.allow("192.0.2.31", t0.Add(time.Minute)); ok || retry != 4*time.Minute {
+		t.Fatalf("IP B t0+1m allow() = (%v, %v), want (false, 4m)", ok, retry)
+	}
+}
+
+// 两个限制同时挡住时，retryAfter 取较晚的可重试时间。
+func TestRotationLimiterBothLimitsBlockedUsesLaterRetry(t *testing.T) {
+	t0 := rotationTestBase()
+	l := newRotationLimiter()
+	const ip = "192.0.2.40"
+
+	for i := 0; i < rotatePerIPLimit; i++ {
+		if ok, _ := l.allow(ip, t0.Add(time.Duration(i)*rotateGlobalCooldown)); !ok {
+			t.Fatalf("第 %d 次 allow 应允许", i+1)
+		}
+	}
+	// t0+11m：全局冷却剩 4m；IP 窗口最早 t0+1h 才放行，剩 49m。应取较晚的 49m。
+	at := t0.Add(11 * time.Minute)
+	if ok, retry := l.allow(ip, at); ok || retry != 49*time.Minute {
+		t.Fatalf("双重受限 allow() = (%v, %v), want (false, 49m)", ok, retry)
+	}
+}
+
+// 拒绝不得记账：被全局冷却拒绝的请求不占用该 IP 的配额。
+func TestRotationLimiterRejectionNotRecorded(t *testing.T) {
+	t0 := rotationTestBase()
+	l := newRotationLimiter()
+	const ipB = "192.0.2.51"
+
+	if ok, _ := l.allow("192.0.2.50", t0); !ok {
+		t.Fatal("IP A 在 t0 应允许")
+	}
+	if ok, _ := l.allow(ipB, t0.Add(time.Minute)); ok {
+		t.Fatal("IP B 在全局冷却内应被拒绝")
+	}
+	// 若那次拒绝被记账，IP B 在 t0+5m/+10m/+15m 的第三次允许会被配额挡住。
+	for i := 1; i <= rotatePerIPLimit; i++ {
+		at := t0.Add(time.Duration(i) * rotateGlobalCooldown)
+		if ok, retry := l.allow(ipB, at); !ok || retry != 0 {
+			t.Fatalf("IP B t0+%v allow() = (%v, %v)；被拒绝的请求不应占用配额",
+				at.Sub(t0), ok, retry)
+		}
+	}
+}
