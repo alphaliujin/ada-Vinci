@@ -114,26 +114,26 @@ struct ComposerView: View {
             } label: {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.title2)
-                    .foregroundStyle(canSend ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(canSend ? Color.blue : Color.secondary)
             }
             .buttonStyle(.borderless)
             .keyboardShortcut(.return, modifiers: .command)
             .disabled(!canSend)
             .help("发送（回车；⇧回车换行）")
 
-            if chat.state.isRunning {
-                Button {
-                    // 只中断当前轮次，会话与 claude 子进程保留，可继续发送。
-                    appState.stopTurn()
-                } label: {
-                    Image(systemName: "stop.circle.fill")
-                        .font(.title2)
-                        .foregroundStyle(.red)
-                }
-                .buttonStyle(.borderless)
-                .help("终止任务：中断当前轮次，不结束会话")
-                .accessibilityIdentifier("composer-terminate-button")
+            // 常驻显示：可中断时红色，空闲时灰色不可点。
+            Button {
+                // 只中断当前轮次，会话与 claude 子进程保留，可继续发送。
+                appState.stopTurn()
+            } label: {
+                Image(systemName: "stop.circle.fill")
+                    .font(.title2)
+                    .foregroundStyle(chat.state.isRunning ? Color.red : Color.secondary)
             }
+            .buttonStyle(.borderless)
+            .disabled(!chat.state.isRunning)
+            .help("终止任务：中断当前轮次，不结束会话")
+            .accessibilityIdentifier("composer-terminate-button")
         }
         .padding(.bottom, 2)
     }
