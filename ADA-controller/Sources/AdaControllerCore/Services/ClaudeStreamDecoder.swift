@@ -85,6 +85,15 @@ public struct ClaudeStreamDecoder {
             return [.event(.permissionDenied(toolName: dictionary["tool_name"] as? String,
                                              toolUseID: dictionary["tool_use_id"] as? String))]
         }
+        // 模型 API 失败：CLI 可能在网络/网关不可达时反复重试；把原因出示给用户，
+        // 否则界面会长时间毫无反馈。
+        if subtype == "api_error" {
+            let error = dictionary["error"] as? [String: Any]
+            let detail = (error?["formatted"] as? String)
+                ?? (error?["message"] as? String)
+                ?? "模型 API 连接失败"
+            return [.event(.apiError(message: detail))]
+        }
         return [.event(.system(subtype: subtype,
                                sessionID: dictionary["session_id"] as? String))]
     }

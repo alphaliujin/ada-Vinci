@@ -484,8 +484,13 @@ public final class AppState: ObservableObject {
     }
 
     /// 返回未知主机的待确认指纹；已信任时为空数组。
-    public func pendingDirectHostIdentities(for machine: DirectMachine) async throws -> [HostIdentity] {
-        try await makeDirectChecker().pendingHostIdentities(machine)
+    /// replacingStored=true 时强制重扫（用于主机密钥变化后的显式更新）。
+    public func pendingDirectHostIdentities(
+        for machine: DirectMachine,
+        replacingStored: Bool = false
+    ) async throws -> [HostIdentity] {
+        try await makeDirectChecker().pendingHostIdentities(machine,
+                                                            replacingStored: replacingStored)
     }
 
     /// 用户确认指纹后写入应用自有 known_hosts。
@@ -509,6 +514,11 @@ public final class AppState: ObservableObject {
         }
         config = updated
         chatController.invalidateDirectMachine(id: id)
+        do {
+            try makeDirectChecker().forgetHosts(machine)
+        } catch {
+            log(.warn, "直连", "清理 \(machine.name) 的主机密钥记录失败：\(error.localizedDescription)")
+        }
         do {
             try secretStore.set(nil,
                                 account: SecretAccounts.directSSHPassword(id: id))

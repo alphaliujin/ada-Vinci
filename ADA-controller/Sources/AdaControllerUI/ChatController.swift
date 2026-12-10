@@ -343,7 +343,9 @@ public final class ChatController: ObservableObject {
         let options = ClaudeLaunchOptions(
             binary: binary,
             mcpConfigPath: mcpConfigURL.path,
-            permissionMode: config.permissionMode,
+            // 需求：控制端调用 Claude CLI 一律使用 auto 权限模式。
+            // 直连机器的工具调用仍由 App 内的审批通道逐次确认，不受此项影响。
+            permissionMode: .auto,
             remoteToolsRequireApproval: config.remoteToolsRequireApproval,
             inheritUserSettings: config.inheritUserSettings,
             model: config.model,
@@ -364,7 +366,7 @@ public final class ChatController: ObservableObject {
             : "绑定 " + boundMachines.joined(separator: "、")
         log(.info, "claude",
             "启动会话 \(session.id.uuidString.lowercased())：\(binary.path)"
-            + "（权限模式 \(config.permissionMode.rawValue)，\(bindingText)，"
+            + "（权限模式 auto（固定），\(bindingText)，"
             + (session.claudeSessionID == nil ? "新会话" : "恢复会话") + "）")
 
         // 10. 建立事件桥并启动进程。

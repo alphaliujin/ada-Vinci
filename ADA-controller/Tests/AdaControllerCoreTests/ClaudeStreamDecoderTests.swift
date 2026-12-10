@@ -83,6 +83,24 @@ final class ClaudeStreamDecoderTests: XCTestCase {
                        [.event(.permissionDenied(toolName: nil, toolUseID: nil))])
     }
 
+    /// system/api_error 把 CLI 的可读原因带到界面，避免网关不可达时毫无反馈。
+    func testSystemAPIErrorSurfacesDetail() {
+        let formatted = "Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)"
+        let withFormatted = rawLine(
+            #"{"type":"system","subtype":"api_error","error":{"message":"Connection error.","formatted":"\#(formatted)"}}"#)
+        XCTAssertEqual(decoder.decode(withFormatted, now: now),
+                       [.event(.apiError(message: formatted))])
+
+        // 没有 formatted 时回退 message；两者都缺失时使用固定文案。
+        let messageOnly = rawLine(
+            #"{"type":"system","subtype":"api_error","error":{"message":"Connection error."}}"#)
+        XCTAssertEqual(decoder.decode(messageOnly, now: now),
+                       [.event(.apiError(message: "Connection error."))])
+        let noDetail = rawLine(#"{"type":"system","subtype":"api_error"}"#)
+        XCTAssertEqual(decoder.decode(noDetail, now: now),
+                       [.event(.apiError(message: "模型 API 连接失败"))])
+    }
+
     // MARK: - assistant 内容块
 
     /// assistant 的 content 数组按顺序产出 text / thinking / tool_use；

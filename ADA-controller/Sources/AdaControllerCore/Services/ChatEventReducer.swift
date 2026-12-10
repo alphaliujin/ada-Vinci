@@ -100,6 +100,13 @@ public struct ChatEventReducer: Sendable {
             messages.append(ChatMessage(kind: .system(text: "权限被拒绝：\(name)"),
                                         timestamp: now))
 
+        case .apiError(let message):
+            // CLI 在网关不可达时会连续重试；相同原因只呈现一条，避免刷屏。
+            let text = "模型 API 连接失败：\(message)。"
+                + "请检查网络或本地模型网关后重试。"
+            if case .system(let last)? = messages.last?.kind, last == text { return }
+            messages.append(ChatMessage(kind: .system(text: text), timestamp: now))
+
         case .result(let isError, let summary, let costUSD, let durationMs, let sessionID):
             // 轮次收尾：记录摘要、清空两个流式缓冲（防止残留文本串到下一轮），
             // 再追加一条 result 消息供界面展示成本/耗时。

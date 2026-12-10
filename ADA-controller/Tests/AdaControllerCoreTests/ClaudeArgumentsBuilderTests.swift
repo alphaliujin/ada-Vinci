@@ -101,6 +101,15 @@ final class ClaudeArgumentsBuilderTests: XCTestCase {
         XCTAssertFalse(expected.contains(options.binary.path))
     }
 
+    /// auto 模式：--permission-mode auto；不是 bypass，仍需控制协议处理剩余询问。
+    func testAutoPermissionModeArguments() {
+        let options = makeOptions(permissionMode: .auto)
+        let arguments = ClaudeArgumentsBuilder.arguments(for: options)
+        let index = arguments.firstIndex(of: "--permission-mode")
+        XCTAssertEqual(index.map { arguments[$0 + 1] }, "auto")
+        XCTAssertTrue(arguments.contains("--permission-prompt-tool"))
+    }
+
     /// bypass 模式：--permission-mode bypassPermissions，省略 --permission-prompt-tool stdio。
     func testBypassModeFullArgumentArray() {
         let options = makeOptions(permissionMode: .bypass)

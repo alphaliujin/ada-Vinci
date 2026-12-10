@@ -91,6 +91,27 @@ final class DirectConnectUITests: XCTestCase {
                        "取消后 config.json 不得包含直连机器")
     }
 
+    /// 主机密钥变化：必须显式展示新指纹，用户确认「更新指纹并连接」后才登记。
+    func testHostKeyChangeCanBeReplacedAfterConfirmation() throws {
+        launch(mode: "hostKeyOnce")
+        openDirectConnectSheet()
+
+        let host = app.textFields["direct-host-field"]
+        XCTAssertTrue(host.waitForExistence(timeout: 5))
+        host.click()
+        host.typeText("ui-test-host")
+        app.buttons["direct-submit-button"].click()
+
+        let update = app.buttons["更新指纹并连接"]
+        XCTAssertTrue(update.waitForExistence(timeout: 10),
+                      "检测到旧记录时应提示主机密钥已变化，而不是直接失败")
+        update.click()
+
+        XCTAssertTrue(element("machine-row-ui-test-host").waitForExistence(timeout: 10),
+                      "确认新指纹后应完成登记")
+        XCTAssertEqual(machineRowCount(), 1)
+    }
+
     func testStaleSettingsSavePreservesDirectHosts() throws {
         launch(mode: "success")
         // 先打开设置窗口，形成「旧草稿」。

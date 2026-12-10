@@ -221,19 +221,15 @@ struct GeneralSettingsTab: View {
                 HStack(spacing: 14) {
                     Text("权限模式")
                         .foregroundStyle(.secondary)
-                    Picker("", selection: $draft.permissionMode) {
-                        ForEach(PermissionMode.allCases, id: \.self) { mode in
-                            Text(Self.permissionModeLabel(mode)).tag(mode)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .frame(width: 160)
+                    Text("auto（固定）")
+                        .font(.system(.body, design: .monospaced))
                     Spacer()
                 }
-                Text(Self.permissionModeFootnote(draft.permissionMode))
+                Text("控制端调用 Claude CLI 一律使用 auto 模式：由 CLI 自身的安全判定"
+                     + "自动批准常规操作；直连机器的工具调用仍会在 App 内逐次确认。")
                     .font(.caption)
-                    .foregroundStyle(draft.permissionMode == .bypass ? .orange : .secondary)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 Divider()
 
@@ -252,25 +248,6 @@ struct GeneralSettingsTab: View {
                 }
             }
             .padding(6)
-        }
-    }
-
-    private static func permissionModeLabel(_ mode: PermissionMode) -> String {
-        switch mode {
-        case .ask: return "询问"
-        case .acceptEdits: return "自动接受编辑"
-        case .bypass: return "完全放开"
-        }
-    }
-
-    private static func permissionModeFootnote(_ mode: PermissionMode) -> String {
-        switch mode {
-        case .ask:
-            return "询问：claude 每次调用敏感工具都会弹出原生确认；最安全。"
-        case .acceptEdits:
-            return "自动接受编辑：文件编辑类工具自动放行，其余敏感操作仍会询问。"
-        case .bypass:
-            return "完全放开：所有工具调用直接放行、不再弹确认。仅建议在受控环境中使用。"
         }
     }
 

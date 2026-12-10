@@ -39,6 +39,8 @@ public enum ClaudeEvent: Equatable, Sendable {
     case toolProgress(id: String, name: String, elapsedSeconds: Int)
     /// 权限被拒通知（system/permission_denied）；两个字段都可能缺失。
     case permissionDenied(toolName: String?, toolUseID: String?)
+    /// 模型 API 调用失败（system/api_error）；message 为 CLI 给出的可读原因。
+    case apiError(message: String)
     /// 一轮生成结束；summary 为 result 文本或 subtype 回退，cost/duration/session 可选。
     case result(isError: Bool, summary: String, costUSD: Double?, durationMs: Int?, sessionID: String?)
 }

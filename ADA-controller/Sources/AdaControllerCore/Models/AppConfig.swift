@@ -17,18 +17,22 @@ import Foundation
 public enum PermissionMode: String, Codable, Sendable, CaseIterable {
     /// 每次敏感工具调用都向用户确认（映射 CLI 的 manual）。
     case ask
+    /// CLI 自身的安全判定自动批准常规操作（映射 CLI 的 auto）。
+    case auto
     /// 自动接受文件编辑，其余敏感操作仍需确认。
     case acceptEdits
     /// 全部放行（映射 CLI 的 bypassPermissions），仅建议在受控环境使用。
     case bypass
 
     /// 映射为 claude CLI `--permission-mode` 与控制通道 `set_permission_mode`
-    /// 共用的取值（设计文档 §6.5：ask→manual、acceptEdits→acceptEdits、
+    /// 共用的取值（ask→manual、auto→auto、acceptEdits→acceptEdits、
     /// bypass→bypassPermissions）。
     public var cliValue: String {
         switch self {
         case .ask:
             return "manual"
+        case .auto:
+            return "auto"
         case .acceptEdits:
             return "acceptEdits"
         case .bypass:
@@ -56,7 +60,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var effort: String?
     /// 自定义 agent 名称（claude --agent）；nil 表示使用 CLI 默认或用户设置。
     public var agent: String?
-    /// 权限模式，默认 .ask。
+    /// 权限模式；控制端调用 CLI 时固定使用 auto（此字段保留兼容旧配置）。
     public var permissionMode: PermissionMode
     /// 远程 MCP 工具是否逐次要求确认；默认 false（自动放行）。
     public var remoteToolsRequireApproval: Bool
@@ -78,7 +82,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
                 model: String? = nil,
                 effort: String? = nil,
                 agent: String? = nil,
-                permissionMode: PermissionMode = .ask,
+                permissionMode: PermissionMode = .auto,
                 remoteToolsRequireApproval: Bool = false,
                 environment: [String: String] = [:],
                 customSystemPrompt: String? = nil,
@@ -124,7 +128,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         effort = try container.decodeIfPresent(String.self, forKey: .effort)
         agent = try container.decodeIfPresent(String.self, forKey: .agent)
         permissionMode = try container.decodeIfPresent(PermissionMode.self,
-                                                       forKey: .permissionMode) ?? .ask
+                                                       forKey: .permissionMode) ?? .auto
         remoteToolsRequireApproval = try container.decodeIfPresent(
             Bool.self, forKey: .remoteToolsRequireApproval) ?? false
         let environmentKeys = try container.decodeIfPresent([String].self,

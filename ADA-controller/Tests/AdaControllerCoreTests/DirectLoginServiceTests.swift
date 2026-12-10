@@ -331,6 +331,95 @@ final class DirectLoginServiceTests: XCTestCase {
         XCTAssertEqual(reloaded.directMachines, [machine])
     }
 
+    /// 删除直连机器时必须清掉该主机在应用 known_hosts 中的记录，否则
+    /// “删除后重新添加”会一直撞到同一把旧密钥。
+    func testForgetHostsRemovesOnlyMatchingEntries() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let knownHosts = dir.appendingPathComponent("known_hosts")
+        let other = "other.example ssh-rsa AAAAB3NzaC1yc2EAAAA"
+        try Data("""
+        example.com ssh-ed25519 AAAAOLD
+        \(other)
+        [vps.example]:2222 ssh-ed25519 AAAAPORT
+
+        """.utf8).write(to: knownHosts)
+        let service = DirectLoginService(knownHostsURL: knownHosts)
+
+        try service.forgetHosts(makeMachine(host: "example.com", usesPassword: false))
+        let remaining = try String(contentsOf: knownHosts, encoding: .utf8)
+        XCTAssertFalse(remaining.contains("example.com ssh-ed25519 AAAAOLD"))
+        XCTAssertTrue(remaining.contains(other), "其他主机的记录不得被误删")
+        XCTAssertTrue(remaining.contains("[vps.example]:2222"))
+
+        // 幂等：重复删除不抛错。
+        XCTAssertNoThrow(try service.forgetHosts(makeMachine(host: "example.com",
+                                                             usesPassword: false)))
+    }
+
+    /// 用户确认新指纹后，trustHosts 替换同名旧记录，而不是追加两条互相矛盾的行。
+    func testTrustHostsReplacesExistingEntryForSameHost() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let knownHosts = dir.appendingPathComponent("known_hosts")
+        try Data("example.com ssh-rsa AAAAOLD\n".utf8).write(to: knownHosts)
+        let service = DirectLoginService(knownHostsURL: knownHosts)
+        let identity = HostIdentity(host: "example.com",
+                                    keyType: "ssh-ed25519",
+                                    fingerprint: "SHA256:new",
+                                    knownHostsLine: "example.com ssh-ed25519 AAAANEW")
+
+        try service.trustHosts([identity])
+        let lines = try String(contentsOf: knownHosts, encoding: .utf8)
+            .split(separator: "\n").map(String.init)
+        XCTAssertEqual(lines.filter { $0.hasPrefix("example.com ") },
+                       ["example.com ssh-ed25519 AAAANEW"])
+    }
+
+    /// 强制重扫：即使 known_hosts 已有该主机，也应返回当前指纹供用户核对。
+    func testPendingHostIdentitiesCanForceRescanWhenAlreadyStored() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let knownHosts = dir.appendingPathComponent("known_hosts")
+        try Data("example.com ssh-ed25519 AAAAOLD\n".utf8).write(to: knownHosts)
+        let keyLine = "example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample"
+        let executor = FakeSSHExecutor(results: [
+            SSHProcessResult(exitCode: 0, stdout: Data((keyLine + "\n").utf8),
+                             stderr: Data(), timedOut: false),
+        ])
+        let service = DirectLoginService(executor: executor, knownHostsURL: knownHosts)
+        let machine = makeMachine(host: "example.com", usesPassword: false)
+
+        let identities = try await service.pendingHostIdentities(machine,
+                                                                 replacingStored: true)
+        XCTAssertEqual(identities.map(\.knownHostsLine), [keyLine])
+        XCTAssertEqual(executor.invocations.count, 1)
+    }
+
+    /// 应用数据目录含空格（Application Support）：-o 值必须按 ssh_config 语法加引号，
+    /// 否则 ssh 只读到空格前的一段，等同于没有 known_hosts。
+    func testKnownHostsPathWithSpacesIsQuotedInSSHArguments() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let khDirectory = dir.appendingPathComponent("kh dir", isDirectory: true)
+        try FileManager.default.createDirectory(at: khDirectory, withIntermediateDirectories: true)
+        let knownHosts = khDirectory.appendingPathComponent("known_hosts")
+        try Data("example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample\n".utf8)
+            .write(to: knownHosts)
+        let executor = FakeSSHExecutor(results: [
+            SSHProcessResult(exitCode: 0, stdout: Data("Linux\n".utf8),
+                             stderr: Data(), timedOut: false),
+        ])
+        let service = DirectLoginService(executor: executor, knownHostsURL: knownHosts)
+
+        _ = try await service.verify(makeMachine(host: "example.com", usesPassword: false),
+                                     password: nil)
+
+        let arguments = try XCTUnwrap(executor.invocations.first).arguments
+        XCTAssertTrue(arguments.contains("UserKnownHostsFile=\"\(knownHosts.path)\""),
+                      "含空格的路径必须加引号：\(arguments)")
+    }
+
     // MARK: - 首次信任
     func testPendingHostIdentitiesScanOnceThenTrustSkipsRescan() async throws {
         let dir = try makeTempDir()

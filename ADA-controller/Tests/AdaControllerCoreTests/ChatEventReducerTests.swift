@@ -44,8 +44,26 @@ final class ChatEventReducerTests: XCTestCase {
                        "消息时间戳应使用注入的 now", file: file, line: line)
     }
 
-    // MARK: - 流式文本
+    // MARK: - API 错误
 
+    /// CLI 网关不可达时会连续重试：相同原因只呈现一条，变化后再追加。
+    func testAPIErrorRendersOnceAndDeduplicatesConsecutive() {
+        var reducer = ChatEventReducer()
+        let expected = ChatMessage.Kind.system(
+            text: "模型 API 连接失败：Connection refused。请检查网络或本地模型网关后重试。")
+
+        reducer.apply(.apiError(message: "Connection refused"), now: now)
+        reducer.apply(.apiError(message: "Connection refused"), now: now)
+        XCTAssertEqual(kinds(reducer), [expected])
+
+        reducer.apply(.apiError(message: "Timed out"), now: now)
+        XCTAssertEqual(kinds(reducer).count, 2)
+        XCTAssertEqual(kinds(reducer).last,
+                       .system(text: "模型 API 连接失败：Timed out。"
+                               + "请检查网络或本地模型网关后重试。"))
+    }
+
+    // MARK: - 流式文本
     /// textDelta 逐段累积到 streamingText，不产出消息；
     /// 随后 assistantText 产出唯一一条 assistant 消息，并清空流式缓冲。
     func testTextDeltasAccumulateThenCompleteMessageReplacesStreaming() {

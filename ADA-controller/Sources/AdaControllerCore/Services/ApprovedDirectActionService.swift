@@ -202,7 +202,7 @@ public struct ApprovedDirectActionService: Sendable {
         guard let path = Self.nonEmpty(arguments["path"] as? String) else {
             throw DirectToolError.invalidArguments("path 必填")
         }
-        var offset = Self.intValue(arguments["offset"]) ?? 0
+        let offset = Self.intValue(arguments["offset"]) ?? 0
         if offset < 0 { throw DirectToolError.invalidArguments("offset 不得为负") }
         var limit = Self.intValue(arguments["limit"]) ?? 262_144
         if limit <= 0 { limit = 262_144 }

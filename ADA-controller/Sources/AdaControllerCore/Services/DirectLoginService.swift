@@ -114,7 +114,22 @@ public protocol DirectSSHVerifying: Sendable {
 /// 首次连接的主机信任：UI 先取得指纹供用户确认，确认后再写入应用自有 known_hosts。
 public protocol DirectHostTrusting: Sendable {
     func pendingHostIdentities(_ machine: DirectMachine) async throws -> [HostIdentity]
+    /// replacingStored=true 时忽略已记录条目，强制重新扫描（用于密钥变化后的显式更新）。
+    func pendingHostIdentities(_ machine: DirectMachine,
+                               replacingStored: Bool) async throws -> [HostIdentity]
+    /// 写入指纹；同名主机的旧记录会被替换（调用方必须已经让用户确认新指纹）。
     func trustHosts(_ identities: [HostIdentity]) throws
+    /// 删除该主机在应用 known_hosts 中的记录（删除直连机器时调用）。
+    func forgetHosts(_ machine: DirectMachine) throws
+}
+
+public extension DirectHostTrusting {
+    func pendingHostIdentities(_ machine: DirectMachine) async throws -> [HostIdentity] {
+        try await pendingHostIdentities(machine, replacingStored: false)
+    }
+
+    /// 默认不清理（测试替身等）；生产实现会删除同名主机记录。
+    func forgetHosts(_ machine: DirectMachine) throws {}
 }
 
 /// 用系统 OpenSSH 验证直连机器。
@@ -217,19 +232,29 @@ public struct DirectLoginService: DirectSSHVerifying, DirectMachineChecking, Dir
         try trustHosts(identities)
     }
 
-    /// 返回未知主机的待确认身份；已信任时返回空数组（不发起 keyscan）。
-    public func pendingHostIdentities(_ machine: DirectMachine) async throws -> [HostIdentity] {
+    /// 返回未知主机的待确认身份；已信任且未强制重扫时返回空数组（不发起 keyscan）。
+    public func pendingHostIdentities(_ machine: DirectMachine,
+                                      replacingStored: Bool) async throws -> [HostIdentity] {
         try Task.checkCancellation()
         try validate(machine)
         let pattern = Self.hostPattern(machine)
-        if Self.knownHostsContains(pattern, at: knownHostsURL) { return [] }
+        if !replacingStored, Self.knownHostsContains(pattern, at: knownHostsURL) { return [] }
         return try await scanHostKeys(machine)
     }
 
-    /// 用户确认后写入应用自有的 known_hosts（0600）。
+    /// 用户确认后写入应用自有的 known_hosts（0600）；同名主机的旧记录先被移除，
+    /// 因此这里只能由“用户确认了新指纹”的路径调用。
     public func trustHosts(_ identities: [HostIdentity]) throws {
         guard !identities.isEmpty else { return }
+        let patterns = Set(identities.map(\.host))
+        try Self.removeKnownHostsLines(matching: patterns, at: knownHostsURL)
         try Self.appendKnownHosts(identities.map(\.knownHostsLine), to: knownHostsURL)
+    }
+
+    /// 删除本机在应用 known_hosts 中的记录；不存在时是空操作。
+    public func forgetHosts(_ machine: DirectMachine) throws {
+        try Self.removeKnownHostsLines(matching: [Self.hostPattern(machine)],
+                                       at: knownHostsURL)
     }
 
     private func scanHostKeys(_ machine: DirectMachine) async throws -> [HostIdentity] {
@@ -268,7 +293,7 @@ public struct DirectLoginService: DirectSSHVerifying, DirectMachineChecking, Dir
         var arguments = ["-o", "BatchMode=" + (password == nil ? "yes" : "no"),
                          "-o", "ConnectTimeout=10",
                          "-o", "StrictHostKeyChecking=yes",
-                         "-o", "UserKnownHostsFile=\(knownHostsURL.path)",
+                         "-o", SSHOptions.option("UserKnownHostsFile", knownHostsURL.path),
                          "-o", "GlobalKnownHostsFile=/dev/null",
                          "-o", "NumberOfPasswordPrompts=1"]
         if password != nil {
@@ -426,6 +451,44 @@ public struct DirectLoginService: DirectSSHVerifying, DirectMachineChecking, Dir
         defer { try? handle.close() }
         try handle.seekToEnd()
         try handle.write(contentsOf: Data((lines.joined(separator: "\n") + "\n").utf8))
+    }
+
+    /// 删除 host 字段匹配任一 patterns 的行；文件不存在或无匹配返回 false。
+    @discardableResult
+    private static func removeKnownHostsLines(matching patterns: Set<String>,
+                                              at url: URL) throws -> Bool {
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return false }
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        var kept: [String] = []
+        var removed = false
+        for line in lines {
+            if !line.hasPrefix("#"),
+               let hosts = line.split(separator: " ", maxSplits: 1).first {
+                let entries = hosts.split(separator: ",").map(String.init)
+                if entries.contains(where: { patterns.contains($0) }) {
+                    removed = true
+                    continue
+                }
+            }
+            kept.append(String(line))
+        }
+        guard removed else { return false }
+        var output = kept.joined(separator: "\n")
+        if !output.isEmpty, !output.hasSuffix("\n") { output += "\n" }
+        try writeKnownHosts(output, to: url)
+        return true
+    }
+
+    private static func writeKnownHosts(_ text: String, to url: URL) throws {
+        let directory = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory,
+                                                withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        try FileManager.default.setAttributes([.posixPermissions: 0o700],
+                                              ofItemAtPath: directory.path)
+        try Data(text.utf8).write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600],
+                                              ofItemAtPath: url.path)
     }
 
     private static func makePasswordFIFO(in directory: URL) throws -> URL {

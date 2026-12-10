@@ -68,8 +68,8 @@ ADA-controller/
 │   │   └── Utilities/           # ProcessRunner、JSONLineCodec、路径、格式化、密钥掩码
 │   └── ada-mcp/                 # 随包 stdio MCP helper（嵌入 Contents/Helpers/ada-mcp）
 │   └── ada-ssh-askpass/         # 随包 SSH askpass helper（密码只经 0600 FIFO）
-├── Tests/AdaControllerCoreTests/ # 核心层单元测试（263 个）
-├── Tests/AdaControllerUITests/   # 直连登录/失败/取消/设置保存 UI 测试（4 个）
+├── Tests/AdaControllerCoreTests/ # 核心层单元测试（273 个）
+├── Tests/AdaControllerUITests/   # 直连登录/失败/取消/密钥变化/设置保存 UI 测试（5 个）
 └── scripts/
     ├── make-icon.swift          # 生成占位 AppIcon PNG
     ├── build.sh                 # 本地 Debug 构建 + 签名校验
@@ -136,10 +136,9 @@ swift scripts/make-icon.swift
    路径、登录 shell）；也可填写显式路径。「检查登录状态」运行 `claude auth status`。
    未登录时可在终端运行 `claude` 完成登录，或在设置 → 高级里配置
    `ANTHROPIC_API_KEY` 等环境变量（值只进钥匙串，`config.json` 仅记录键名）。
-6. **权限**：默认「询问」模式，敏感本机工具调用会弹出原生 sheet，可选
-   「本次允许 / 本会话总是允许 / 拒绝」。远程 ada 工具默认自动放行（完整能力定位），
-   可在设置里改为逐次确认；「完全放开」（bypass）需要显式选择，设置页会以警示色
-   说明其风险。默认继承 `~/.claude` 用户配置，详见「安全模型」。
+6. **权限**：控制端调用 Claude CLI **固定使用 `auto` 权限模式**，由 CLI 自身的
+   安全判定自动批准常规操作；直连机器的每次工具调用仍会在 App 内逐次确认，
+   不受 auto 影响。默认继承 `~/.claude` 用户配置，详见「安全模型」。
 7. **智能体**：设置 → 智能体 选择后台 Claude 使用的自定义 agent。列表扫描
    `~/.claude/agents` 与工作区 `.claude/agents` 下的 `.md` 定义（只读取
    frontmatter 的 name/description，同名时工作区优先）；保存后以
@@ -149,8 +148,10 @@ swift scripts/make-icon.swift
 9. **直连被控机**：侧栏 relay 卡片下方的「直连被控机」按钮打开 SSH 登录表单，
    填写名称/主机/端口/用户名与认证方式（系统 SSH 或密码）。验证成功后机器加入
    「被控机器」并标注「直连」；不经过 relay，也不需要 relay token。首次连接会
-   展示主机指纹，确认后才写入应用自有的 `ssh/known_hosts`；指纹变化会拒绝连接。
-   密码只进钥匙串；会话中每次直连工具调用都会弹出「允许这一次 / 拒绝」审批。
+   展示主机指纹，确认后才写入应用自有的 `ssh/known_hosts`；指纹变化会拒绝连接，
+   但会重新展示新指纹供用户核对，确认后可替换旧记录。删除直连机器也会清除其
+   主机密钥记录。密码只进钥匙串；会话中每次直连工具调用都会弹出
+   「允许这一次 / 拒绝」审批。
 
 ### 会话与被控主机绑定
 
@@ -212,10 +213,10 @@ xcodebuild -project ADA-controller.xcodeproj -scheme AdaControllerApp \
   -configuration Debug -derivedDataPath ../build/ada-controller test
 ```
 
-当前共 263 个核心层单元测试（模型、配置/密钥、relay 监控与路由、进程生命周期、
+当前共 273 个核心层单元测试（模型、配置/密钥、relay 监控与路由、进程生命周期、
 控制通道与权限、事件归约、MCP server 与 helper、直连审批/通道/10 工具契约、
-转录/日志、格式化等）与 4 个 UI 测试（直连登录成功入列、失败不入列、验证中取消不落盘、
-旧设置草稿保存不吞直连机器）。
+转录/日志、格式化等）与 5 个 UI 测试（直连登录成功入列、失败不入列、验证中取消不落盘、
+主机密钥变化后确认替换、旧设置草稿保存不吞直连机器）。
 
 ## 发布（Universal Release）
 
@@ -334,6 +335,10 @@ Developer ID 签名 + 公证。
   密钥不会以明文出现；helper 的错误消息与日志也从不包含 token。
 - **fail closed 的权限**：权限询问超时（60 秒）、会话结束、请求撤回、未知
   control 消息一律按拒绝处理；控制通道的异常不会放行工具，也不会中断进程。
+- **固定的 auto 权限模式**：控制端始终以 `--permission-mode auto` 启动 Claude CLI；
+  本机工具由 CLI 自动判定，直连机器的工具调用仍由 App 的审批通道逐次批准。
+  用户级 `~/.claude/settings.json` 的 `permissions.defaultMode` 也被设为 `auto`，
+  使终端里的 Claude CLI 使用同一模式。
 - **继承 `~/.claude` 的披露**：默认开启「继承用户 Claude 配置」。此时用户
   `settings` 中已 allow 的工具规则与 hooks **会直接生效，不经过应用的权限 sheet**。
   需要完全由应用把关时，关闭「继承用户配置」进入隔离模式（不加载用户级插件、
@@ -371,6 +376,8 @@ Developer ID 签名 + 公证。
 | 本机工具没有弹权限框 | 权限模式为「自动接受编辑」/「完全放开」，或继承的用户规则已 allow | 切换为「询问」模式；如需应用完全把关可关闭「继承用户配置」 |
 | 打开提示「已损坏」/「无法验证开发者」 | ad-hoc 签名且带隔离属性 | 见「Gatekeeper 与自构建产物」；仅限自构建产物 |
 | 子进程崩溃或 UI 停在已结束 | CLI 异常退出 | 界面会显示 stopped/failed；点击侧栏原会话可直接重试；原始事件与日志可定位原因 |
+| 发送后长时间无回复、看不到处理过程 | 模型 API 不可达（本地网关退出、ECONNREFUSED）或模型名未被 CLI 识别 | 界面会显示「模型 API 连接失败：…」；检查本地网关/网络/模型配置后重新发送 |
+| 直连提示「主机密钥与已记录的指纹不一致」 | 旧版本把含空格的 known_hosts 路径直接放进 `-o`，被 ssh 截断；或主机确实更换了密钥 | 升级后重试；若确为密钥变化，按弹窗核对新指纹后点「更新指纹并连接」 |
 
 ## 已知限制（v1）
 
@@ -394,7 +401,7 @@ Developer ID 签名 + 公证。
   远端进程回收依赖 sshd，属尽力而为。
 - 直连 exec 的退出码为 ssh 返回的 0–255；远端进程被信号终止时无法像 agent 一样
   表示为负值。
-- UI 自动化覆盖直连登录/失败/取消/设置保存 4 条用例；真实 sudo/密码/审批与 CLI 端到端
+- UI 自动化覆盖直连登录/失败/取消/密钥变化/设置保存 5 条用例；真实 sudo/密码/审批与 CLI 端到端
   仍以人工验收为准。
 
 ## 手动验收清单
@@ -406,7 +413,7 @@ Debug 构建与测试于 2026-12-09 重跑（直连功能）；Release 检查来
 自动化验证（已通过）：
 
 - [x] `xcodegen generate` 成功生成工程。
-- [x] `xcodebuild ... test`：263 个核心层测试 + 4 个 UI 测试全部通过（0 failures）。
+- [x] `xcodebuild ... test`：273 个核心层测试 + 5 个 UI 测试全部通过（0 failures）。
       覆盖直连配置/校验/Keychain 账户、登录验证与指纹确认、独立探活、审批门闩
       （拒绝/超时/重放/会话切换/删除机器均零执行）、本机 Unix socket 通道、
       10 个工具结果的 Linux/Darwin fixture，以及 MCP 对直连 exec 输出的渲染。

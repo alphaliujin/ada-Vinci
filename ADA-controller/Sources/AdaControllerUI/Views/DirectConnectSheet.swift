@@ -36,6 +36,8 @@ struct DirectConnectSheet: View {
     @State private var pendingMachine: DirectMachine?
     @State private var pendingSecret: String?
     @State private var showFingerprintAlert = false
+    /// 正在展示的是「主机密钥已变化」的替换确认。
+    @State private var fingerprintIsReplacement = false
     /// 正在进行的验证/登记任务；取消或关闭表单时一并取消。
     @State private var verifyTask: Task<Void, Never>?
     /// 自动跟随主机名的名称；用户手动改名后不再覆盖。
@@ -157,11 +159,12 @@ struct DirectConnectSheet: View {
                 autoName = trimmed
             }
         }
-        .alert("确认主机指纹", isPresented: $showFingerprintAlert) {
+        .alert(fingerprintIsReplacement ? "主机密钥已变化" : "确认主机指纹",
+               isPresented: $showFingerprintAlert) {
             Button("取消", role: .cancel) {
                 resetPendingTrust()
             }
-            Button("信任并连接") {
+            Button(fingerprintIsReplacement ? "更新指纹并连接" : "信任并连接") {
                 confirmFingerprintsAndAdd()
             }
         } message: {
@@ -222,11 +225,35 @@ struct DirectConnectSheet: View {
                     pendingIdentities = identities
                     pendingMachine = machine
                     pendingSecret = secret
+                    fingerprintIsReplacement = false
                     isConnecting = false
                     showFingerprintAlert = true
                 }
             } catch is CancellationError {
                 // 用户取消：不落盘、不提示错误（registrar 也会在写入前检查取消）。
+            } catch DirectLoginError.hostKeyConflict {
+                // 已记录的指纹与主机当前指纹不一致：重新扫描并让用户显式确认替换。
+                do {
+                    let identities = try await appState.pendingDirectHostIdentities(
+                        for: machine, replacingStored: true)
+                    try Task.checkCancellation()
+                    guard !identities.isEmpty else {
+                        errorText = "主机密钥已变化，但无法重新获取新指纹：请检查主机与端口。"
+                        isConnecting = false
+                        return
+                    }
+                    pendingIdentities = identities
+                    pendingMachine = machine
+                    pendingSecret = secret
+                    fingerprintIsReplacement = true
+                    isConnecting = false
+                    showFingerprintAlert = true
+                } catch is CancellationError {
+                    // 用户取消。
+                } catch {
+                    errorText = error.localizedDescription
+                    isConnecting = false
+                }
             } catch {
                 errorText = error.localizedDescription
                 isConnecting = false
@@ -234,9 +261,15 @@ struct DirectConnectSheet: View {
         }
     }
 
-    /// 首次信任弹窗的正文：逐个列出算法与 SHA256 指纹。
+    /// 指纹弹窗正文：首次信任与「密钥已变化」两种语境。
     private var fingerprintMessage: String {
         let lines = pendingIdentities.map { "\($0.keyType)  \($0.fingerprint)" }
+        if fingerprintIsReplacement {
+            return (["主机「\(trimmedHost)」当前指纹与已记录的不一致。"] + lines
+                + ["请确认这确实是目标主机（例如服务器重装或更换）；"
+                   + "确认后会替换旧记录并重新连接。"])
+                .joined(separator: "\n")
+        }
         return (["首次连接到 \(trimmedHost)，请核对主机指纹："] + lines
             + ["确认后写入应用自有的 known_hosts；指纹变化时将拒绝连接。"])
             .joined(separator: "\n")
@@ -273,6 +306,7 @@ struct DirectConnectSheet: View {
         pendingIdentities = []
         pendingMachine = nil
         pendingSecret = nil
+        fingerprintIsReplacement = false
         showFingerprintAlert = false
     }
 

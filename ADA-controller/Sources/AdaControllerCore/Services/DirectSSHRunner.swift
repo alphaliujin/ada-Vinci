@@ -41,7 +41,7 @@ public struct DirectSSHRunner: Sendable {
         var arguments = ["-o", "BatchMode=" + (password == nil ? "yes" : "no"),
                          "-o", "ConnectTimeout=10",
                          "-o", "StrictHostKeyChecking=yes",
-                         "-o", "UserKnownHostsFile=\(knownHostsURL.path)",
+                         "-o", SSHOptions.option("UserKnownHostsFile", knownHostsURL.path),
                          "-o", "GlobalKnownHostsFile=/dev/null",
                          "-o", "NumberOfPasswordPrompts=1"]
         if password != nil {

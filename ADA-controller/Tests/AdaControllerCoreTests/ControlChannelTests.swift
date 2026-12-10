@@ -316,6 +316,7 @@ final class ControlChannelTests: XCTestCase {
     /// PermissionMode.cliValue 与设计文档 §6.5 的 --permission-mode 取值一致。
     func testPermissionModeCLIValues() {
         XCTAssertEqual(PermissionMode.ask.cliValue, "manual")
+        XCTAssertEqual(PermissionMode.auto.cliValue, "auto")
         XCTAssertEqual(PermissionMode.acceptEdits.cliValue, "acceptEdits")
         XCTAssertEqual(PermissionMode.bypass.cliValue, "bypassPermissions")
     }
