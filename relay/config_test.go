@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -196,5 +197,103 @@ func TestLoadConfigStaticModeStillRequiresClientToken(t *testing.T) {
 	_, err := LoadConfig(writeCfg(t, bad))
 	if err == nil || !strings.Contains(err.Error(), "client_token") {
 		t.Fatalf("static 模式缺少 client_token 应被拒绝，实际: %v", err)
+	}
+}
+
+// validAdminTokenFileYAML 用 admin_token_file 代替 admin_token；指向的文件
+// 无需存在：配置校验只检查字段互斥，不读文件（读取由启动流程负责）。
+const validAdminTokenFileYAML = `
+listen: ":443"
+tls:
+  mode: autocert
+  hosts: ["relay.example.com"]
+  cache_dir: "./acme"
+auth:
+  client_token: "client-token-0123456789abcdef"
+  admin_token_file: "/tmp/admin-token"
+  machines:
+    web-server: "machine-token-0123456789abcdef"
+`
+
+func TestConfigAdminTokenSourcesExclusive(t *testing.T) {
+	// admin_token 与 admin_token_file 同时配置 → 报错。
+	both := strings.Replace(validAdminTokenFileYAML,
+		`  admin_token_file: "/tmp/admin-token"`,
+		"  admin_token: \"admin-token-0123456789abcdef\"\n  admin_token_file: \"/tmp/admin-token\"", 1)
+	if _, err := LoadConfig(writeCfg(t, both)); err == nil {
+		t.Fatal("admin_token 与 admin_token_file 同时配置应被拒绝")
+	} else if !strings.Contains(err.Error(), "admin_token") {
+		t.Fatalf("错误信息 %q 应提及 admin_token", err.Error())
+	}
+
+	// 仅 admin_token_file → 通过（文件暂不存在也不影响校验）。
+	cfg, err := LoadConfig(writeCfg(t, validAdminTokenFileYAML))
+	if err != nil {
+		t.Fatalf("仅配置 admin_token_file 应通过: %v", err)
+	}
+	if cfg.Auth.AdminTokenFile != "/tmp/admin-token" {
+		t.Errorf("AdminTokenFile = %q, want %q", cfg.Auth.AdminTokenFile, "/tmp/admin-token")
+	}
+
+	// 两者都缺 → 报错。
+	neither := strings.Replace(validAdminTokenFileYAML,
+		"  admin_token_file: \"/tmp/admin-token\"\n", "", 1)
+	_, err = LoadConfig(writeCfg(t, neither))
+	if err == nil {
+		t.Fatal("admin_token 与 admin_token_file 都未配置应被拒绝")
+	}
+	if !strings.Contains(err.Error(), "admin_token") {
+		t.Fatalf("错误信息 %q 应提及 admin_token", err.Error())
+	}
+}
+
+func mailSection(port int) string {
+	return fmt.Sprintf(`
+mail:
+  smtp_host: mail.example.com
+  smtp_port: %d
+  username: user
+  password_file: /etc/ada-relay/smtp-password
+  from: relay@example.com
+  to: admin@example.com
+`, port)
+}
+
+func TestConfigMailValidation(t *testing.T) {
+	full465 := validAdminTokenFileYAML + mailSection(465)
+	tests := []struct {
+		name    string
+		yaml    string
+		wantErr string // 空串表示期望通过
+	}{
+		{"mail 整段缺省", validAdminTokenFileYAML, ""},
+		{"完整配置 465", full465, ""},
+		{"完整配置 587", validAdminTokenFileYAML + mailSection(587), ""},
+		{"只配置 smtp_host", validAdminTokenFileYAML + "\nmail:\n  smtp_host: mail.example.com\n", "smtp_port"},
+		{"端口 25", validAdminTokenFileYAML + mailSection(25), "smtp_port"},
+		{"端口 2525", validAdminTokenFileYAML + mailSection(2525), "smtp_port"},
+		{"缺 username", strings.Replace(full465, "  username: user\n", "", 1), "username"},
+		{"缺 password_file", strings.Replace(full465, "  password_file: /etc/ada-relay/smtp-password\n", "", 1), "password_file"},
+		{"缺 from", strings.Replace(full465, "  from: relay@example.com\n", "", 1), "from"},
+		{"缺 to", strings.Replace(full465, "  to: admin@example.com\n", "", 1), "to"},
+		// 每个 case 都是完整的 YAML 文档（不追加第二个顶层 auth: 块，避免重复键）。
+		{"有 mail 但无 admin_token_file", validAutocertYAML + mailSection(465), "admin_token_file"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := LoadConfig(writeCfg(t, tt.yaml))
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("期望通过，实际报错: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("期望错误含 %q，实际通过", tt.wantErr)
+			}
+			if !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("错误信息 %q 不含 %q", err.Error(), tt.wantErr)
+			}
+		})
 	}
 }

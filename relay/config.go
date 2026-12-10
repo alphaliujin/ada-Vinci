@@ -51,6 +51,7 @@ type Config struct {
 	AdminListen string          `yaml:"admin_listen"`
 	TLS         TLSConfig       `yaml:"tls"`
 	Auth        AuthConfig      `yaml:"auth"`
+	Mail        MailConfig      `yaml:"mail"`
 	Limits      LimitsConfig    `yaml:"limits"`
 	Keepalive   KeepaliveConfig `yaml:"keepalive"`
 	Log         LogConfig       `yaml:"log"`
@@ -66,11 +67,22 @@ type TLSConfig struct {
 
 type AuthConfig struct {
 	// Mode：static（默认，单 client_token）| app_token（管理面生成的多 token）。
-	Mode          string            `yaml:"mode"`
-	ClientToken   string            `yaml:"client_token"`
-	AdminToken    string            `yaml:"admin_token"`
-	AppTokensFile string            `yaml:"app_tokens_file"`
-	Machines      map[string]string `yaml:"machines"` // 机器名 → 设备 token
+	Mode           string            `yaml:"mode"`
+	ClientToken    string            `yaml:"client_token"`
+	AdminToken     string            `yaml:"admin_token"`
+	AdminTokenFile string            `yaml:"admin_token_file"` // 与 AdminToken 二选一
+	AppTokensFile  string            `yaml:"app_tokens_file"`
+	Machines       map[string]string `yaml:"machines"` // 机器名 → 设备 token
+}
+
+// MailConfig 轮换邮件通知的 SMTP 配置；整段缺省表示未启用邮件。
+type MailConfig struct {
+	SMTPHost     string `yaml:"smtp_host"`
+	SMTPPort     int    `yaml:"smtp_port"` // 仅 465（隐式 TLS）或 587（STARTTLS）
+	Username     string `yaml:"username"`
+	PasswordFile string `yaml:"password_file"`
+	From         string `yaml:"from"`
+	To           string `yaml:"to"`
 }
 
 type LimitsConfig struct {
@@ -192,8 +204,15 @@ func (c *Config) Validate() error {
 	default:
 		add("auth.mode 必须是 static | app_token，得到 %q", c.Auth.Mode)
 	}
-	if len(c.Auth.AdminToken) < minTokenLen {
-		add("auth.admin_token 长度须 ≥ %d（openssl rand -hex 32）", minTokenLen)
+	switch {
+	case c.Auth.AdminToken != "" && c.Auth.AdminTokenFile != "":
+		add("auth.admin_token 与 auth.admin_token_file 只能二选一")
+	case c.Auth.AdminToken != "":
+		if len(c.Auth.AdminToken) < minTokenLen {
+			add("auth.admin_token 长度须 ≥ %d（openssl rand -hex 32）", minTokenLen)
+		}
+	case c.Auth.AdminTokenFile == "":
+		add("auth.admin_token 或 auth.admin_token_file 必须配置其一")
 	}
 	if len(c.Auth.Machines) == 0 {
 		add("auth.machines 不能为空（至少一台设备）")
@@ -204,6 +223,31 @@ func (c *Config) Validate() error {
 		}
 		if len(tok) < minTokenLen {
 			add("auth.machines[%s] token 长度须 ≥ %d", name, minTokenLen)
+		}
+	}
+	mailSet := c.Mail.SMTPHost != "" || c.Mail.SMTPPort != 0 || c.Mail.Username != "" ||
+		c.Mail.PasswordFile != "" || c.Mail.From != "" || c.Mail.To != ""
+	if mailSet {
+		if c.Mail.SMTPHost == "" {
+			add("mail.smtp_host 不能为空")
+		}
+		if c.Mail.SMTPPort != 465 && c.Mail.SMTPPort != 587 {
+			add("mail.smtp_port 只能是 465（隐式 TLS）或 587（STARTTLS），得到 %d", c.Mail.SMTPPort)
+		}
+		if c.Mail.Username == "" {
+			add("mail.username 不能为空")
+		}
+		if c.Mail.PasswordFile == "" {
+			add("mail.password_file 不能为空")
+		}
+		if c.Mail.From == "" {
+			add("mail.from 不能为空")
+		}
+		if c.Mail.To == "" {
+			add("mail.to 不能为空")
+		}
+		if c.Auth.AdminTokenFile == "" {
+			add("mail 需要 auth.admin_token_file（轮换后的令牌写入该文件）")
 		}
 	}
 	if c.Limits.MaxConnections < 1 {
