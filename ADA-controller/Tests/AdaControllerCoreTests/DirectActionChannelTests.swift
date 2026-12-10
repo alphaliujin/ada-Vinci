@@ -85,10 +85,11 @@ final class DirectActionChannelTests: XCTestCase {
         return await approval.currentRequest()
     }
 
-    private func call(_ fixture: Fixture, token: UUID) -> Task<Data, Error> {
+    private func call(_ fixture: Fixture, token: UUID,
+                      tool: String = "exec") -> Task<Data, Error> {
         Task {
             try await fixture.proxy.call(machine: fixture.machine.name, token: token,
-                                         tool: "system_info", arguments: Data("{}".utf8),
+                                         tool: tool, arguments: Data("{}".utf8),
                                          onOutput: nil)
         }
     }
@@ -102,7 +103,7 @@ final class DirectActionChannelTests: XCTestCase {
         let requestValue = await waitForRequest(fixture.approval)
         let request = try XCTUnwrap(requestValue)
         XCTAssertEqual(request.machineID, fixture.machine.id)
-        XCTAssertEqual(request.tool, "system_info")
+        XCTAssertEqual(request.tool, "exec")
         let approved = await fixture.approval.approveOnce(requestID: request.id)
         XCTAssertNotNil(approved)
 
@@ -272,6 +273,23 @@ final class DirectActionChannelTests: XCTestCase {
         }
         let count = await fixture.executor.count()
         XCTAssertEqual(count, 1, "删除后不得再执行")
+        await fixture.server.stop()
+        await fixture.approval.endSession(fixture.sessionID)
+        try? FileManager.default.removeItem(at: fixture.socketDirectory)
+    }
+
+    /// 只读工具直接执行：不产生审批请求，也不等待用户操作。
+    func testReadOnlyToolsAutoExecuteWithoutApproval() async throws {
+        let fixture = try await makeFixture()
+        let readOnly = ["file_read", "file_list", "file_stat", "process_list", "system_info"]
+        for tool in readOnly {
+            let task = call(fixture, token: UUID(), tool: tool)
+            _ = try await task.value
+            let pending = await fixture.approval.currentRequest()
+            XCTAssertNil(pending, "\(tool) 不应产生审批请求")
+        }
+        let count = await fixture.executor.count()
+        XCTAssertEqual(count, readOnly.count, "每个只读调用都应执行一次")
         await fixture.server.stop()
         await fixture.approval.endSession(fixture.sessionID)
         try? FileManager.default.removeItem(at: fixture.socketDirectory)

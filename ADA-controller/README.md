@@ -20,10 +20,11 @@ Universal 二进制）。它通过 ada-relay 监控被控机器状态，并在�
 - 远程工具：随包 helper `Contents/Helpers/ada-mcp` 是 stdio MCP server，
   Claude 通过 `--mcp-config` 加载；helper 自己再维持一条独立的 relay 连接执行工具调用。
 - 直连机器：侧栏「直连被控机」可用 SSH 直连 Linux/macOS 主机，状态与工具调用都
-  不经过 relay；每次直连工具操作都在 App 内逐次确认（审批界面用一句中文说明这次
-  操作会做什么），helper 不持有 SSH 凭据。
+  不经过 relay；读取类操作（file_read / file_list / file_stat / process_list /
+  system_info）直接放行，其余操作（exec、写入/编辑/删除、结束进程）在 App 内
+  逐次确认（审批界面用一句中文说明这次操作会做什么），helper 不持有 SSH 凭据。
 - 权限：控制端固定以 `bypassPermissions` 启动 Claude CLI（本机工具全部自动放行）；
-  直连机器的每次工具调用仍在 App 内逐次确认，超时/撤回按拒绝处理。
+  直连机器仅执行/写入/删除类操作需要确认，超时/撤回按拒绝处理。
 - 中文界面：系统提示要求模型用简体中文回复（含思考过程）；界面上的工具名、日志
   级别、轮次结果等也都映射为中文。
 
@@ -47,8 +48,8 @@ Universal 二进制）。它通过 ada-relay 监控被控机器状态，并在�
 
 两条 relay 连接是刻意设计：App 的监控连接不被远程工具的长命令阻塞；helper 的
 连接随 `claude` 进程生灭，崩溃相互隔离。直连机器不使用这两条 relay 连接：App
-独立探活；聊天发起的直连工具经会话级 Unix socket 回到 App，由用户逐次批准后
-由 App 通过系统 SSH 执行（helper 只做转发与等待）。协议层复用仓库内 `../AdaCore`
+独立探活；聊天发起的直连工具经会话级 Unix socket 回到 App：读取类直接执行，
+其余由用户逐次批准后由 App 通过系统 SSH 执行（helper 只做转发与等待）。协议层复用仓库内 `../AdaCore`
 Swift Package（AdaProtocol / AdaTransport / AdaClient）。
 
 ## 目录结构
@@ -74,7 +75,7 @@ ADA-controller/
 │   │   └── Utilities/           # ProcessRunner、JSONLineCodec、路径、格式化、密钥掩码
 │   └── ada-mcp/                 # 随包 stdio MCP helper（嵌入 Contents/Helpers/ada-mcp）
 │   └── ada-ssh-askpass/         # 随包 SSH askpass helper（密码只经 0600 FIFO）
-├── Tests/AdaControllerCoreTests/ # 核心层单元测试（283 个）
+├── Tests/AdaControllerCoreTests/ # 核心层单元测试（285 个）
 ├── Tests/AdaControllerUITests/   # 直连登录/失败/取消/密钥变化/设置保存 UI 测试（5 个）
 └── scripts/
     ├── make-icon.swift          # 生成占位 AppIcon PNG
@@ -143,9 +144,9 @@ swift scripts/make-icon.swift
    未登录时可在终端运行 `claude` 完成登录，或在设置 → 高级里配置
    `ANTHROPIC_API_KEY` 等环境变量（值只进钥匙串，`config.json` 仅记录键名）。
 6. **权限**：控制端调用 Claude CLI **固定使用 `bypassPermissions`**：本机工具
-   全部自动放行、不再弹出确认；直连机器的每次工具调用仍会在 App 内逐次确认，
-   不受此模式影响。请仅在受控环境中使用。默认继承 `~/.claude` 用户配置，
-   详见「安全模型」。
+   全部自动放行、不再弹出确认；直连机器的读取类工具也直接执行，执行/写入/删除
+   类操作仍会在 App 内逐次确认，不受此模式影响。请仅在受控环境中使用。默认继承
+   `~/.claude` 用户配置，详见「安全模型」。
 7. **智能体**：设置 → 智能体 选择后台 Claude 使用的自定义 agent。列表扫描
    `~/.claude/agents` 与工作区 `.claude/agents` 下的 `.md` 定义（只读取
    frontmatter 的 name/description，同名时工作区优先）；保存后以
@@ -220,7 +221,7 @@ xcodebuild -project ADA-controller.xcodeproj -scheme AdaControllerApp \
   -configuration Debug -derivedDataPath ../build/ada-controller test
 ```
 
-当前共 283 个核心层单元测试（模型、配置/密钥、relay 监控与路由、进程生命周期、
+当前共 285 个核心层单元测试（模型、配置/密钥、relay 监控与路由、进程生命周期、
 控制通道与权限、事件归约、MCP server 与 helper、直连审批/通道/10 工具契约、
 转录/日志、格式化等）与 5 个 UI 测试（直连登录成功入列、失败不入列、验证中取消不落盘、
 主机密钥变化后确认替换、旧设置草稿保存不吞直连机器）。
@@ -361,9 +362,11 @@ Developer ID 签名 + 公证。
   权限控制通道是 `claude` 子进程的私有管道，本地其他进程无法注入。
 - **直连机器与逐次审批**：直连机器通过 SSH 直连，状态探活不经 relay。聊天发起的
   每个直连工具调用都经会话级 Unix domain socket（`/tmp/ada-approval-<session>.sock`，
-  0600，结束后删除）提交给 App；App 展示目标、工具与完整参数，只有用户点
-  「允许这一次」才执行，且一次批准只对应一个目标与一份不可变参数。拒绝、60 秒
-  超时、会话切换、删除机器都会零执行。helper 不持有 SSH 密码，也不能自行批准。
+  0600，结束后删除）提交给 App；读取类工具（file_read / file_list / file_stat /
+  process_list / system_info）由 App 直接放行、不弹窗；其余工具展示目标、工具与
+  完整参数，只有用户点「允许这一次」才执行，且一次批准只对应一个目标与一份不可变
+  参数。拒绝、60 秒超时、会话切换、删除机器都会零执行。helper 不持有 SSH 密码，
+  也不能自行批准。
 - **直连凭据**：密码只存 Keychain，经 0600 FIFO 与随包 `ada-ssh-askpass` 交给
   系统 ssh；不进入 argv、环境变量、磁盘脚本、helper 配置、IPC、转录或日志。
   主机信任使用应用自有的 `ssh/known_hosts`（`StrictHostKeyChecking=yes`），
@@ -400,8 +403,8 @@ Developer ID 签名 + 公证。
 - 不做机器自动发现（使用配置的机器清单 + 主动探活）；不上架 Mac App Store，
   不使用 App Sandbox（需要 spawn 子进程与任意网络访问）。
 - **直连仅支持 Linux/macOS**：Windows OpenSSH 会在连接测试阶段报「暂不支持」。
-- **直连工具需要 App 在场**：每次调用都要在 App 内确认；无窗口或关闭审批界面时
-  按拒绝处理（60 秒超时）。
+- **写入类直连工具需要 App 在场**：exec、写入/编辑/删除与结束进程都要在 App 内
+  确认；无窗口或关闭审批界面时按拒绝处理（60 秒超时）。只读工具不受影响。
 - **直连文件列表限制**：文件名含换行/制表符时 `file_list` 无法无歧义解析，会
   明确拒绝而不是猜测；`process_list` 的 CPU% 是 `ps` 瞬时值，与 agent 的采样差
   语义略有不同。
@@ -421,7 +424,7 @@ Debug 构建与测试于 2026-12-09 重跑（直连功能）；Release 检查来
 自动化验证（已通过）：
 
 - [x] `xcodegen generate` 成功生成工程。
-- [x] `xcodebuild ... test`：283 个核心层测试 + 5 个 UI 测试全部通过（0 failures）。
+- [x] `xcodebuild ... test`：285 个核心层测试 + 5 个 UI 测试全部通过（0 failures）。
       覆盖直连配置/校验/Keychain 账户、登录验证与指纹确认、独立探活、审批门闩
       （拒绝/超时/重放/会话切换/删除机器均零执行）、本机 Unix socket 通道、
       10 个工具结果的 Linux/Darwin fixture，以及 MCP 对直连 exec 输出的渲染。
@@ -463,7 +466,8 @@ Debug 构建与测试于 2026-12-09 重跑（直连功能）；Release 检查来
 - [ ] 用真实 Linux/macOS 主机完成直连登录（密钥与密码各一次）、首次指纹确认、
       侧栏「直连」入列与 15 秒探活。
       （未验证：需要用户指定的可登录主机；本次只有假验证器与 fixture。）
-- [ ] 真实直连会话中分别「拒绝」与「允许一次」一个只读操作；拒绝时远端零副作用，
+- [ ] 只读工具（如 file_list / process_list）直接返回结果、不弹审批；写入类操作
+      （如 file_write）分别「拒绝」与「允许一次」；拒绝时远端零副作用，
       允许时工具卡片显示结果；60 秒超时按拒绝处理。
       （未验证：需要真实 CLI 推理与可交互 GUI。）
 - [ ] 直连机器删除后，新建会话列表不再出现；重开旧会话提示目标已移除且不重连。

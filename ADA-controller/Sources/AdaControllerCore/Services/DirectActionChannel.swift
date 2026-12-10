@@ -261,30 +261,42 @@ public actor DirectActionServer {
         }
 
         let task = Task<ExecutionOutcome, Never> { [approval, executor, machineProvider] in
-            let outcome = await approval.submit(sessionID: sessionID,
-                                                machineID: machine.id,
-                                                machineName: machine.name,
-                                                tool: tool,
-                                                arguments: argumentsData,
-                                                requestID: requestID)
-            switch outcome {
-            case .denied(let reason):
-                return ExecutionOutcome(result: nil, message: reason)
-            case .allowed(let action):
-                // 执行前再次确认 UUID 仍有效。
-                guard let current = machineProvider(action.machineID),
-                      current.id == action.machineID else {
-                    return ExecutionOutcome(result: nil, message: "机器已被删除，拒绝执行")
+            // 只读工具直接放行（不产生审批请求）；其余工具必须经用户逐次确认。
+            let action: ApprovedDirectAction
+            if let direct = await approval.authorizeReadOnly(sessionID: sessionID,
+                                                             machineID: machine.id,
+                                                             machineName: machine.name,
+                                                             tool: tool,
+                                                             arguments: argumentsData,
+                                                             requestID: requestID) {
+                action = direct
+            } else {
+                let outcome = await approval.submit(sessionID: sessionID,
+                                                    machineID: machine.id,
+                                                    machineName: machine.name,
+                                                    tool: tool,
+                                                    arguments: argumentsData,
+                                                    requestID: requestID)
+                switch outcome {
+                case .denied(let reason):
+                    return ExecutionOutcome(result: nil, message: reason)
+                case .allowed(let approved):
+                    action = approved
                 }
-                do {
-                    let data = try await executor.execute(action)
-                    return ExecutionOutcome(result: data, message: nil)
-                } catch is CancellationError {
-                    return ExecutionOutcome(result: nil, message: "操作已取消")
-                } catch {
-                    return ExecutionOutcome(result: nil,
-                                           message: error.localizedDescription)
-                }
+            }
+            // 执行前再次确认 UUID 仍有效。
+            guard let current = machineProvider(action.machineID),
+                  current.id == action.machineID else {
+                return ExecutionOutcome(result: nil, message: "机器已被删除，拒绝执行")
+            }
+            do {
+                let data = try await executor.execute(action)
+                return ExecutionOutcome(result: data, message: nil)
+            } catch is CancellationError {
+                return ExecutionOutcome(result: nil, message: "操作已取消")
+            } catch {
+                return ExecutionOutcome(result: nil,
+                                       message: error.localizedDescription)
             }
         }
         inFlightBySignature[signature] = task

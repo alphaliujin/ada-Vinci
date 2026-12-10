@@ -241,4 +241,38 @@ final class DirectActionApprovalTests: XCTestCase {
         first.cancel()
         await fixture.gate.cancelAll(reason: "测试清理")
     }
+
+    /// 只读策略：仅读取类工具可直接授权；写入/执行/删除/结束进程仍需审批。
+    func testReadOnlyAuthorizeAllowsOnlyReadToolsWithoutPublishing() async throws {
+        let fixture = makeFixture()
+        await fixture.gate.beginSession(fixture.sessionID)
+        XCTAssertEqual(DirectActionApproval.readOnlyTools,
+                       Set(["file_read", "file_list", "file_stat",
+                            "process_list", "system_info"]))
+
+        for tool in DirectActionApproval.readOnlyTools {
+            let action = await fixture.gate.authorizeReadOnly(
+                sessionID: fixture.sessionID, machineID: fixture.machineID,
+                machineName: fixture.machineName, tool: tool,
+                arguments: Data("{}".utf8))
+            XCTAssertNotNil(action, "\(tool) 应直接放行")
+        }
+        let pending = await fixture.gate.currentRequest()
+        XCTAssertNil(pending, "只读授权不得产生审批请求")
+
+        for tool in ["exec", "file_write", "file_edit", "file_delete", "process_kill"] {
+            let action = await fixture.gate.authorizeReadOnly(
+                sessionID: fixture.sessionID, machineID: fixture.machineID,
+                machineName: fixture.machineName, tool: tool,
+                arguments: Data("{}".utf8))
+            XCTAssertNil(action, "\(tool) 必须走用户审批")
+        }
+
+        await fixture.gate.endSession(fixture.sessionID)
+        let afterEnd = await fixture.gate.authorizeReadOnly(
+            sessionID: fixture.sessionID, machineID: fixture.machineID,
+            machineName: fixture.machineName, tool: "file_read",
+            arguments: Data("{}".utf8))
+        XCTAssertNil(afterEnd, "会话结束后不得再直接授权")
+    }
 }

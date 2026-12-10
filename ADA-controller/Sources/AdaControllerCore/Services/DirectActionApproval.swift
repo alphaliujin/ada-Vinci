@@ -2,7 +2,9 @@
 // 直连操作的审批门闩：helper 只能“申请”，不能替用户批准。
 //
 // 安全性质：
-// - submit 挂起直到用户显式批准/拒绝/超时；没有任何“按会话/工具自动放行”的入口；
+// - submit 挂起直到用户显式批准/拒绝/超时；
+// - 唯一例外是 readOnlyTools 中的只读工具：authorizeReadOnly 直接授权、
+//   不生成待审批请求；exec 与写入/编辑/删除/结束进程仍只能走 submit；
 // - approveOnce 一次性：请求从待办移除后才构造 ApprovedDirectAction；
 // - ApprovedDirectAction 的构造器 fileprivate，只能由本文件产生；
 // - 参数在申请时以 Data 冻结，UI 只能回传请求 ID，无法替换参数；
@@ -61,6 +63,12 @@ public actor DirectActionApproval {
         case allowed(ApprovedDirectAction)
         case denied(String)
     }
+
+    /// 只读工具名单：读取类操作由 App 直接放行，不弹审批。
+    /// exec 与所有写入/编辑/删除/结束进程仍必须逐次确认。
+    public static let readOnlyTools: Set<String> = [
+        "file_read", "file_list", "file_stat", "process_list", "system_info",
+    ]
 
     private let timeout: Duration
     private var activeSessionID: UUID?
@@ -125,6 +133,23 @@ public actor DirectActionApproval {
     }
 
     // MARK: - App 侧（只回传请求 ID）
+
+    /// 只读工具的直接授权：不创建待审批请求，也不发布到 UI。
+    /// 非只读工具或会话不匹配时返回 nil，调用方应回退到 submit 审批。
+    public func authorizeReadOnly(sessionID: UUID,
+                                  machineID: UUID,
+                                  machineName: String,
+                                  tool: String,
+                                  arguments: Data,
+                                  requestID: UUID = UUID()) -> ApprovedDirectAction? {
+        guard activeSessionID == sessionID, Self.readOnlyTools.contains(tool) else {
+            return nil
+        }
+        let request = DirectActionRequest(id: requestID, sessionID: sessionID,
+                                          machineID: machineID, machineName: machineName,
+                                          tool: tool, argumentsData: arguments)
+        return ApprovedDirectAction(request)
+    }
 
     /// 当前待审批请求（UI 展示用）。
     public func currentRequest() -> DirectActionRequest? {
