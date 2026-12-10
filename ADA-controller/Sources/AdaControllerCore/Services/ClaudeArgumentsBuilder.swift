@@ -8,8 +8,9 @@
 // - --append-system-prompt 注入控制端角色、机器清单与自定义提示；
 // - 权限：ask→manual、acceptEdits→acceptEdits、bypass→bypassPermissions；
 //   --permission-prompts host + --permission-prompt-tool stdio 打开 stdio 控制
-//   协议（bypass 无需回调）；远程工具默认以 --allowedTools 显式放行，
-//   需要逐次确认时不传该参数，交由控制通道询问；
+//   协议——它是 interrupt / set_model / set_permission_mode 的唯一通道，
+//   因此所有权限模式（包括 bypass）都必须启用；远程工具默认以 --allowedTools
+//   显式放行，需要逐次确认时不传该参数，交由控制通道询问；
 // - 恢复会话时 --resume 优先于 --session-id；
 // - 指定自定义 agent 时追加 --agent（覆盖用户设置里的 agent）；
 // - 空白可选值一律省略，避免向 CLI 传空参数。
@@ -98,11 +99,9 @@ public enum ClaudeArgumentsBuilder {
             "--append-system-prompt", systemPrompt(for: options),
             "--permission-mode", options.permissionMode.cliValue,
             "--permission-prompts", "host",
+            // bypass 不会发权限询问，但控制协议仍是 interrupt 的唯一通道。
+            "--permission-prompt-tool", "stdio",
         ]
-        // bypass 模式不会走权限回调，不需要 stdio 控制协议。
-        if options.permissionMode != .bypass {
-            arguments += ["--permission-prompt-tool", "stdio"]
-        }
         // 远程工具默认自动放行；需要逐次确认时省略，由控制通道询问用户。
         // 含直连机器时一律省略：直连操作必须由 App 逐次批准，不能被工具规则跳过。
         // 本机会话不加载 ada MCP，也就不传这些工具名（避免无意义的全局放行）。

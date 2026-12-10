@@ -3,7 +3,8 @@
 //
 // 覆盖启动参数数组的完整内容与顺序（设计文档 §6.5，CLI 2.1.296 宿主协议）：
 // - ask 模式 + model/effort/session-id + 远程工具自动放行：完整数组断言；
-// - bypass 模式：--permission-mode bypassPermissions 且省略 --permission-prompt-tool；
+// - bypass 模式：--permission-mode bypassPermissions，仍启用 --permission-prompt-tool stdio
+//   （控制协议是 interrupt / set_model 的唯一通道）；
 // - remoteToolsRequireApproval == true：省略 --allowedTools 与其后的 10 个工具名；
 // - inheritUserSettings == false：追加 --setting-sources project；
 // - resumeID 优先于 sessionID；空白可选值省略，非空值去首尾空白后原样传入；
@@ -110,7 +111,8 @@ final class ClaudeArgumentsBuilderTests: XCTestCase {
         XCTAssertTrue(arguments.contains("--permission-prompt-tool"))
     }
 
-    /// bypass 模式：--permission-mode bypassPermissions，省略 --permission-prompt-tool stdio。
+    /// bypass 模式：--permission-mode bypassPermissions，但控制协议照常启用；
+    /// 否则「终止任务」的 interrupt 无法送达 CLI。
     func testBypassModeFullArgumentArray() {
         let options = makeOptions(permissionMode: .bypass)
         let prompt = ClaudeArgumentsBuilder.systemPrompt(for: options)
@@ -125,6 +127,7 @@ final class ClaudeArgumentsBuilderTests: XCTestCase {
             "--append-system-prompt", prompt,
             "--permission-mode", "bypassPermissions",
             "--permission-prompts", "host",
+            "--permission-prompt-tool", "stdio",
             "--allowedTools",
         ] + Self.toolNames + [
             "--model", "opus",
@@ -132,8 +135,6 @@ final class ClaudeArgumentsBuilderTests: XCTestCase {
             "--session-id", Self.sessionID,
         ]
         XCTAssertEqual(ClaudeArgumentsBuilder.arguments(for: options), expected)
-        XCTAssertFalse(expected.contains("--permission-prompt-tool"))
-        XCTAssertFalse(expected.contains("stdio"))
     }
 
     /// remoteToolsRequireApproval == true：省略 --allowedTools 与全部 10 个工具名。

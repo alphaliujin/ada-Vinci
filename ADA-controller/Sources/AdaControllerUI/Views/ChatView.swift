@@ -56,11 +56,11 @@ struct ChatView: View {
             ToolbarItem(placement: .primaryAction) {
                 // 常驻按钮：条件插入的 ToolbarItem 在状态变化后可能不会出现在工具栏。
                 Button {
-                    appState.terminateTask()
+                    appState.stopTurn()
                 } label: {
                     Label("终止任务", systemImage: "stop.circle")
                 }
-                .help("终止当前任务：停止 Claude 子进程（可重新打开会话重试）")
+                .help("终止当前任务：中断本轮执行，会话保持运行")
                 .tint(.red)
                 .disabled(!chat.state.isRunning)
                 .accessibilityIdentifier("terminate-task-button")

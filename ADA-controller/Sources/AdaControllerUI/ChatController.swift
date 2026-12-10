@@ -720,11 +720,28 @@ public final class ChatController: ObservableObject {
             streamingThinking = reducer.streamingThinking
             toolProgress = reducer.toolProgress
 
+            if case .apiError(let reason) = businessEvent {
+                actionableError = "模型 API 连接失败：\(reason)。"
+                    + "请检查网络或模型服务；若已恢复，点「终止任务」中断本轮后重新发送。"
+                log(.warn, "claude", "模型 API 错误：\(reason)")
+            }
+
             if case .result(let isError, let summary, _, _, _) = businessEvent {
-                if isError, summary.range(of: "not logged in", options: .caseInsensitive) != nil {
-                    actionableError = "请在终端运行 claude 完成登录，或在此配置 API Key/网关"
-                        + "（新增环境变量后请新建会话）。"
-                    log(.warn, "claude", "检测到登录状态错误：\(summary)")
+                if isError {
+                    let lower = summary.lowercased()
+                    if lower.contains("not logged in") {
+                        actionableError = "请在终端运行 claude 完成登录，或在此配置 API Key/网关"
+                            + "（新增环境变量后请新建会话）。"
+                        log(.warn, "claude", "检测到登录状态错误：\(summary)")
+                    } else if lower.contains("api error")
+                        || lower.contains("can't reach the api")
+                        || lower.contains("enotfound")
+                        || lower.contains("econnrefused")
+                        || lower.contains("api server") {
+                        actionableError = "模型 API 不可达：\(summary)。"
+                            + "请检查网络/模型网关；若已恢复，点「终止任务」中断本轮后重新发送。"
+                        log(.warn, "claude", "模型 API 不可达：\(summary)")
+                    }
                 }
                 schedulePersist()
             }

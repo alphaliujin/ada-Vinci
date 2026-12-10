@@ -11,8 +11,9 @@ Universal 二进制）。它通过 ada-relay 监控被控机器状态，并在�
   --output-format stream-json` 常驻，stdin 写入用户轮次，stdout 逐行读取事件。
 - 会话管理：历史会话可随时打开并 `--resume` 恢复；侧栏右键或聊天页工具栏可删除
   会话（二次确认后删除转录文件与该会话的 MCP 配置，不可恢复）。
-- 任务控制：输入区停止按钮与「对话」菜单的「终止任务」（⇧⌘.）会停止 Claude
-  子进程；⌘.「停止生成」仅尝试中断当前轮次（bypass 模式下 CLI 可能不响应中断）。
+- 任务控制：输入区停止按钮、聊天页「终止任务」与「对话」菜单的「停止生成」（⌘.）/
+  「终止任务」（⇧⌘.）都只中断当前轮次（stdio 控制协议 interrupt），会话与
+  `claude` 子进程保持运行，可继续发送；不会结束会话。
 - 会话绑定：新建会话可选择一个或多个被控主机；不选择或未配置机器时为本机会话。
   绑定写入会话转录，侧栏与窗口副标题展示；本机会话不加载 ada MCP，绑定会话的
   helper 只接受绑定列表内的 `machine`。
@@ -70,7 +71,7 @@ ADA-controller/
 │   │   └── Utilities/           # ProcessRunner、JSONLineCodec、路径、格式化、密钥掩码
 │   └── ada-mcp/                 # 随包 stdio MCP helper（嵌入 Contents/Helpers/ada-mcp）
 │   └── ada-ssh-askpass/         # 随包 SSH askpass helper（密码只经 0600 FIFO）
-├── Tests/AdaControllerCoreTests/ # 核心层单元测试（273 个）
+├── Tests/AdaControllerCoreTests/ # 核心层单元测试（274 个）
 ├── Tests/AdaControllerUITests/   # 直连登录/失败/取消/密钥变化/设置保存 UI 测试（5 个）
 └── scripts/
     ├── make-icon.swift          # 生成占位 AppIcon PNG
@@ -216,7 +217,7 @@ xcodebuild -project ADA-controller.xcodeproj -scheme AdaControllerApp \
   -configuration Debug -derivedDataPath ../build/ada-controller test
 ```
 
-当前共 273 个核心层单元测试（模型、配置/密钥、relay 监控与路由、进程生命周期、
+当前共 274 个核心层单元测试（模型、配置/密钥、relay 监控与路由、进程生命周期、
 控制通道与权限、事件归约、MCP server 与 helper、直连审批/通道/10 工具契约、
 转录/日志、格式化等）与 5 个 UI 测试（直连登录成功入列、失败不入列、验证中取消不落盘、
 主机密钥变化后确认替换、旧设置草稿保存不吞直连机器）。
@@ -417,7 +418,7 @@ Debug 构建与测试于 2026-12-09 重跑（直连功能）；Release 检查来
 自动化验证（已通过）：
 
 - [x] `xcodegen generate` 成功生成工程。
-- [x] `xcodebuild ... test`：273 个核心层测试 + 5 个 UI 测试全部通过（0 failures）。
+- [x] `xcodebuild ... test`：274 个核心层测试 + 5 个 UI 测试全部通过（0 failures）。
       覆盖直连配置/校验/Keychain 账户、登录验证与指纹确认、独立探活、审批门闩
       （拒绝/超时/重放/会话切换/删除机器均零执行）、本机 Unix socket 通道、
       10 个工具结果的 Linux/Darwin fixture，以及 MCP 对直连 exec 输出的渲染。

@@ -123,16 +123,15 @@ struct ComposerView: View {
 
             if chat.state.isRunning {
                 Button {
-                    // bypassPermissions 下 CLI 不启用 stdio 控制协议，interrupt 可能
-                    // 不生效；停止按钮直接终止子进程，保证一定能停下来。
-                    appState.terminateTask()
+                    // 只中断当前轮次，会话与 claude 子进程保留，可继续发送。
+                    appState.stopTurn()
                 } label: {
                     Image(systemName: "stop.circle.fill")
                         .font(.title2)
                         .foregroundStyle(.red)
                 }
                 .buttonStyle(.borderless)
-                .help("终止任务：停止 Claude 子进程（可重新打开会话重试）")
+                .help("终止任务：中断当前轮次，不结束会话")
                 .accessibilityIdentifier("composer-terminate-button")
             }
         }
