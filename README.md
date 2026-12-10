@@ -140,6 +140,9 @@ ada-vinci/
 - 注册表按 `machineName` 路由；display identity 为「主机名（私网IP）」，重名追加 `-2/-3`。
 - 桥接层剥离 OPEN 的 `target`，在目标连接上重新分配通道 ID，双向泵字节并透传 WINDOW。
 - 管理面 `admin_listen`（默认 `127.0.0.1:8080`）提供列表/kick + SSE；公网 443 上复用列表 API 与仪表盘（登录 cookie 会话），并开放控制端令牌管理，踢人仍仅限本机。
+- 管理员令牌二选一：`auth.admin_token`（静态，不支持轮换）或 `auth.admin_token_file`
+  （独立文件 0600，缺失时自动生成，轮换接口原子更新）；`mail:` 段启用邮件找回
+  （465 隐式 TLS / 587 STARTTLS、密码文件 0600），详见「快速上手」第 4 步。
 
 ### agent/ —— 远端 agent
 
@@ -263,6 +266,43 @@ AdaLocal（AI 工具经 MCP 使用）：
 ```
 
 ADA-controller：打开 App，在设置中填入 relay 地址与 client token，添加机器路由名即可对话。
+
+### 4. 管理员令牌轮换与邮件找回（可选）
+
+管理员令牌二选一（`relay.example.yaml` 内有带注释的占位符）：
+
+- `auth.admin_token`：写在 yaml 里的静态令牌，不支持轮换（旧行为）；
+- `auth.admin_token_file`：独立文件保存令牌（0600）；文件缺失时 relay 自动生成，
+  登录页轮换接口会原子更新它，重启后仍是新值。
+
+启用邮件找回需配置 `mail:` 段（整段缺省即未启用；一旦填写任一字段，则全部必填，
+且必须使用 `auth.admin_token_file`）：
+
+```yaml
+auth:
+  admin_token_file: /var/lib/ada-relay/admin-token   # 与 admin_token 二选一
+mail:
+  smtp_host: mail.example.com
+  smtp_port: 465                     # 465 隐式 TLS；587 STARTTLS
+  username: relay@example.com
+  password_file: /etc/ada-relay/smtp-password   # 0600，权限过宽会拒绝启动
+  from: relay@example.com
+  to: admin@example.com              # 新 token 只发往这个预设地址
+```
+
+公网仪表盘登录页的「生成新 token 并发送到邮箱」按钮：
+
+- 每次点击都轮换 admin token：新 token 只发送到预设收件地址；轮换成功后旧 token
+  与所有 admin 登录会话立即失效。发信失败时旧 token 保持有效，可直接重试。
+- 限流：全局 5 分钟冷却 + 每 IP 每小时 3 次，超限返回 429（`Retry-After` 秒数；
+  计数在内存中，重启清零）。
+- 邮件未配置时接口返回 503，按钮提示「邮件未配置」，不影响既有登录。
+
+**安全提示**：邮件中的 admin token 是明文长期凭据；SMTP 密码建议使用专用账号或
+应用密码；邮箱被入侵等同于 admin 被接管。每次轮换都会让旧邮件中的 token 作废。
+
+**找回兜底**：若轮换后邮件丢失，服务器上的 `ada-relay` 用户或 root 可直接读取
+`/var/lib/ada-relay/admin-token`，该文件即 `auth.admin_token_file` 的部署路径。
 
 ## 发布包（v0.1.0）
 
