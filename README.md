@@ -286,8 +286,9 @@ mail:
   smtp_port: 465                     # 465 隐式 TLS；587 STARTTLS
   username: relay@example.com
   password_file: /etc/ada-relay/smtp-password   # 0600，权限过宽会拒绝启动
-  from: relay@example.com
-  to: admin@example.com              # 新 token 只发往这个预设地址
+  settings_file: /var/lib/ada-relay/mail-settings.json   # Web 修改 from/to 的持久化文件（0600 JSON）
+  from: relay@example.com            # 初始发件地址；settings 文件缺失时使用
+  to: admin@example.com              # 初始收件地址；新 token 只发往这个预设地址
 ```
 
 公网仪表盘登录页的「生成新 token 并发送到邮箱」按钮：
@@ -299,6 +300,12 @@ mail:
 - 限流：全局 5 分钟冷却 + 每 IP 每小时 3 次，超限返回 429（`Retry-After` 秒数；
   计数在内存中，重启清零）。
 - 邮件未配置时接口返回 503，按钮提示「邮件未配置」，不影响既有登录。
+
+登录后仪表盘会显示「邮件设置」区域（未启用 `mail:` 时显示「邮件未配置」并禁用）：
+发件/收件地址可直接修改，保存后立即原子写入 `settings_file`，下一次轮换即发往新地址，
+重启后仍生效。**修改地址需要管理员登录**（admin cookie 或 Bearer token）；
+**发件地址必须与 `mail.username` 的 SMTP 账号匹配**，否则可能被发信服务器拒绝，
+或被收件方判为伪造。轮换请求本身不能指定地址，只能使用这里保存的预设值。
 
 **安全提示**：邮件中的 admin token 是明文长期凭据；SMTP 密码建议使用专用账号或
 应用密码；邮箱被入侵等同于 admin 被接管。每次轮换都会让旧邮件中的 token 作废。

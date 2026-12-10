@@ -112,3 +112,28 @@ func TestWebAdminTokenRotate(t *testing.T) {
 		t.Fatalf("公网 rotate = %d, want 503", resp.StatusCode)
 	}
 }
+
+func TestWebMailSettings(t *testing.T) {
+	r := startRelay(t, nil)
+
+	// 仪表盘包含「邮件设置」区与表单元素。
+	resp, body := publicReq(t, r, http.MethodGet, "/", "", nil, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("仪表盘 = %d, want 200", resp.StatusCode)
+	}
+	for _, want := range []string{
+		`id="mailSection"`, `id="mailFrom"`, `id="mailTo"`, `id="mailSave"`, `id="mailHint"`,
+		"邮件设置",
+	} {
+		if !bytes.Contains(body, []byte(want)) {
+			t.Errorf("页面缺少 %q", want)
+		}
+	}
+
+	// 无 mail 配置的测试服务器：带 admin 凭证的 GET /api/mail-settings 返回 503
+	// （路由已注册并鉴权，而非 401/404），仪表盘据此禁用表单。
+	resp, _ = publicReq(t, r, http.MethodGet, "/api/mail-settings", testAdminToken, nil, "")
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("GET /api/mail-settings = %d, want 503", resp.StatusCode)
+	}
+}

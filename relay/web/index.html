@@ -50,6 +50,16 @@ input { font: inherit; padding: 6px 10px; background: #14161a; color: inherit; b
     <div id="tokens"></div>
     <div class="sub" style="margin-top:6px">把生成的令牌填入控制端「设置 → 一般 → 客户端令牌」；明文只显示一次，最多保存 100 个。</div>
   </section>
+  <section id="mailSection" style="display:none">
+    <h2>邮件设置</h2>
+    <div class="row">
+      <input id="mailFrom" type="email" placeholder="发件邮箱">
+      <input id="mailTo" type="email" placeholder="收件邮箱">
+      <button type="button" id="mailSave">保存</button>
+    </div>
+    <div class="sub" id="mailHint"></div>
+    <div class="sub">发件地址须与 SMTP 账号匹配；修改地址需要管理员（admin）登录。</div>
+  </section>
 </main>
 <div id="login"><form id="loginForm">
   <h2>管理员登录</h2>
@@ -132,6 +142,7 @@ function connect() {
   });
   es.onerror = () => { $("status").textContent = "重连中…"; };
   loadTokens();
+  loadMailSettings();
 }
 
 function fmtTime(s) {
@@ -146,6 +157,37 @@ async function loadTokens() {
   const data = await resp.json();
   renderTokens(data.tokens || [], data.limit || 100);
   $("tokensSection").style.display = "";
+}
+
+async function loadMailSettings() {
+  try {
+    const resp = await fetch("/api/mail-settings");
+    if (resp.status === 200) {
+      const data = await resp.json();
+      $("mailFrom").value = data.from;
+      $("mailTo").value = data.to;
+      $("mailFrom").disabled = false;
+      $("mailTo").disabled = false;
+      $("mailSave").disabled = false;
+      $("mailHint").textContent = "";
+      $("mailSection").style.display = "";
+      return;
+    }
+    if (resp.status === 503) {
+      $("mailFrom").value = "";
+      $("mailTo").value = "";
+      $("mailFrom").disabled = true;
+      $("mailTo").disabled = true;
+      $("mailSave").disabled = true;
+      $("mailHint").textContent = "邮件未配置";
+      $("mailSection").style.display = "";
+      return;
+    }
+  } catch {
+    // 网络错误按未登录/不可用处理。
+  }
+  // 401（登录覆盖层由现有流程展示）及其他状态：保持隐藏。
+  $("mailSection").style.display = "none";
 }
 
 function renderTokens(ts, limit) {
@@ -234,6 +276,41 @@ $("logout").addEventListener("click", async () => {
 });
 
 $("tokenCreate").addEventListener("click", createToken);
+
+$("mailSave").addEventListener("click", async () => {
+  const btn = $("mailSave");
+  const hint = $("mailHint");
+  btn.disabled = true;
+  hint.textContent = "";
+  try {
+    const resp = await fetch("/api/mail-settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        from: $("mailFrom").value.trim(),
+        to: $("mailTo").value.trim(),
+      }),
+    });
+    if (resp.status === 200) {
+      const data = await resp.json();
+      $("mailFrom").value = data.from;
+      $("mailTo").value = data.to;
+      hint.textContent = "已保存，下一次轮换将发送到新地址";
+    } else if (resp.status === 400) {
+      hint.textContent = "邮箱格式无效";
+    } else if (resp.status === 401) {
+      hint.textContent = "登录已失效，请刷新页面";
+    } else if (resp.status === 503) {
+      hint.textContent = "邮件未配置";
+    } else {
+      hint.textContent = "保存失败，请稍后再试";
+    }
+  } catch {
+    hint.textContent = "保存失败，请稍后再试";
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 $("rotateToken").addEventListener("click", async () => {
   if (!confirm("当前 admin token 将立即失效，新 token 会发送到预设邮箱。继续？")) return;
