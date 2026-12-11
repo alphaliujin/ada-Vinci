@@ -122,8 +122,10 @@ func TestWebMailSettings(t *testing.T) {
 		t.Fatalf("仪表盘 = %d, want 200", resp.StatusCode)
 	}
 	for _, want := range []string{
-		`id="mailSection"`, `id="mailFrom"`, `id="mailTo"`, `id="mailSave"`, `id="mailHint"`,
-		"邮件设置",
+		`id="mailSection"`,
+		`id="mailHost"`, `id="mailPort"`, `id="mailUser"`, `id="mailPass"`,
+		`id="mailFrom"`, `id="mailTo"`, `id="mailSave"`, `id="mailTest"`, `id="mailHint"`,
+		"邮件设置", "SMTP 主机", "发送测试邮件",
 	} {
 		if !bytes.Contains(body, []byte(want)) {
 			t.Errorf("页面缺少 %q", want)

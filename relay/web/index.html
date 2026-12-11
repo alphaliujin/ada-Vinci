@@ -25,7 +25,7 @@ button.danger:hover { background: #4a2626; border-color: #7a3a3a; }
 #login input { font: inherit; padding: 8px 10px; background: #14161a; color: inherit; border: 1px solid #39404a; border-radius: 6px; }
 #login .err { color: #e06c6c; font-size: 12px; min-height: 1em; }
 #login .hint { color: #8b95a3; font-size: 12px; min-height: 1em; }
-input { font: inherit; padding: 6px 10px; background: #14161a; color: inherit; border: 1px solid #39404a; border-radius: 6px; }
+input, select { font: inherit; padding: 6px 10px; background: #14161a; color: inherit; border: 1px solid #39404a; border-radius: 6px; }
 .row { display: flex; gap: 8px; margin-bottom: 10px; align-items: center; flex-wrap: wrap; }
 .once { background: #1d2a1d; border: 1px solid #3a5a3a; border-radius: 8px; padding: 10px; margin-bottom: 10px; word-break: break-all; }
 .once code { user-select: all; }
@@ -53,12 +53,30 @@ input { font: inherit; padding: 6px 10px; background: #14161a; color: inherit; b
   <section id="mailSection" style="display:none">
     <h2>邮件设置</h2>
     <div class="row">
-      <input id="mailFrom" type="email" placeholder="发件邮箱">
-      <input id="mailTo" type="email" placeholder="收件邮箱">
+      <label>SMTP 主机 <input id="mailHost" placeholder="mail.example.com" autocomplete="off"></label>
+      <label>端口
+        <select id="mailPort">
+          <option value="465">465</option>
+          <option value="587">587</option>
+        </select>
+      </label>
+    </div>
+    <div class="row">
+      <label>账号 <input id="mailUser" placeholder="relay@example.com" autocomplete="username"></label>
+    </div>
+    <div class="row">
+      <label>密码 <input id="mailPass" type="password" placeholder="未设置" autocomplete="new-password"></label>
+    </div>
+    <div class="row">
+      <label>发件邮箱 <input id="mailFrom" type="email" placeholder="relay@example.com"></label>
+      <label>收件邮箱 <input id="mailTo" type="email" placeholder="admin@example.com"></label>
+    </div>
+    <div class="row">
       <button type="button" id="mailSave">保存</button>
+      <button type="button" id="mailTest">发送测试邮件</button>
     </div>
     <div class="sub" id="mailHint"></div>
-    <div class="sub">发件地址须与 SMTP 账号匹配；修改地址需要管理员（admin）登录。</div>
+    <div class="sub">发件地址须与 SMTP 账号匹配；修改配置需要管理员（admin）登录。</div>
   </section>
 </main>
 <div id="login"><form id="loginForm">
@@ -164,21 +182,33 @@ async function loadMailSettings() {
     const resp = await fetch("/api/mail-settings");
     if (resp.status === 200) {
       const data = await resp.json();
-      $("mailFrom").value = data.from;
-      $("mailTo").value = data.to;
-      $("mailFrom").disabled = false;
-      $("mailTo").disabled = false;
+      $("mailHost").value = data.smtp_host || "";
+      $("mailPort").value = String(data.smtp_port || 465);
+      $("mailUser").value = data.username || "";
+      $("mailPass").value = "";
+      $("mailPass").placeholder = data.password_set ? "已设置，留空保持不变" : "未设置";
+      $("mailFrom").value = data.from || "";
+      $("mailTo").value = data.to || "";
+      for (const id of ["mailHost", "mailPort", "mailUser", "mailPass", "mailFrom", "mailTo"]) {
+        $(id).disabled = false;
+      }
       $("mailSave").disabled = false;
-      $("mailHint").textContent = "";
+      $("mailTest").disabled = !data.configured;
+      $("mailHint").textContent = data.configured ? "" : "请补全 SMTP 配置";
       $("mailSection").style.display = "";
       return;
     }
     if (resp.status === 503) {
+      $("mailHost").value = "";
+      $("mailPort").value = "465";
+      $("mailUser").value = "";
+      $("mailPass").value = "";
+      $("mailPass").placeholder = "未设置";
       $("mailFrom").value = "";
       $("mailTo").value = "";
-      $("mailFrom").disabled = true;
-      $("mailTo").disabled = true;
-      $("mailSave").disabled = true;
+      for (const id of ["mailHost", "mailPort", "mailUser", "mailPass", "mailFrom", "mailTo", "mailSave", "mailTest"]) {
+        $(id).disabled = true;
+      }
       $("mailHint").textContent = "邮件未配置";
       $("mailSection").style.display = "";
       return;
@@ -280,6 +310,7 @@ $("tokenCreate").addEventListener("click", createToken);
 $("mailSave").addEventListener("click", async () => {
   const btn = $("mailSave");
   const hint = $("mailHint");
+  let keepDisabled = false;
   btn.disabled = true;
   hint.textContent = "";
   try {
@@ -287,26 +318,62 @@ $("mailSave").addEventListener("click", async () => {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
+        smtp_host: $("mailHost").value.trim(),
+        smtp_port: parseInt($("mailPort").value, 10),
+        username: $("mailUser").value.trim(),
+        password: $("mailPass").value,
         from: $("mailFrom").value.trim(),
         to: $("mailTo").value.trim(),
       }),
     });
     if (resp.status === 200) {
       const data = await resp.json();
-      $("mailFrom").value = data.from;
-      $("mailTo").value = data.to;
-      hint.textContent = "已保存，下一次轮换将发送到新地址";
+      $("mailHost").value = data.smtp_host || "";
+      $("mailPort").value = String(data.smtp_port || 465);
+      $("mailUser").value = data.username || "";
+      $("mailPass").value = "";
+      $("mailPass").placeholder = data.password_set ? "已设置，留空保持不变" : "未设置";
+      $("mailFrom").value = data.from || "";
+      $("mailTo").value = data.to || "";
+      $("mailTest").disabled = !data.configured;
+      hint.textContent = "已保存，下一次发信即生效";
     } else if (resp.status === 400) {
-      hint.textContent = "邮箱格式无效";
+      hint.textContent = "配置无效，请检查各字段";
     } else if (resp.status === 401) {
       hint.textContent = "登录已失效，请刷新页面";
     } else if (resp.status === 503) {
       hint.textContent = "邮件未配置";
+      keepDisabled = true;
     } else {
       hint.textContent = "保存失败，请稍后再试";
     }
   } catch {
     hint.textContent = "保存失败，请稍后再试";
+  } finally {
+    if (!keepDisabled) btn.disabled = false;
+  }
+});
+
+$("mailTest").addEventListener("click", async () => {
+  const btn = $("mailTest");
+  const hint = $("mailHint");
+  btn.disabled = true;
+  hint.textContent = "";
+  try {
+    const resp = await fetch("/api/mail-settings/test", { method: "POST" });
+    if (resp.status === 200) {
+      hint.textContent = "测试邮件已发送到收件邮箱";
+    } else if (resp.status === 502) {
+      hint.textContent = "发送失败，请检查 SMTP 配置";
+    } else if (resp.status === 401) {
+      hint.textContent = "登录已失效，请刷新页面";
+    } else if (resp.status === 503) {
+      hint.textContent = "邮件未配置";
+    } else {
+      hint.textContent = "发送失败，请稍后再试";
+    }
+  } catch {
+    hint.textContent = "发送失败，请稍后再试";
   } finally {
     btn.disabled = false;
   }
