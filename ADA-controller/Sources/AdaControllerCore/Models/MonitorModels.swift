@@ -20,14 +20,21 @@ import Foundation
 public struct MonitorSnapshot: Sendable, Equatable {
     public var relay: RelayStatus
     public var machines: [MachineStatus]
+    /// 最近一次成功发现命中的机器名（含与配置重名的项）；用于界面「自动」标签。
+    public var discoveredNames: Set<String>
+    /// 最近一次发现失败的可读错误；成功后为 nil。
+    public var discoveryError: String?
     public var bytesIn: Int64
     public var bytesOut: Int64
     public var updatedAt: Date
 
     public init(relay: RelayStatus, machines: [MachineStatus],
+                discoveredNames: Set<String> = [], discoveryError: String? = nil,
                 bytesIn: Int64, bytesOut: Int64, updatedAt: Date) {
         self.relay = relay
         self.machines = machines
+        self.discoveredNames = discoveredNames
+        self.discoveryError = discoveryError
         self.bytesIn = bytesIn
         self.bytesOut = bytesOut
         self.updatedAt = updatedAt

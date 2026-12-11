@@ -33,6 +33,8 @@ public actor RelayMonitorService {
     private let configuration: Configuration
     private let relay: RelayControlling
     private let router: MachineRouting
+    /// nil 表示关闭自动发现（既有测试与不需要发现的调用方不发起网络请求）。
+    private let discovery: MachineDiscovering?
     private let refreshInterval: Duration
     /// 流量统计：默认 relay 的拨号器用 CountingTransport 包装 WSTransport 并写入；
     /// 注入假 relay 时没有写入方，快照流量恒为 0。
@@ -46,18 +48,25 @@ public actor RelayMonitorService {
     private var running = false
     /// stop() 后禁止再次 start()：快照流已 finish，重启没有意义。
     private var stopped = false
+    /// 最近一次成功的发现结果；失败时保留，避免列表闪空。
+    private var lastDiscovered: [DiscoveredMachine] = []
+    /// 最近一次发现失败的可读错误；成功后置 nil。
+    private var discoveryError: String?
 
     /// - Parameters:
     ///   - configuration: relay 地址、token 与机器清单；
     ///   - relay: 可注入的连接实现；为 nil 时用配置构造真实 RelayConnection；
     ///   - router: 可注入的路由实现；为 nil 时基于上面的 relay 构造 MachineRouter；
+    ///   - discovery: 发现实现；nil 表示关闭自动发现（生产由 AppState 注入）；
     ///   - refreshInterval: 周期刷新间隔，默认 15 秒。
     public init(configuration: Configuration,
                 relay: RelayControlling? = nil,
                 router: MachineRouting? = nil,
+                discovery: MachineDiscovering? = nil,
                 refreshInterval: Duration = .seconds(15)) {
         self.configuration = configuration
         self.refreshInterval = refreshInterval
+        self.discovery = discovery
 
         let stats = TrafficStats()
         self.traffic = stats
@@ -146,34 +155,73 @@ public actor RelayMonitorService {
         await relay.stop()
     }
 
-    /// 手动刷新：立即对全部机器做一次探测并发布新快照（供界面「刷新」按钮使用）。
+    /// 手动刷新：立即做一次发现与探测并发布新快照（供界面「刷新」按钮使用）。
     /// 与周期循环不同，这里不检查 relay 是否已连接：手动刷新由用户显式触发，
     /// 失败会被 router 记录为 unknown 状态并体现在快照中。
     public func refreshNow() async {
+        await refreshDiscovery()
         await router.refresh(machines: configuration.machines)
         await publish()
     }
 
     // MARK: - 内部
 
-    /// 一轮周期任务：relay 已连接时刷新机器状态，回收空闲会话，然后发布快照。
+    /// 一轮周期任务：relay 已连接时先发现、再刷新机器状态，回收空闲会话，然后发布快照。
     /// relay 状态变化（如重连成功）无需额外通知：下一轮发布会自然带上新状态。
     private func refreshRound() async {
         if await relay.status().state == .connected {
+            await refreshDiscovery()
             await router.refresh(machines: configuration.machines)
         }
         await router.reapIdle()
         await publish()
     }
 
+    /// 拉取一次发现清单。失败保留上一次成功结果并记录可读错误；
+    /// discovery 为 nil（未启用）时直接返回。
+    private func refreshDiscovery() async {
+        guard let discovery else { return }
+        do {
+            lastDiscovered = try await discovery.discoverMachines()
+            discoveryError = nil
+        } catch {
+            discoveryError = error.localizedDescription
+        }
+    }
+
+    /// 合并手工配置机器与自动发现结果：
+    /// 配置顺序在前（命中发现的置为 online），仅发现项按名字排序追加在后。
+    private func mergedMachines(statuses: [MachineStatus]) -> [MachineStatus] {
+        let configured = configuration.machines
+        var discovered: [String: DiscoveredMachine] = [:]
+        for m in lastDiscovered { discovered[m.name] = m } // 容忍重复名，后者覆盖
+        var statusByName: [String: MachineStatus] = [:]
+        for s in statuses { statusByName[s.name] = s }
+
+        var out: [MachineStatus] = []
+        for name in configured {
+            if discovered[name] != nil {
+                out.append(MachineStatus(name: name, state: .online, channels: 0))
+            } else {
+                out.append(statusByName[name] ?? MachineStatus(name: name, state: .unknown, channels: 0))
+            }
+        }
+        let extra = lastDiscovered.map(\.name).filter { !configured.contains($0) }.sorted()
+        out += extra.map { MachineStatus(name: $0, state: .online, channels: 0) }
+        return out
+    }
+
     /// 汇总 relay 状态、机器状态与累计流量，向快照流投递一条新快照。
     /// 流已终止时 yield 是空操作，因此 stop() 与在途任务竞态也不会出错。
     private func publish() async {
         let relayStatus = await relay.status()
-        let machines = await router.statuses(machines: configuration.machines)
+        let statuses = await router.statuses(machines: configuration.machines)
+        let machines = mergedMachines(statuses: statuses)
         let (bytesIn, bytesOut) = await traffic.snapshot()
         continuation.yield(MonitorSnapshot(relay: relayStatus,
                                            machines: machines,
+                                           discoveredNames: Set(lastDiscovered.map(\.name)),
+                                           discoveryError: discoveryError,
                                            bytesIn: bytesIn,
                                            bytesOut: bytesOut,
                                            updatedAt: Date()))

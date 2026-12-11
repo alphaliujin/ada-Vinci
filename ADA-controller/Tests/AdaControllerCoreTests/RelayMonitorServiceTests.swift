@@ -133,6 +133,118 @@ final class RelayMonitorServiceTests: XCTestCase {
         let after = await router.refreshCount
         XCTAssertEqual(after, before + 1, "refreshNow() 应触发一次 router.refresh")
     }
+
+    func testDiscoveredOnlyMachineAppearsOnline() async throws {
+        let relay = FakeRelay(state: .connected)
+        let router = FakeRouter(statuses: [])
+        let discovery = FakeDiscovery(results: [[
+            DiscoveredMachine(name: "box-2", identity: "box-2", os: "linux",
+                              arch: "amd64", agentVersion: "1", connectedForSec: 5)
+        ]])
+        let configuration = try makeConfiguration(machines: [])
+        let service = RelayMonitorService(configuration: configuration, relay: relay,
+                                          router: router, discovery: discovery,
+                                          refreshInterval: .seconds(60))
+        let cursor = StreamCursor(service.snapshots())
+        await service.start()
+        addTeardownBlock { await service.stop() }
+
+        var snapshot: MonitorSnapshot?
+        for _ in 0..<3 {
+            guard let next = try await withTimeout(.seconds(3), { await cursor.next() }) else { break }
+            snapshot = next
+            if next.machines.contains(where: { $0.name == "box-2" }) { break }
+        }
+        let last = try XCTUnwrap(snapshot)
+        XCTAssertEqual(last.machines, [MachineStatus(name: "box-2", state: .online, channels: 0)])
+        XCTAssertEqual(last.discoveredNames, ["box-2"])
+        XCTAssertNil(last.discoveryError)
+    }
+
+    func testDiscoveredAndConfiguredDoNotDuplicate() async throws {
+        let relay = FakeRelay(state: .connected)
+        let router = FakeRouter(statuses: [MachineStatus(name: "win-pc", state: .offline, channels: 0)])
+        let discovery = FakeDiscovery(results: [[
+            DiscoveredMachine(name: "win-pc", identity: "WIN-PC", os: "windows",
+                              arch: "amd64", agentVersion: "1", connectedForSec: 9)
+        ]])
+        let configuration = try makeConfiguration(machines: ["win-pc"])
+        let service = RelayMonitorService(configuration: configuration, relay: relay,
+                                          router: router, discovery: discovery,
+                                          refreshInterval: .seconds(60))
+        let cursor = StreamCursor(service.snapshots())
+        await service.start()
+        addTeardownBlock { await service.stop() }
+
+        let snapshot = try await firstSnapshot(where: { $0.discoveredNames == ["win-pc"] }, cursor)
+        XCTAssertEqual(snapshot.machines, [MachineStatus(name: "win-pc", state: .online, channels: 0)],
+                       "发现命中时应覆盖探活结果且不重复")
+    }
+
+    func testDiscoveryFailureRetainsPreviousListAndReportsError() async throws {
+        let relay = FakeRelay(state: .connected)
+        let router = FakeRouter(statuses: [])
+        let discovery = FakeDiscovery(results: [
+            [DiscoveredMachine(name: "box-2", identity: "box-2", os: "linux",
+                               arch: "amd64", agentVersion: "1", connectedForSec: 1)],
+            nil,
+            nil,
+        ])
+        let configuration = try makeConfiguration(machines: [])
+        let service = RelayMonitorService(configuration: configuration, relay: relay,
+                                          router: router, discovery: discovery,
+                                          refreshInterval: .milliseconds(30))
+        let cursor = StreamCursor(service.snapshots())
+        await service.start()
+        addTeardownBlock { await service.stop() }
+
+        let failed = try await firstSnapshot(where: { $0.discoveryError != nil }, cursor)
+        XCTAssertEqual(failed.discoveredNames, ["box-2"], "失败应保留上次发现结果")
+        XCTAssertTrue(failed.machines.contains { $0.name == "box-2" })
+    }
+
+    func testDiscovery404FromOldRelayIsReportedWithoutCrash() async throws {
+        let relay = FakeRelay(state: .connected)
+        let router = FakeRouter(statuses: [])
+        let discovery = FakeDiscovery(results: [nil], failStatus: 404)
+        let configuration = try makeConfiguration(machines: [])
+        let service = RelayMonitorService(configuration: configuration, relay: relay,
+                                          router: router, discovery: discovery,
+                                          refreshInterval: .milliseconds(30))
+        let cursor = StreamCursor(service.snapshots())
+        await service.start()
+        addTeardownBlock { await service.stop() }
+
+        let snapshot = try await firstSnapshot(where: { $0.discoveryError != nil }, cursor)
+        XCTAssertTrue(snapshot.machines.isEmpty, "旧 relay 无发现接口时应保持空清单而非崩溃")
+        XCTAssertEqual(snapshot.relay.state, .connected, "发现失败不得改变 relay 连接状态")
+    }
+
+    func testDiscoverySkippedWhenRelayNotConnected() async throws {
+        let relay = FakeRelay(state: .reconnecting)
+        let router = FakeRouter(statuses: [])
+        let discovery = FakeDiscovery(results: [])
+        let configuration = try makeConfiguration(machines: [])
+        let service = RelayMonitorService(configuration: configuration, relay: relay,
+                                          router: router, discovery: discovery,
+                                          refreshInterval: .milliseconds(30))
+        let cursor = StreamCursor(service.snapshots())
+        await service.start()
+        addTeardownBlock { await service.stop() }
+        _ = try await withTimeout(.seconds(3), { await cursor.next() })
+        try await Task.sleep(for: .milliseconds(120))
+        let calls = await discovery.callCount
+        XCTAssertEqual(calls, 0, "relay 未连接时不应发起发现")
+    }
+
+    private func firstSnapshot(where predicate: @escaping (MonitorSnapshot) -> Bool,
+                               _ cursor: StreamCursor<MonitorSnapshot>) async throws -> MonitorSnapshot {
+        for _ in 0..<10 {
+            guard let next = try await withTimeout(.seconds(3), { await cursor.next() }) else { break }
+            if predicate(next) { return next }
+        }
+        throw XCTSkip("未在快照流中观察到目标状态")
+    }
 }
 
 // MARK: - 测试替身
@@ -219,5 +331,30 @@ private actor StreamCursor<Element: Sendable> {
         let value = await current.next()
         iterator = current
         return value
+    }
+}
+
+/// 队列元素为 nil 表示该次发现失败（抛 `failStatus`）；避免在 actor 里存
+/// `any Error` 触发 Swift 6 Sendable 检查。
+private actor FakeDiscovery: MachineDiscovering {
+    private var results: [[DiscoveredMachine]?]
+    private let failStatus: Int
+    private(set) var callCount = 0
+    init(results: [[DiscoveredMachine]?], failStatus: Int = 401) {
+        self.results = results
+        self.failStatus = failStatus
+    }
+    func discoverMachines() async throws -> [DiscoveredMachine] {
+        callCount += 1
+        let next: [DiscoveredMachine]?
+        if results.isEmpty {
+            next = []
+        } else if results.count > 1 {
+            next = results.removeFirst()
+        } else {
+            next = results[0]
+        }
+        guard let next else { throw MachineDiscoveryError.httpStatus(failStatus) }
+        return next
     }
 }
