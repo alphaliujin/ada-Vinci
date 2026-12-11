@@ -1,0 +1,80 @@
+import XCTest
+@testable import AdaControllerCore
+
+/// 文件级纯函数，避免 @Sendable fetch 闭包捕获 XCTestCase（Swift 6 并发检查）。
+private func makeResponse(_ status: Int, _ url: URL) -> HTTPURLResponse {
+    HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
+}
+
+final class MachineDiscoveryTests: XCTestCase {
+    private final class RequestBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: URLRequest?
+        func set(_ r: URLRequest) { lock.lock(); value = r; lock.unlock() }
+        var request: URLRequest? { lock.lock(); defer { lock.unlock() }; return value }
+    }
+
+    func testDiscoveryURLMapping() throws {
+        let cases: [(String, String)] = [
+            ("wss://relay.example.com", "https://relay.example.com/api/discovery/machines"),
+            ("ws://127.0.0.1:8080", "http://127.0.0.1:8080/api/discovery/machines"),
+            ("https://relay.example.com:8443/ada", "https://relay.example.com:8443/ada/api/discovery/machines"),
+            ("wss://relay.example.com/ada/", "https://relay.example.com/ada/api/discovery/machines"),
+        ]
+        for (input, want) in cases {
+            let url = try RelayMachineDiscovery.discoveryURL(XCTUnwrap(URL(string: input)))
+            XCTAssertEqual(url.absoluteString, want, input)
+        }
+    }
+
+    func testDiscoverSendsBearerAndParsesMachines() async throws {
+        let box = RequestBox()
+        let body = """
+        {"machines":[{"name":"win-pc","identity":"WIN-PC（10.0.0.2）","os":"windows",
+          "arch":"amd64","agentVersion":"0.1.0","connectedForSec":42,"extra":"ignored"}]}
+        """.data(using: .utf8)!
+        let discovery = RelayMachineDiscovery(
+            relayURL: try XCTUnwrap(URL(string: "wss://relay.example.com")),
+            token: "C-test",
+            fetch: { request in
+                box.set(request)
+                return (body, makeResponse(200, request.url!))
+            })
+        let machines = try await discovery.discoverMachines()
+        XCTAssertEqual(box.request?.httpMethod, "GET")
+        XCTAssertEqual(box.request?.value(forHTTPHeaderField: "Authorization"), "Bearer C-test")
+        XCTAssertEqual(box.request?.url?.absoluteString,
+                       "https://relay.example.com/api/discovery/machines")
+        XCTAssertEqual(machines, [DiscoveredMachine(name: "win-pc", identity: "WIN-PC（10.0.0.2）",
+                                                    os: "windows", arch: "amd64",
+                                                    agentVersion: "0.1.0", connectedForSec: 42)])
+    }
+
+    func testDiscoverDropsNamelessAndSkipsMissingFields() async throws {
+        let body = """
+        {"machines":[{"identity":"no-name"},{"name":"ok"}]}
+        """.data(using: .utf8)!
+        let discovery = RelayMachineDiscovery(
+            relayURL: try XCTUnwrap(URL(string: "https://relay.example.com")),
+            token: "C-test",
+            fetch: { request in (body, makeResponse(200, request.url!)) })
+        let machines = try await discovery.discoverMachines()
+        XCTAssertEqual(machines.map(\.name), ["ok"])
+        XCTAssertEqual(machines[0].identity, "")
+    }
+
+    func testDiscoverFailsOnNon200() async throws {
+        let discovery = RelayMachineDiscovery(
+            relayURL: try XCTUnwrap(URL(string: "https://relay.example.com")),
+            token: "C-test",
+            fetch: { request in (Data(), makeResponse(404, request.url!)) })
+        do {
+            _ = try await discovery.discoverMachines()
+            XCTFail("非 200 应抛错")
+        } catch let error as MachineDiscoveryError {
+            guard case .httpStatus(404) = error else {
+                return XCTFail("期望 httpStatus(404)，得到 \(error)")
+            }
+        }
+    }
+}
