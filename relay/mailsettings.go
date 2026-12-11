@@ -22,6 +22,19 @@ const (
 // errMailNotConfigured 表示邮件发送配置不完整（轮换/测试接口据此返回 503）。
 var errMailNotConfigured = errors.New("mail not configured")
 
+// errInvalidMailSettings 标记 save 的输入校验失败（API 据此返回 400 而非 500）。
+var errInvalidMailSettings = errors.New("invalid mail settings")
+
+// mailSettingsRequest 是保存完整 SMTP 配置的请求；Password 为空表示保持原密码。
+type mailSettingsRequest struct {
+	SMTPHost string `json:"smtp_host"`
+	SMTPPort int    `json:"smtp_port"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+	From     string `json:"from"`
+	To       string `json:"to"`
+}
+
 // mailSettingsFile 是 mail.settings_file 的 JSON 结构（0600）。
 type mailSettingsFile struct {
 	Version  int    `json:"version"`
@@ -240,6 +253,11 @@ func (s *mailSettingsStore) current() (from, to string) {
 func (s *mailSettingsStore) snapshot() mailSnapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.snapshotLocked()
+}
+
+// snapshotLocked 构造配置摘要（调用方需持锁）。
+func (s *mailSettingsStore) snapshotLocked() mailSnapshot {
 	return mailSnapshot{
 		SMTPHost:    s.smtp.host,
 		SMTPPort:    s.smtp.port,
@@ -262,38 +280,82 @@ func (s *mailSettingsStore) configured() bool {
 func (s *mailSettingsStore) mailer() (mailSender, string, string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if !s.configuredLocked() {
+	if !s.configuredLocked() || s.sender == nil {
 		return nil, "", "", errMailNotConfigured
 	}
 	return s.sender, s.from, s.to, nil
 }
 
-// save 规范化后原子落盘（临时文件 + rename + 尽力目录 fsync）；
-// 落盘成功后才更新内存，失败时内存保持旧值。
-func (s *mailSettingsStore) save(from, to string) error {
+// save 校验完整 SMTP 配置并原子落盘；落盘成功后才更新内存并重建 sender，
+// 失败时内存保持旧值。Password 为空表示沿用当前密码（非空则原样替换）。
+// 校验失败返回包装 errInvalidMailSettings 的错误，落盘失败原样返回。
+func (s *mailSettingsStore) save(req mailSettingsRequest) (mailSnapshot, error) {
 	if s.path == "" {
-		return errors.New("邮件设置文件未配置")
+		return mailSnapshot{}, fmt.Errorf("%w: 邮件设置文件未配置", errInvalidMailSettings)
 	}
-	nf, err := normalizeMailAddress(from)
+	host, err := normalizeSMTPHost(req.SMTPHost)
 	if err != nil {
-		return fmt.Errorf("from: %w", err)
+		return mailSnapshot{}, fmt.Errorf("%w: smtp_host: %v", errInvalidMailSettings, err)
 	}
-	nt, err := normalizeMailAddress(to)
-	if err != nil {
-		return fmt.Errorf("to: %w", err)
+	if host == "" {
+		return mailSnapshot{}, fmt.Errorf("%w: smtp_host 不能为空", errInvalidMailSettings)
 	}
-	raw, err := json.Marshal(mailSettingsFile{Version: mailSettingsVersion, From: nf, To: nt})
+	if err := validateSMTPPort(req.SMTPPort); err != nil {
+		return mailSnapshot{}, fmt.Errorf("%w: smtp_port: %v", errInvalidMailSettings, err)
+	}
+	if req.SMTPPort == 0 {
+		return mailSnapshot{}, fmt.Errorf("%w: smtp_port 不能为空", errInvalidMailSettings)
+	}
+	username, err := normalizeSMTPUsername(req.Username)
 	if err != nil {
-		return fmt.Errorf("序列化邮件设置: %w", err)
+		return mailSnapshot{}, fmt.Errorf("%w: username: %v", errInvalidMailSettings, err)
+	}
+	if username == "" {
+		return mailSnapshot{}, fmt.Errorf("%w: username 不能为空", errInvalidMailSettings)
+	}
+	from, err := normalizeMailAddress(req.From)
+	if err != nil {
+		return mailSnapshot{}, fmt.Errorf("%w: from: %v", errInvalidMailSettings, err)
+	}
+	to, err := normalizeMailAddress(req.To)
+	if err != nil {
+		return mailSnapshot{}, fmt.Errorf("%w: to: %v", errInvalidMailSettings, err)
+	}
+
+	// 空密码沿用当前密码；非空密码原样替换（不 trim，保留空格/特殊字符）。
+	s.mu.RLock()
+	password := s.smtp.password
+	s.mu.RUnlock()
+	if req.Password != "" {
+		password = req.Password
+	}
+
+	raw, err := json.Marshal(mailSettingsFile{
+		Version:  mailSettingsVersion,
+		SMTPHost: host,
+		SMTPPort: req.SMTPPort,
+		Username: username,
+		Password: password,
+		From:     from,
+		To:       to,
+	})
+	if err != nil {
+		return mailSnapshot{}, fmt.Errorf("序列化邮件设置: %w", err)
 	}
 	// 持写锁串行化落盘与内存更新，避免并发保存时内存与磁盘不一致。
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := writeMailSettingsFile(s.path, raw); err != nil {
-		return err
+		return mailSnapshot{}, err
 	}
-	s.from, s.to = nf, nt
-	return nil
+	s.from, s.to = from, to
+	s.smtp = smtpMailConfig{host: host, port: req.SMTPPort, username: username, password: password}
+	if s.configuredLocked() {
+		s.sender = s.factory(s.smtp)
+	} else {
+		s.sender = nil
+	}
+	return s.snapshotLocked(), nil
 }
 
 // writeMailSettingsFile 原子写入：同目录临时文件（0600）→ Sync → Rename。

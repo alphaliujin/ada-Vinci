@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -143,8 +144,16 @@ func TestMailSettingsPasswordPrefersFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadMailSettings: %v", err)
 	}
-	if _, _, _, err := st.mailer(); err != nil {
+	sender, _, _, err := st.mailer()
+	if err != nil {
 		t.Fatalf("settings 密码应让配置就绪: %v", err)
+	}
+	smtp, ok := sender.(*smtpSender)
+	if !ok {
+		t.Fatalf("sender 类型 = %T, want *smtpSender", sender)
+	}
+	if got := smtp.cfg.password; got != "settings-password" {
+		t.Fatalf("password = %q, want 设置文件密码优先于 password_file（%q）", got, "file-password")
 	}
 }
 
@@ -270,7 +279,10 @@ func TestMailSettingsSavePersists(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadMailSettings: %v", err)
 	}
-	if err := st.save("New From <new-from@example.com>", "new-to@example.com"); err != nil {
+	if _, err := st.save(mailSettingsRequest{
+		SMTPHost: "smtp.example.com", SMTPPort: 587, Username: "u@example.com", Password: "secret",
+		From: "New From <new-from@example.com>", To: "new-to@example.com",
+	}); err != nil {
 		t.Fatalf("save: %v", err)
 	}
 	if from, to := st.current(); from != "new-from@example.com" || to != "new-to@example.com" {
@@ -317,7 +329,10 @@ func TestMailSettingsSaveFailureKeepsMemory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadMailSettings: %v", err)
 	}
-	if err := st.save("new-from@example.com", "new-to@example.com"); err == nil {
+	if _, err := st.save(mailSettingsRequest{
+		SMTPHost: "smtp.example.com", SMTPPort: 587, Username: "u@example.com", Password: "secret",
+		From: "new-from@example.com", To: "new-to@example.com",
+	}); err == nil {
 		t.Fatal("目录不存在时 save 应失败")
 	}
 	if from, to := st.current(); from != "old-from@example.com" || to != "old-to@example.com" {
@@ -325,6 +340,105 @@ func TestMailSettingsSaveFailureKeepsMemory(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("落盘失败后不应存在 settings 文件，stat err = %v", err)
+	}
+}
+
+func TestMailSettingsSaveFullConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mail-settings.json")
+	st, err := loadMailSettings(path, MailConfig{})
+	if err != nil {
+		t.Fatalf("loadMailSettings: %v", err)
+	}
+	snap, err := st.save(mailSettingsRequest{
+		SMTPHost: "smtp.example.com", SMTPPort: 587, Username: "u@example.com",
+		Password: "p@ss word", From: "New <new-from@example.com>", To: "new-to@example.com",
+	})
+	if err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	if !snap.Configured || !snap.PasswordSet || snap.From != "new-from@example.com" || snap.SMTPPort != 587 {
+		t.Fatalf("snapshot = %+v", snap)
+	}
+	raw, _ := os.ReadFile(path)
+	var f mailSettingsFile
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatal(err)
+	}
+	if f.Version != 2 || f.Password != "p@ss word" || f.SMTPHost != "smtp.example.com" {
+		t.Fatalf("落盘 = %+v（密码必须原样保留）", f)
+	}
+}
+
+func TestMailSettingsSaveEmptyPasswordKeepsExisting(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mail-settings.json")
+	writeMailSettingsFileForTest(t, path,
+		`{"version":2,"smtp_host":"h","smtp_port":465,"username":"u","password":"keep-me","from":"f@example.com","to":"t@example.com"}`, 0o600)
+	st, err := loadMailSettings(path, MailConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.save(mailSettingsRequest{SMTPHost: "h2", SMTPPort: 465, Username: "u", Password: "", From: "f@example.com", To: "t@example.com"}); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	raw, _ := os.ReadFile(path)
+	if !strings.Contains(string(raw), `"password":"keep-me"`) {
+		t.Fatalf("空密码应保持原值，落盘 = %s", raw)
+	}
+}
+
+type recordingSenderFactory struct {
+	mu   sync.Mutex
+	cfgs []smtpMailConfig
+}
+
+func (f *recordingSenderFactory) make(c smtpMailConfig) mailSender {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cfgs = append(f.cfgs, c)
+	return &fakeMailer{}
+}
+
+func TestMailSettingsSaveRebuildsSender(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mail-settings.json")
+	st, err := loadMailSettings(path, MailConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &recordingSenderFactory{}
+	st.factory = f.make
+	_, err = st.save(mailSettingsRequest{SMTPHost: "new-host", SMTPPort: 465, Username: "u", Password: "p", From: "f@example.com", To: "t@example.com"})
+	if err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.cfgs) != 1 || f.cfgs[0].host != "new-host" || f.cfgs[0].password != "p" {
+		t.Fatalf("factory 收到 %+v", f.cfgs)
+	}
+}
+
+func TestMailSettingsSaveRejectsInvalid(t *testing.T) {
+	cases := map[string]mailSettingsRequest{
+		"host 含空格": {SMTPHost: "bad host", SMTPPort: 465, Username: "u", Password: "p", From: "f@example.com", To: "t@example.com"},
+		"端口非法":     {SMTPHost: "h", SMTPPort: 25, Username: "u", Password: "p", From: "f@example.com", To: "t@example.com"},
+		"用户名空":     {SMTPHost: "h", SMTPPort: 465, Username: "", Password: "p", From: "f@example.com", To: "t@example.com"},
+		"from 空":   {SMTPHost: "h", SMTPPort: 465, Username: "u", Password: "p", From: "", To: "t@example.com"},
+		"to 非法":    {SMTPHost: "h", SMTPPort: 465, Username: "u", Password: "p", From: "f@example.com", To: "nope"},
+	}
+	for name, req := range cases {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "mail-settings.json")
+			st, _ := loadMailSettings(path, MailConfig{From: "old@example.com", To: "old-to@example.com"})
+			if _, err := st.save(req); err == nil {
+				t.Fatal("应拒绝非法配置")
+			}
+			if from, to := st.current(); from != "old@example.com" || to != "old-to@example.com" {
+				t.Fatalf("失败后内存被改动: %q/%q", from, to)
+			}
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Fatal("失败后不应落盘")
+			}
+		})
 	}
 }
 
@@ -521,8 +635,7 @@ func TestMailSettingsAPIPersistFailure(t *testing.T) {
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatalf("创建 settings 目录: %v", err)
 	}
-	settings, err := loadMailSettings(filepath.Join(dir, "mail-settings.json"),
-		MailConfig{From: mailSettingsTestFrom, To: mailSettingsTestTo})
+	settings, err := loadMailSettings(filepath.Join(dir, "mail-settings.json"), mailFallbackForTest())
 	if err != nil {
 		t.Fatalf("loadMailSettings: %v", err)
 	}
