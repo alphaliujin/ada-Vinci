@@ -243,7 +243,8 @@ final class RelayMonitorServiceTests: XCTestCase {
             guard let next = try await withTimeout(.seconds(3), { await cursor.next() }) else { break }
             if predicate(next) { return next }
         }
-        throw XCTSkip("未在快照流中观察到目标状态")
+        XCTFail("未在快照流中观察到目标状态")
+        throw TestTimeoutError.timedOut
     }
 }
 

@@ -145,6 +145,25 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
+  # UI 层单元测试：验证 AppState 的机器合并/门控等逻辑（无需启动 GUI）。
+  AdaControllerUIUnitTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/AdaControllerUIUnitTests
+    dependencies:
+      - target: AdaControllerUI
+      - target: AdaControllerCore
+      - package: AdaCore
+        product: AdaClient
+      - package: AdaCore
+        product: AdaProtocol
+      - package: AdaCore
+        product: AdaTransport
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ada-vinci.AdaControllerUIUnitTests
+        GENERATE_INFOPLIST_FILE: YES
   # UI 测试：用 DEBUG 假验证器与隔离数据目录驱动直连登录流程。
   AdaControllerUITests:
     type: bundle.ui-testing
@@ -164,8 +183,10 @@ schemes:
       targets:
         AdaControllerApp: all
         AdaControllerCoreTests: [test]
+        AdaControllerUIUnitTests: [test]
         AdaControllerUITests: [test]
     test:
       targets:
         - AdaControllerCoreTests
+        - AdaControllerUIUnitTests
         - AdaControllerUITests

@@ -1170,10 +1170,17 @@ public final class AppState: ObservableObject {
             Task { await monitor.stop() }
             self.monitor = nil
         }
+        // 监控已停止：丢弃 relay/发现快照，避免自动发现的在线行在无 relay 时残留；
+        // 重置日志去重状态，下次启动监控时重新记录状态切换。
+        snapshot = nil
+        lastRelayState = nil
+        lastDiscoveryError = nil
+        lastDiscoveredCount = nil
     }
 
     /// 应用一条监控快照；仅当 relay 状态发生切换时写一条日志（避免刷屏）。
-    private func apply(_ snapshot: MonitorSnapshot) {
+    /// internal（非 private）供 UI 层单元测试注入快照。
+    func apply(_ snapshot: MonitorSnapshot) {
         self.snapshot = snapshot
         if lastRelayState != snapshot.relay.state {
             lastRelayState = snapshot.relay.state

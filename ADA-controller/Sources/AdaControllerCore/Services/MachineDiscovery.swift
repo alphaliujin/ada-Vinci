@@ -88,6 +88,8 @@ public struct RelayMachineDiscovery: MachineDiscovering {
         let url = try Self.discoveryURL(relayURL)
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
+        // 发现运行在监控循环内：必须有界超时，避免 HTTPS 面挂起时拖住探活/发布快照。
+        request.timeoutInterval = 5
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
 
         let (data, response) = try await fetch(request)

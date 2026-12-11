@@ -45,6 +45,7 @@ final class MachineDiscoveryTests: XCTestCase {
         XCTAssertEqual(box.request?.value(forHTTPHeaderField: "Authorization"), "Bearer C-test")
         XCTAssertEqual(box.request?.url?.absoluteString,
                        "https://relay.example.com/api/discovery/machines")
+        XCTAssertEqual(box.request?.timeoutInterval, 5, "发现请求必须有 5 秒超时，避免阻塞监控循环")
         XCTAssertEqual(machines, [DiscoveredMachine(name: "win-pc", identity: "WIN-PC（10.0.0.2）",
                                                     os: "windows", arch: "amd64",
                                                     agentVersion: "0.1.0", connectedForSec: 42)])
