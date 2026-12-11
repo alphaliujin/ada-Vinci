@@ -45,6 +45,8 @@ func TestWebNsfocusTheme(t *testing.T) {
 		`id="machineTokensSection"`, `id="mailSection"`, `id="loginForm"`,
 		`id="tokens"`, `id="tokensGrid"`, `<h1 class="nav-title">`,
 		`$("statMachines").textContent`, `$("statClients").textContent`,
+		`data-view="overview"`, `data-view="agents"`, `data-view="mail"`,
+		`href="#/agents"`, `id="view-overview"`, `id="view-tokens"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("页面缺少 %q", want)
@@ -53,6 +55,19 @@ func TestWebNsfocusTheme(t *testing.T) {
 	for _, bad := range []string{`src="http`, `href="http`, `url(http`} {
 		if strings.Contains(body, bad) {
 			t.Fatalf("页面不应引用外部资源：%q", bad)
+		}
+	}
+}
+
+func TestWebPageRouting(t *testing.T) {
+	body := string(indexHTML)
+	for _, want := range []string{
+		`class="view"`, `id="view-agents"`, `id="view-controllers"`, `id="view-mail"`,
+		`data-view="controllers"`, `data-view="tokens"`,
+		`function showView(`, `addEventListener("hashchange"`, `aria-current`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("页面缺少 %q", want)
 		}
 	}
 }
