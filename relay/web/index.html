@@ -71,6 +71,12 @@ th {
 }
 td { height: 46px; padding: 0 16px; border-bottom: 1px solid var(--border-divider); color: var(--font-body); vertical-align: middle; white-space: nowrap; }
 tbody tr:hover td { background: var(--bg-page); }
+.table-wrap .action-cell {
+  position: sticky; right: 0; box-shadow: -2px 0 6px rgba(0, 0, 0, .08);
+}
+.table-wrap th.action-cell { background: var(--bg-page); }
+.table-wrap td.action-cell { background: #fff; }
+.table-wrap tr:hover td.action-cell { background: var(--bg-page); }
 .empty { color: var(--font-hint); padding: 24px 16px; text-align: center; }
 .sub { color: var(--font-secondary); font-size: 12px; line-height: 20px; margin-top: 2px; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--font-secondary); }
@@ -253,7 +259,7 @@ function renderMachines(ms) {
   $("statMachines").textContent = ms.length;
   if (!ms.length) { $("machines").innerHTML = '<div class="empty">无被控在线</div>'; return; }
   let h = "<table><tr><th>标识</th><th>系统</th><th>版本</th><th>地址</th><th>已连</th><th>心跳</th><th>入/出</th><th>通道</th>"
-    + (isLoopback ? "<th></th>" : "") + "</tr>";
+    + (isLoopback ? '<th class="action-cell"></th>' : "") + "</tr>";
   for (const m of ms) {
     const id = m.identity || m.name;
     h += "<tr>"
@@ -267,7 +273,7 @@ function renderMachines(ms) {
       + "<td>" + secs(m.lastPongAgoSec) + "前</td>"
       + "<td>" + fmtBytes(m.bytesToAgent) + " / " + fmtBytes(m.bytesToClient) + "</td>"
       + "<td>" + m.channels + "</td>"
-      + (isLoopback ? '<td><button class="btn-danger btn-sm" data-kick="' + esc(m.name) + '">踢下线</button></td>' : "")
+      + (isLoopback ? '<td class="action-cell"><button class="btn-danger btn-sm" data-kick="' + esc(m.name) + '">踢下线</button></td>' : "")
       + "</tr>";
   }
   $("machines").innerHTML = h + "</table>";
@@ -401,7 +407,7 @@ async function loadMailSettings() {
 function renderTokens(cfg, ts, limit) {
   $(cfg.limitId).textContent = "已保存 " + ts.length + " / " + limit + " 个";
   if (!ts.length) { $(cfg.listId).innerHTML = '<div class="empty">尚未生成令牌</div>'; return; }
-  let h = "<table><tr><th>标签</th><th>创建</th><th>最近使用</th><th>次数</th><th>ID</th><th></th></tr>";
+  let h = "<table><tr><th>标签</th><th>创建</th><th>最近使用</th><th>次数</th><th>ID</th><th class=\"action-cell\"></th></tr>";
   for (const tk of ts) {
     h += "<tr>"
       + "<td>" + esc(tk.label) + "</td>"
@@ -409,7 +415,7 @@ function renderTokens(cfg, ts, limit) {
       + "<td>" + esc(fmtTime(tk.last_used_at)) + "</td>"
       + "<td>" + tk.use_count + "</td>"
       + '<td class="mono">' + esc(tk.id) + "</td>"
-      + '<td><button class="btn-danger btn-sm" data-del="' + esc(tk.id) + '">删除</button></td>'
+      + '<td class="action-cell"><button class="btn-danger btn-sm" data-del="' + esc(tk.id) + '">删除</button></td>'
       + "</tr>";
   }
   const list = $(cfg.listId);
