@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/alpha/ada-vinci/internal/proto"
 	"github.com/alpha/ada-vinci/internal/transport"
@@ -92,6 +93,11 @@ type Server struct {
 	appTokensOnce sync.Once
 	appTokens     *appTokenStore
 	appTokensErr  error
+
+	// 被控端 token 存储：动态 A- token 首次认证时加载（静态 machines 不触发）。
+	machineTokensOnce sync.Once
+	machineTokens     *hashedTokenStore
+	machineTokensErr  error
 }
 
 // ServerDeps 是 newServer 的可选注入项；零值字段按配置或默认实现兜底。
@@ -211,32 +217,60 @@ func (s *Server) tokens() (*appTokenStore, error) {
 	return s.appTokens, s.appTokensErr
 }
 
-// classify 按 token 判定角色与归属机器（常量时间比较，§2）。
+// machineTokenStore 返回被控端 token 存储（首次调用时加载）；静态 machines 不调用。
+func (s *Server) machineTokenStore() (*hashedTokenStore, error) {
+	s.machineTokensOnce.Do(func() {
+		s.machineTokens, s.machineTokensErr = loadMachineTokenStore(s.cfg.Auth.MachineTokensFile)
+		if s.machineTokensErr != nil {
+			s.log.Error("加载被控端 token 存储失败",
+				"path", s.cfg.Auth.MachineTokensFile, "err", s.machineTokensErr)
+		}
+	})
+	return s.machineTokens, s.machineTokensErr
+}
+
+// classify 按 token 前缀判定角色与归属机器（常量时间比较，§2）。
+// 只接受带前缀的令牌：C- 为控制端，A- 为被控端；其余一律拒绝。
+// A- 先匹配静态 machines（绑定机器名），未命中再查动态存储（不绑定机器名）。
 func (s *Server) classify(token string) (role, machineName string, ok bool) {
 	if token == "" {
 		return "", "", false
 	}
-	switch s.cfg.Auth.Mode {
-	case AuthModeAppToken:
-		// 仅接受管理面生成的 app token；静态 client_token 不再生效。
-		store, err := s.tokens()
+	switch {
+	case strings.HasPrefix(token, appTokenPrefix):
+		switch s.cfg.Auth.Mode {
+		case AuthModeAppToken:
+			// 仅接受管理面生成的 app token；静态 client_token 不再生效。
+			store, err := s.tokens()
+			if err != nil {
+				return "", "", false
+			}
+			if used, saveErr := store.authenticate(token); used {
+				if saveErr != nil {
+					s.log.Warn("app token 使用记录写入失败", "err", saveErr)
+				}
+				return roleClient, "", true
+			}
+		default:
+			if constantTimeEqual(token, s.cfg.Auth.ClientToken) {
+				return roleClient, "", true
+			}
+		}
+	case strings.HasPrefix(token, machineTokenPrefix):
+		for name, tok := range s.cfg.Auth.Machines {
+			if constantTimeEqual(token, tok) {
+				return roleAgent, name, true
+			}
+		}
+		store, err := s.machineTokenStore()
 		if err != nil {
 			return "", "", false
 		}
 		if used, saveErr := store.authenticate(token); used {
 			if saveErr != nil {
-				s.log.Warn("app token 使用记录写入失败", "err", saveErr)
+				s.log.Warn("被控端 token 使用记录写入失败", "err", saveErr)
 			}
-			return roleClient, "", true
-		}
-	default:
-		if constantTimeEqual(token, s.cfg.Auth.ClientToken) {
-			return roleClient, "", true
-		}
-	}
-	for name, tok := range s.cfg.Auth.Machines {
-		if constantTimeEqual(token, tok) {
-			return roleAgent, name, true
+			return roleAgent, "", true
 		}
 	}
 	return "", "", false
@@ -300,7 +334,8 @@ func (s *Server) handleWS(endpointRole string) http.HandlerFunc {
 		connID := randomID()
 		s.log.Info("连接建立", "role", endpointRole, "remote", remoteAddr, "conn", connID)
 
-		if err := s.awaitRegister(sess, endpointRole, machineName, connID, remoteAddr, cs); err != nil {
+		registeredMachine, err := s.awaitRegister(sess, endpointRole, machineName, connID, remoteAddr, cs)
+		if err != nil {
 			s.log.Info("注册失败", "role", endpointRole, "remote", remoteAddr, "err", err)
 			return
 		}
@@ -308,7 +343,7 @@ func (s *Server) handleWS(endpointRole string) http.HandlerFunc {
 		<-sess.Done()
 		// 清理：归属校验保证旧连接的迟到清理不误删顶替条目。
 		if endpointRole == roleAgent {
-			s.reg.RemoveMachine(machineName, connID)
+			s.reg.RemoveMachine(registeredMachine, connID)
 		} else {
 			s.reg.RemoveClient(cs.entry.id)
 		}
@@ -317,8 +352,27 @@ func (s *Server) handleWS(endpointRole string) http.HandlerFunc {
 	}
 }
 
+// normalizeMachineName 规范化并校验动态 token 注册上报的机器名：
+// 去除首尾空白；空、超过 128 rune 或含控制字符均拒绝。
+func normalizeMachineName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", errors.New("机器名为空")
+	}
+	if len([]rune(name)) > 128 {
+		return "", errors.New("机器名超过 128 字符")
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) {
+			return "", errors.New("机器名含控制字符")
+		}
+	}
+	return name, nil
+}
+
 // awaitRegister 等待并校验首条 register 事件（§5）。失败路径统一：发 error 事件（尽力）后关闭会话。
-func (s *Server) awaitRegister(sess *proto.Session, role, tokenMachine, connID, remoteAddr string, cs *connState) error {
+// 返回实际生效的机器名：静态 token 为绑定名，动态 token 为注册上报名；client 连接返回空串。
+func (s *Server) awaitRegister(sess *proto.Session, role, tokenMachine, connID, remoteAddr string, cs *connState) (string, error) {
 	timer := time.NewTimer(s.cfg.Keepalive.RegisterTimeout.Std())
 	defer timer.Stop()
 
@@ -328,69 +382,81 @@ func (s *Server) awaitRegister(sess *proto.Session, role, tokenMachine, connID, 
 	case <-timer.C:
 		s.sendEvent(sess, proto.ErrorEvent{Type: "error", Code: "REGISTER_TIMEOUT"})
 		sess.Close()
-		return errors.New("注册超时")
+		return "", errors.New("注册超时")
 	case <-sess.Done():
-		return fmt.Errorf("注册前断开: %w", sess.Err())
+		return "", fmt.Errorf("注册前断开: %w", sess.Err())
 	}
 
 	var ev proto.RegisterEvent
 	if err := json.Unmarshal(payload, &ev); err != nil || ev.Type != "register" {
 		// §5：注册前收到其他帧 → 协议错误断开（不礼貌地对端，无需 error 事件）
 		sess.Close()
-		return fmt.Errorf("首条事件非法: %v", err)
+		return "", fmt.Errorf("首条事件非法: %v", err)
 	}
 	if ev.ProtoVersion != proto.ProtoVersion {
 		s.sendEvent(sess, proto.ErrorEvent{Type: "error", Code: "VERSION_MISMATCH", Supported: []int{proto.ProtoVersion}})
 		sess.Close()
-		return fmt.Errorf("版本不兼容: %d", ev.ProtoVersion)
+		return "", fmt.Errorf("版本不兼容: %d", ev.ProtoVersion)
 	}
 	if ev.Role != role {
 		s.sendEvent(sess, proto.ErrorEvent{Type: "error", Code: "ROLE_MISMATCH"})
 		sess.Close()
-		return fmt.Errorf("角色不符: %q", ev.Role)
-	}
-	if role == roleAgent && ev.MachineName != tokenMachine {
-		s.sendEvent(sess, proto.ErrorEvent{Type: "error", Code: "MACHINE_MISMATCH"})
-		sess.Close()
-		return fmt.Errorf("机器名不符: %q ≠ token 归属 %q", ev.MachineName, tokenMachine)
+		return "", fmt.Errorf("角色不符: %q", ev.Role)
 	}
 
 	if role == roleAgent {
-		entry := newMachineEntry(tokenMachine, sess, connID, remoteAddr, ev)
+		machineName := tokenMachine
+		if tokenMachine == "" {
+			// 动态 token 不绑定机器名：以注册上报的名字为准（校验并规范化）。
+			name, err := normalizeMachineName(ev.MachineName)
+			if err != nil {
+				s.sendEvent(sess, proto.ErrorEvent{Type: "error", Code: "INVALID_MACHINE_NAME"})
+				sess.Close()
+				return "", fmt.Errorf("机器名非法: %w", err)
+			}
+			machineName = name
+		} else if ev.MachineName != tokenMachine {
+			s.sendEvent(sess, proto.ErrorEvent{Type: "error", Code: "MACHINE_MISMATCH"})
+			sess.Close()
+			return "", fmt.Errorf("机器名不符: %q ≠ token 归属 %q", ev.MachineName, tokenMachine)
+		}
+
+		entry := newMachineEntry(machineName, sess, connID, remoteAddr, ev)
 		if old := s.reg.AddMachine(entry); old != nil {
 			// 重连顶替：新连接获胜，旧连接踢下线（旧通道全部作废 → client 侧收 0x0001）
-			s.log.Info("机器重连顶替", "machine", tokenMachine, "oldConn", old.connID)
+			s.log.Info("机器重连顶替", "machine", machineName, "oldConn", old.connID)
 			old.sess.Close()
 		}
 		s.notifyState()
 		s.sendEvent(sess, proto.RegisteredEvent{
 			Type: "registered", ProtoVersion: proto.ProtoVersion,
-			MachineName: tokenMachine, Attached: entry.hasChannels(),
+			MachineName: machineName, Attached: entry.hasChannels(),
 		})
 		go func() {
 			err := transport.Keepalive(sess, s.cfg.Keepalive.Interval.Std(), s.cfg.Keepalive.Timeout.Std(), entry.markPong)
 			if err != nil {
-				s.log.Info("心跳失败，断开机器", "machine", tokenMachine, "err", err)
+				s.log.Info("心跳失败，断开机器", "machine", machineName, "err", err)
 				sess.Close()
 			}
 		}()
-	} else {
-		entry := newClientEntry(buildClientID(ev.Hostname, ev.PrivateIP), sess, remoteAddr)
-		s.reg.AddClient(entry)
-		cs.entry = entry
-		s.notifyState()
-		// 先发布 registered 再发 ack：合规客户端收到 ack 后立即 OPEN，
-		// 门卫若此时仍未观察到 registered 会误杀已完整注册的会话。
-		cs.registered.Store(true)
-		s.sendEvent(sess, proto.RegisteredEvent{Type: "registered", ProtoVersion: proto.ProtoVersion})
-		go func() {
-			if err := transport.Keepalive(sess, s.cfg.Keepalive.Interval.Std(), s.cfg.Keepalive.Timeout.Std(), nil); err != nil {
-				s.log.Info("心跳失败，断开客户端", "client", entry.id, "err", err)
-				sess.Close()
-			}
-		}()
+		return machineName, nil
 	}
-	return nil
+
+	entry := newClientEntry(buildClientID(ev.Hostname, ev.PrivateIP), sess, remoteAddr)
+	s.reg.AddClient(entry)
+	cs.entry = entry
+	s.notifyState()
+	// 先发布 registered 再发 ack：合规客户端收到 ack 后立即 OPEN，
+	// 门卫若此时仍未观察到 registered 会误杀已完整注册的会话。
+	cs.registered.Store(true)
+	s.sendEvent(sess, proto.RegisteredEvent{Type: "registered", ProtoVersion: proto.ProtoVersion})
+	go func() {
+		if err := transport.Keepalive(sess, s.cfg.Keepalive.Interval.Std(), s.cfg.Keepalive.Timeout.Std(), nil); err != nil {
+			s.log.Info("心跳失败，断开客户端", "client", entry.id, "err", err)
+			sess.Close()
+		}
+	}()
+	return "", nil
 }
 
 // sendEvent 在 channel 0 发送 JSON 控制事件；失败仅记日志（会话可能正在消亡）。

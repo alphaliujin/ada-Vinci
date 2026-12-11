@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -210,5 +212,93 @@ func TestConnLimit(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "503") {
 		t.Fatalf("超限连接应 503，err = %v", err)
+	}
+}
+
+// TestDynamicMachineRegistered 动态机器 token 不绑定机器名：注册时以 register
+// 事件中的机器名生效，注册表与 registered 回执均使用该名。
+func TestDynamicMachineRegistered(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "machine-tokens.json")
+	r := startRelay(t, func(c *Config) { c.Auth.MachineTokensFile = path })
+	store, err := r.srv.machineTokenStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := store.create("测试机")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := dialRaw(t, r, "/agent", token, proto.RoleAcceptor)
+	sendEvent(t, sess, proto.NewRegisterEvent(roleAgent, "办公室主机"))
+	got := waitEvent(t, sess)
+	if got["type"] != "registered" || got["machineName"] != "办公室主机" {
+		t.Fatalf("registered = %v", got)
+	}
+	if r.srv.reg.Machine("办公室主机") == nil {
+		t.Fatal("注册表缺少动态机器名")
+	}
+}
+
+// TestDynamicMachineNameValidation 动态 token 注册必须携带合法机器名。
+func TestDynamicMachineNameValidation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "machine-tokens.json")
+	r := startRelay(t, func(c *Config) { c.Auth.MachineTokensFile = path })
+	store, _ := r.srv.machineTokenStore()
+	token, _, _ := store.create("t")
+	for _, name := range []string{"", "bad\nname", strings.Repeat("x", 129)} {
+		sess := dialRaw(t, r, "/agent", token, proto.RoleAcceptor)
+		sendEvent(t, sess, proto.NewRegisterEvent(roleAgent, name))
+		if got := waitEvent(t, sess); got["code"] != "INVALID_MACHINE_NAME" {
+			t.Fatalf("name %q: got %v", name, got)
+		}
+	}
+}
+
+// TestDynamicTokenRoleMismatch 机器 token 用于控制端端点应 403。
+func TestDynamicTokenRoleMismatch(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "machine-tokens.json")
+	r := startRelay(t, func(c *Config) { c.Auth.MachineTokensFile = path })
+	store, _ := r.srv.machineTokenStore()
+	token, _, _ := store.create("t")
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	_, err := transport.Dial(ctx, r.wsURL+"/client", transport.DialOptions{
+		Header: http.Header{"Authorization": []string{"Bearer " + token}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("A- token 用于控制端应 403，得到 %v", err)
+	}
+}
+
+// TestCorruptMachineTokenStore 动态存储损坏时拒绝 A- token；静态机器不受影响。
+func TestCorruptMachineTokenStore(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "machine-tokens.json")
+	if err := os.WriteFile(path, []byte("{bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := startRelay(t, func(c *Config) { c.Auth.MachineTokensFile = path })
+	dialAgent(t, r, testMachineName, testMachineToken) // 静态机器不受影响
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	_, err := transport.Dial(ctx, r.wsURL+"/agent", transport.DialOptions{
+		Header: http.Header{"Authorization": []string{"Bearer A-deadbeef"}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("store 损坏时 A- token 应 401，得到 %v", err)
+	}
+}
+
+// TestUnprefixedWSTokenRejected 无前缀 token 不再被任何端点接受。
+func TestUnprefixedWSTokenRejected(t *testing.T) {
+	r := startRelay(t, nil)
+	for _, endpoint := range []string{"/agent", "/client"} {
+		ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+		_, err := transport.Dial(ctx, r.wsURL+endpoint, transport.DialOptions{
+			Header: http.Header{"Authorization": []string{"Bearer client-token-0123456789abcdef"}},
+		})
+		cancel()
+		if err == nil || !strings.Contains(err.Error(), "401") {
+			t.Fatalf("%s 无前缀 token 应 401，得到 %v", endpoint, err)
+		}
 	}
 }
