@@ -113,6 +113,48 @@ func TestWebAdminTokenRotate(t *testing.T) {
 	}
 }
 
+func TestWebMachineTokens(t *testing.T) {
+	r := startRelay(t, nil)
+
+	resp, body := publicReq(t, r, http.MethodGet, "/", "", nil, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("仪表盘 = %d, want 200", resp.StatusCode)
+	}
+
+	// 被控端令牌区：ID、标题与说明文案。
+	for _, want := range []string{
+		`id="machineTokensSection"`,
+		`id="machineTokenLimit"`,
+		`id="machineTokenLabel"`,
+		`id="machineTokenCreate"`,
+		`id="machineTokenOnce"`,
+		`id="machineTokens"`,
+		"被控端令牌（Machine Token）",
+		"以 A- 开头",
+		"不绑定机器名",
+		"最多保存 100 个",
+	} {
+		if !bytes.Contains(body, []byte(want)) {
+			t.Errorf("页面缺少 %q", want)
+		}
+	}
+
+	// 保留控制端令牌区既有 ID 与文案（不回归）。
+	for _, want := range []string{
+		`id="tokensSection"`,
+		`id="tokenLimit"`,
+		`id="tokenLabel"`,
+		`id="tokenCreate"`,
+		`id="tokenOnce"`,
+		`id="tokens"`,
+		"控制端令牌（App Token）",
+	} {
+		if !bytes.Contains(body, []byte(want)) {
+			t.Errorf("页面缺少控制端令牌元素 %q", want)
+		}
+	}
+}
+
 func TestWebMailSettings(t *testing.T) {
 	r := startRelay(t, nil)
 

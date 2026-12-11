@@ -50,6 +50,17 @@ input, select { font: inherit; padding: 6px 10px; background: #14161a; color: in
     <div id="tokens"></div>
     <div class="sub" style="margin-top:6px">把生成的令牌填入控制端「设置 → 一般 → 客户端令牌」；明文只显示一次，最多保存 100 个。</div>
   </section>
+  <section id="machineTokensSection" style="display:none">
+    <h2>被控端令牌（Machine Token）</h2>
+    <div class="sub" id="machineTokenLimit"></div>
+    <div class="row" style="margin-top:8px">
+      <input id="machineTokenLabel" placeholder="用途标签，例如 公司电脑" maxlength="64">
+      <button id="machineTokenCreate">生成令牌</button>
+    </div>
+    <div class="once" id="machineTokenOnce" style="display:none"></div>
+    <div id="machineTokens"></div>
+    <div class="sub" style="margin-top:6px">把生成的令牌（以 A- 开头）填入被控端配置的 token 字段；机器名由被控端自己填写。令牌不绑定机器名，请只在可信设备上使用。明文只显示一次，最多保存 100 个。</div>
+  </section>
   <section id="mailSection" style="display:none">
     <h2>邮件设置</h2>
     <div class="row">
@@ -159,7 +170,8 @@ function connect() {
     renderClients(snap.clients || []);
   });
   es.onerror = () => { $("status").textContent = "重连中…"; };
-  loadTokens();
+  loadTokens(appTokenUI);
+  loadTokens(machineTokenUI);
   loadMailSettings();
 }
 
@@ -169,12 +181,30 @@ function fmtTime(s) {
   return isNaN(d) ? "—" : d.toLocaleString();
 }
 
-async function loadTokens() {
-  const resp = await fetch("/api/tokens");
-  if (!resp.ok) { $("tokensSection").style.display = "none"; return; }
+// 控制端与被控端令牌区共用同一套渲染/创建/删除逻辑，仅配置不同。
+const appTokenUI = {
+  section: "tokensSection", limitId: "tokenLimit", labelId: "tokenLabel",
+  createId: "tokenCreate", onceId: "tokenOnce", listId: "tokens",
+  api: "/api/tokens",
+  onceLabel: "新令牌（只显示这一次，请立即复制到控制端）：",
+  limitMsg: "最多保存 100 个 token，请先删除不再使用的令牌",
+  deleteConfirm: "删除这个令牌？使用它的控制端将立即无法连接。",
+};
+const machineTokenUI = {
+  section: "machineTokensSection", limitId: "machineTokenLimit", labelId: "machineTokenLabel",
+  createId: "machineTokenCreate", onceId: "machineTokenOnce", listId: "machineTokens",
+  api: "/api/machine-tokens",
+  onceLabel: "新令牌（只显示这一次，请立即填入被控端配置）：",
+  limitMsg: "最多保存 100 个被控端令牌，请先删除不再使用的令牌",
+  deleteConfirm: "删除这个被控端令牌？使用它的被控将立即无法连接。",
+};
+
+async function loadTokens(cfg) {
+  const resp = await fetch(cfg.api);
+  if (!resp.ok) { $(cfg.section).style.display = "none"; return; }
   const data = await resp.json();
-  renderTokens(data.tokens || [], data.limit || 100);
-  $("tokensSection").style.display = "";
+  renderTokens(cfg, data.tokens || [], data.limit || 100);
+  $(cfg.section).style.display = "";
 }
 
 async function loadMailSettings() {
@@ -220,9 +250,9 @@ async function loadMailSettings() {
   $("mailSection").style.display = "none";
 }
 
-function renderTokens(ts, limit) {
-  $("tokenLimit").textContent = "已保存 " + ts.length + " / " + limit + " 个";
-  if (!ts.length) { $("tokens").innerHTML = '<div class="empty">尚未生成令牌</div>'; return; }
+function renderTokens(cfg, ts, limit) {
+  $(cfg.limitId).textContent = "已保存 " + ts.length + " / " + limit + " 个";
+  if (!ts.length) { $(cfg.listId).innerHTML = '<div class="empty">尚未生成令牌</div>'; return; }
   let h = "<table><tr><th>标签</th><th>创建</th><th>最近使用</th><th>次数</th><th>ID</th><th></th></tr>";
   for (const tk of ts) {
     h += "<tr>"
@@ -234,22 +264,23 @@ function renderTokens(ts, limit) {
       + '<td><button class="danger" data-del="' + esc(tk.id) + '">删除</button></td>'
       + "</tr>";
   }
-  $("tokens").innerHTML = h + "</table>";
-  for (const b of document.querySelectorAll("[data-del]")) {
-    b.addEventListener("click", () => deleteToken(b.dataset.del));
+  const list = $(cfg.listId);
+  list.innerHTML = h + "</table>";
+  for (const b of list.querySelectorAll("[data-del]")) {
+    b.addEventListener("click", () => deleteToken(cfg, b.dataset.del));
   }
 }
 
-async function createToken() {
-  $("tokenOnce").style.display = "none";
-  const label = $("tokenLabel").value.trim();
-  const resp = await fetch("/api/tokens", {
+async function createToken(cfg) {
+  $(cfg.onceId).style.display = "none";
+  const label = $(cfg.labelId).value.trim();
+  const resp = await fetch(cfg.api, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ label }),
   });
   if (resp.status === 409) {
-    alert("最多保存 100 个 token，请先删除不再使用的令牌");
+    alert(cfg.limitMsg);
     return;
   }
   if (!resp.ok) {
@@ -257,10 +288,10 @@ async function createToken() {
     return;
   }
   const data = await resp.json();
-  $("tokenLabel").value = "";
-  const box = $("tokenOnce");
+  $(cfg.labelId).value = "";
+  const box = $(cfg.onceId);
   box.style.display = "";
-  box.innerHTML = "新令牌（只显示这一次，请立即复制到控制端）：<br><code>"
+  box.innerHTML = cfg.onceLabel + "<br><code>"
     + esc(data.token) + "</code> ";
   const copy = document.createElement("button");
   copy.textContent = "复制";
@@ -269,13 +300,13 @@ async function createToken() {
     catch { copy.textContent = "复制失败，请手动选择"; }
   });
   box.appendChild(copy);
-  await loadTokens();
+  await loadTokens(cfg);
 }
 
-async function deleteToken(id) {
-  if (!confirm("删除这个令牌？使用它的控制端将立即无法连接。")) return;
-  await fetch("/api/tokens/" + encodeURIComponent(id), { method: "DELETE" });
-  await loadTokens();
+async function deleteToken(cfg, id) {
+  if (!confirm(cfg.deleteConfirm)) return;
+  await fetch(cfg.api + "/" + encodeURIComponent(id), { method: "DELETE" });
+  await loadTokens(cfg);
 }
 
 async function kick(name) {
@@ -305,7 +336,9 @@ $("logout").addEventListener("click", async () => {
   location.reload();
 });
 
-$("tokenCreate").addEventListener("click", createToken);
+for (const cfg of [appTokenUI, machineTokenUI]) {
+  $(cfg.createId).addEventListener("click", () => createToken(cfg));
+}
 
 $("mailSave").addEventListener("click", async () => {
   const btn = $("mailSave");
