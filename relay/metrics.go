@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"net/http"
 	"sync"
 	"time"
 
@@ -179,3 +180,16 @@ func percent(used, total uint64) float64 {
 
 func round1(v float64) float64 { return math.Round(v*10) / 10 }
 func round2(v float64) float64 { return math.Round(v*100) / 100 }
+
+// handleHostMetrics 返回当前整机指标快照；采集失败返回 500，不泄露内部错误。
+func (s *Server) handleHostMetrics(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	m, err := s.metrics.snapshot(ctx)
+	if err != nil {
+		s.log.Warn("采集主机指标失败", "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "metrics unavailable"})
+		return
+	}
+	writeJSON(w, http.StatusOK, m)
+}

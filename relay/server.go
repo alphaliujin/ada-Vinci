@@ -74,6 +74,7 @@ type Server struct {
 	adminTokens   *adminTokenStore
 	mail          mailSender
 	mailSettings  *mailSettingsStore
+	metrics       hostMetricsSampler
 	rotateLimiter *rotationLimiter
 	now           func() time.Time
 
@@ -105,6 +106,7 @@ type ServerDeps struct {
 	AdminTokens  *adminTokenStore
 	Mail         mailSender
 	MailSettings *mailSettingsStore
+	Metrics      hostMetricsSampler
 	Now          func() time.Time
 }
 
@@ -122,6 +124,9 @@ func newServer(cfg *Config, logger *slog.Logger, deps ServerDeps) *Server {
 	if deps.Now == nil {
 		deps.Now = time.Now
 	}
+	if deps.Metrics == nil {
+		deps.Metrics = newGopsutilMetrics()
+	}
 	s := &Server{
 		cfg:           cfg,
 		log:           logger,
@@ -132,6 +137,7 @@ func newServer(cfg *Config, logger *slog.Logger, deps ServerDeps) *Server {
 		adminTokens:   deps.AdminTokens,
 		mail:          deps.Mail,
 		mailSettings:  deps.MailSettings,
+		metrics:       deps.Metrics,
 		rotateLimiter: newRotationLimiter(),
 		now:           deps.Now,
 	}

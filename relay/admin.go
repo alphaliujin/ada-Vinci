@@ -321,6 +321,7 @@ func (s *Server) registerAdminRoutes(mux *http.ServeMux, readOnly bool) {
 	mux.HandleFunc("POST /api/login", s.handleLogin)
 	mux.HandleFunc("POST /api/logout", s.handleLogout)
 	mux.HandleFunc("GET /api/machines", s.adminAuth(s.handleMachines))
+	mux.HandleFunc("GET /api/host-metrics", s.adminAuth(s.handleHostMetrics))
 	mux.HandleFunc("GET /api/clients", s.adminAuth(s.handleClients))
 	mux.HandleFunc("GET /api/events", s.adminAuth(s.handleEvents))
 	if !readOnly {
