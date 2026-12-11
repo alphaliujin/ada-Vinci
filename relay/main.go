@@ -37,13 +37,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	mail, err := loadMailSender(cfg.Mail)
-	if err != nil {
-		return err
-	}
-	// 邮件设置只在启用邮件时加载；未启用时保持 nil（轮换/邮件设置接口返回 503）。
+	// 邮件设置是生产发信的来源：配置了 settings_file 才构造 store，否则保持 nil
+	//（轮换/邮件设置接口返回 503）。ServerDeps.Mail 仅作测试注入覆盖。
 	var mailSettings *mailSettingsStore
-	if mail != nil {
+	if cfg.Mail.SettingsFile != "" {
 		mailSettings, err = loadMailSettings(cfg.Mail.SettingsFile, cfg.Mail)
 		if err != nil {
 			return err
@@ -66,7 +63,7 @@ func run() error {
 		return fmt.Errorf("监听管理面 %s: %w", cfg.AdminListen, err)
 	}
 
-	srv := newServer(cfg, log, ServerDeps{AdminTokens: tokens, Mail: mail, MailSettings: mailSettings})
+	srv := newServer(cfg, log, ServerDeps{AdminTokens: tokens, MailSettings: mailSettings})
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
