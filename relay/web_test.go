@@ -34,6 +34,21 @@ func TestDashboardServed(t *testing.T) {
 	}
 }
 
+func TestWebNsfocusTheme(t *testing.T) {
+	body := string(indexHTML)
+	for _, want := range []string{
+		`class="topnav"`, `class="nav-logo"`, `alt="NSFOCUS"`,
+		`data:image/png;base64,`, `id="statMachines"`, `id="statClients"`,
+		`class="page"`, `class="card"`, `class="stat-card"`,
+		`--primary-color: #55A722`, `Pingfang SC`,
+		`id="machines"`, `id="machineTokensSection"`, `id="mailSection"`, `id="loginForm"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("页面缺少 %q", want)
+		}
+	}
+}
+
 func TestPublicReadOnlyDashboard(t *testing.T) {
 	r := startRelay(t, nil)
 

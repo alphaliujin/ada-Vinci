@@ -5,97 +5,227 @@
 <title>ada-relay 仪表盘</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
-:root { color-scheme: dark; }
-body { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; margin: 0; background: #14161a; color: #d7dde5; }
-header { display: flex; justify-content: space-between; align-items: center; padding: 12px 20px; border-bottom: 1px solid #2a2f37; }
-h1 { font-size: 15px; margin: 0; font-weight: 600; }
-main { padding: 20px; display: grid; gap: 28px; }
-h2 { font-size: 13px; color: #8b95a3; margin: 0 0 8px; font-weight: 600; }
-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid #23272e; }
-th { color: #8b95a3; font-weight: 500; }
-button { font: inherit; background: #23272e; color: #d7dde5; border: 1px solid #39404a; border-radius: 6px; padding: 3px 10px; cursor: pointer; }
-button:hover { background: #2c323b; }
-button.danger:hover { background: #4a2626; border-color: #7a3a3a; }
-#status { font-size: 12px; color: #8b95a3; margin-right: 10px; }
-.empty { color: #5b6470; padding: 10px; }
-.sub { color: #5b6470; font-size: 12px; margin-top: 2px; }
-#login { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(10,12,15,.85); }
-#login form { background: #1b1f25; border: 1px solid #2a2f37; border-radius: 10px; padding: 24px; display: grid; gap: 12px; min-width: 320px; }
-#login input { font: inherit; padding: 8px 10px; background: #14161a; color: inherit; border: 1px solid #39404a; border-radius: 6px; }
-#login .err { color: #e06c6c; font-size: 12px; min-height: 1em; }
-#login .hint { color: #8b95a3; font-size: 12px; min-height: 1em; }
-input, select { font: inherit; padding: 6px 10px; background: #14161a; color: inherit; border: 1px solid #39404a; border-radius: 6px; }
-.row { display: flex; gap: 8px; margin-bottom: 10px; align-items: center; flex-wrap: wrap; }
-.once { background: #1d2a1d; border: 1px solid #3a5a3a; border-radius: 8px; padding: 10px; margin-bottom: 10px; word-break: break-all; }
-.once code { user-select: all; }
+:root {
+  --primary-color: #55A722;
+  --primary-hover: #68B92E;
+  --primary-active: #398013;
+  --primary-selected: #EEF6E8;
+  --bg-page: #F7F8FA;
+  --bg-disabled: #F0F1F3;
+  --border-component: #DEE0E3;
+  --border-divider: #EBEEF2;
+  --font-title: #2E2E2E;
+  --font-body: #535353;
+  --font-secondary: #7E7E7E;
+  --font-hint: #AAAAAA;
+  --color-warning: #FA8C16;
+  --color-error: #EC4F4F;
+  --color-info: #0072EE;
+  --shadow-card: 0 0 16px rgba(0, 0, 0, .06);
+  --shadow-float: 0 2px 12px rgba(0, 0, 0, .16);
+  --nav-bg: #26303A;
+  --radius: 4px;
+  --font-family: 'Pingfang SC', 'Helvetica Neue', sans-serif;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg-page); color: var(--font-body);
+  font: 14px/22px var(--font-family); -webkit-font-smoothing: antialiased;
+}
+h1, h2 { margin: 0; }
+
+.topnav { height: 48px; background: var(--nav-bg); display: flex; align-items: center; color: #fff; }
+.nav-logo { margin-left: 24px; width: 40px; height: 32px; object-fit: contain; flex: none; }
+.nav-title { margin-left: 16px; font-size: 16px; font-weight: 500; color: #fff; white-space: nowrap; }
+.nav-menu { display: flex; margin-left: 56px; height: 48px; }
+.nav-menu a {
+  display: flex; align-items: center; padding: 0 24px; color: rgba(255, 255, 255, .65);
+  text-decoration: none; font-size: 14px; transition: color .2s, background .2s;
+}
+.nav-menu a:hover, .nav-menu a:focus-visible { color: #fff; }
+.nav-menu a.active { color: #fff; background: var(--primary-color); }
+.nav-right { margin-left: auto; margin-right: 24px; display: flex; align-items: center; gap: 16px; }
+#status { font-size: 14px; color: rgba(255, 255, 255, .65); display: flex; align-items: center; gap: 6px; }
+#status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--color-warning); }
+#status[data-state="on"]::before { background: var(--primary-hover); }
+
+.page { max-width: 1280px; margin: 0 auto; padding: 24px; }
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-bottom: 24px; }
+.stat-card { background: #fff; border-radius: var(--radius); box-shadow: var(--shadow-card); padding: 16px 20px; }
+.stat-value { font-size: 24px; line-height: 32px; font-weight: 500; color: var(--font-title); font-variant-numeric: tabular-nums; }
+.stat-label { font-size: 14px; color: var(--font-secondary); margin-top: 4px; }
+
+.card { background: #fff; border-radius: var(--radius); box-shadow: var(--shadow-card); margin-bottom: 24px; overflow: hidden; }
+.card-head { height: 56px; display: flex; align-items: center; padding: 0 20px; }
+.card-head h2 { font-size: 16px; font-weight: 500; color: var(--font-title); }
+.card-body { padding: 0 20px 20px; }
+
+.token-grid { display: grid; grid-template-columns: 1fr; margin-bottom: 24px; }
+.token-grid .card { margin-bottom: 0; }
+
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th {
+  height: 46px; padding: 0 16px; background: var(--bg-page); font-size: 14px; font-weight: 500;
+  color: var(--font-title); text-align: left; white-space: nowrap;
+}
+td { height: 46px; padding: 0 16px; border-bottom: 1px solid var(--border-divider); color: var(--font-body); vertical-align: middle; white-space: nowrap; }
+tbody tr:hover td { background: var(--bg-page); }
+.empty { color: var(--font-hint); padding: 24px 16px; text-align: center; }
+.sub { color: var(--font-secondary); font-size: 12px; line-height: 20px; margin-top: 2px; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--font-secondary); }
+
+button {
+  font-family: inherit; font-size: 14px; height: 32px; padding: 0 16px; border-radius: var(--radius);
+  border: 1px solid var(--border-component); background: #fff; color: var(--font-body);
+  cursor: pointer; transition: background .2s, border-color .2s, color .2s;
+}
+button:hover { border-color: var(--primary-hover); color: var(--primary-color); }
+button:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+button:disabled { background: var(--bg-disabled); border-color: var(--border-component); color: var(--font-hint); cursor: not-allowed; }
+.btn-primary { background: var(--primary-color); border-color: var(--primary-color); color: #fff; }
+.btn-primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); color: #fff; }
+.btn-primary:active { background: var(--primary-active); border-color: var(--primary-active); }
+.btn-secondary { background: #fff; border-color: var(--border-component); color: var(--font-body); }
+.btn-danger { background: #fff; border-color: var(--border-component); color: var(--color-error); }
+.btn-danger:hover { background: #FDEDED; border-color: var(--color-error); color: var(--color-error); }
+.btn-sm { height: 24px; padding: 0 8px; font-size: 14px; }
+
+input, select {
+  font-family: inherit; font-size: 14px; height: 32px; padding: 0 8px; min-width: 180px;
+  background: #fff; border: 1px solid var(--border-component); border-radius: var(--radius);
+  color: var(--font-body);
+}
+input:hover, select:hover { border-color: var(--primary-hover); }
+input:focus, select:focus { border-color: var(--primary-color); outline: none; }
+input::placeholder { color: var(--font-hint); }
+input:disabled, select:disabled { background: var(--bg-disabled); color: var(--font-hint); }
+label { display: flex; flex-direction: column; gap: 4px; font-size: 14px; color: var(--font-title); }
+.row { display: flex; gap: 16px; margin-bottom: 16px; align-items: flex-end; flex-wrap: wrap; }
+
+.once {
+  background: var(--primary-selected); border: 1px solid #CFE6C0; border-radius: var(--radius);
+  padding: 12px 16px; margin: 12px 0; word-break: break-all; color: var(--font-body);
+}
+.once code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: #fff;
+  border: 1px solid var(--border-divider); border-radius: 2px; padding: 2px 6px;
+  margin-right: 8px; display: inline-block;
+}
+
+#login { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(0, 0, 0, .4); z-index: 10; }
+#login form {
+  width: 360px; max-width: calc(100vw - 32px); background: #fff; border-radius: var(--radius);
+  box-shadow: var(--shadow-float); padding: 24px; display: grid; gap: 16px;
+}
+#login h2 { font-size: 20px; line-height: 28px; font-weight: 500; color: var(--font-title); }
+#login input { width: 100%; min-width: 0; }
+#login .err { color: var(--color-error); font-size: 12px; line-height: 20px; min-height: 20px; }
+#login .hint { color: var(--font-secondary); font-size: 12px; line-height: 20px; min-height: 20px; }
+#login .btn-secondary { height: auto; min-height: 32px; padding: 6px 16px; }
+
+@media (max-width: 720px) {
+  .nav-menu { display: none; }
+  .page { padding: 16px; }
+  .card-body { padding: 0 16px 16px; }
+  .stat-grid { grid-template-columns: 1fr; }
+  .row { gap: 12px; }
+}
+@media (min-width: 1100px) {
+  .token-grid { grid-template-columns: 1fr 1fr; gap: 24px; }
+}
 </style>
 </head>
 <body>
-<header>
-  <h1>ada-relay</h1>
-  <div><span id="status">连接中…</span><button id="logout">退出</button></div>
+<header class="topnav">
+  <img class="nav-logo" src="data:image/png;base64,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" alt="NSFOCUS" width="40" height="32">
+  <span class="nav-title">ada-relay</span>
+  <nav class="nav-menu">
+    <a class="active" href="#overview">概览</a>
+    <a href="#agents">被控端</a>
+    <a href="#controllers">控制端</a>
+    <a href="#tokensGrid">令牌</a>
+  </nav>
+  <div class="nav-right"><span id="status" data-state="warn">连接中…</span><button class="btn-secondary" id="logout">退出</button></div>
 </header>
-<main>
-  <section><h2>被控（agents）</h2><div id="machines"></div></section>
-  <section><h2>控制端（Controller）</h2><div id="clients"></div></section>
-  <section id="tokensSection" style="display:none">
-    <h2>控制端令牌（App Token）</h2>
-    <div class="sub" id="tokenLimit"></div>
-    <div class="row" style="margin-top:8px">
-      <input id="tokenLabel" placeholder="用途标签，例如 我的 Mac" maxlength="64">
-      <button id="tokenCreate">生成令牌</button>
-    </div>
-    <div class="once" id="tokenOnce" style="display:none"></div>
-    <div id="tokens"></div>
-    <div class="sub" style="margin-top:6px">把生成的令牌填入控制端「设置 → 一般 → 客户端令牌」；明文只显示一次，最多保存 100 个。</div>
+<main class="page" id="overview">
+  <section class="stat-grid">
+    <div class="stat-card"><div class="stat-value" id="statMachines">0</div><div class="stat-label">被控在线</div></div>
+    <div class="stat-card"><div class="stat-value" id="statClients">0</div><div class="stat-label">控制端在线</div></div>
   </section>
-  <section id="machineTokensSection" style="display:none">
-    <h2>被控端令牌（Machine Token）</h2>
-    <div class="sub" id="machineTokenLimit"></div>
-    <div class="row" style="margin-top:8px">
-      <input id="machineTokenLabel" placeholder="用途标签，例如 公司电脑" maxlength="64">
-      <button id="machineTokenCreate">生成令牌</button>
-    </div>
-    <div class="once" id="machineTokenOnce" style="display:none"></div>
-    <div id="machineTokens"></div>
-    <div class="sub" style="margin-top:6px">把生成的令牌（以 A- 开头）填入被控端配置的 token 字段；机器名由被控端自己填写。令牌不绑定机器名，请只在可信设备上使用。明文只显示一次，最多保存 100 个。</div>
+  <section class="card" id="agents">
+    <div class="card-head"><h2>被控（agents）</h2></div>
+    <div class="card-body"><div class="table-wrap" id="machines"></div></div>
   </section>
-  <section id="mailSection" style="display:none">
-    <h2>邮件设置</h2>
-    <div class="row">
-      <label>SMTP 主机 <input id="mailHost" placeholder="mail.example.com" autocomplete="off"></label>
-      <label>端口
-        <select id="mailPort">
-          <option value="465">465</option>
-          <option value="587">587</option>
-        </select>
-      </label>
+  <section class="card" id="controllers">
+    <div class="card-head"><h2>控制端（Controller）</h2></div>
+    <div class="card-body"><div class="table-wrap" id="clients"></div></div>
+  </section>
+  <div class="token-grid" id="tokensGrid">
+    <section class="card" id="tokensSection" style="display:none">
+      <div class="card-head"><h2>控制端令牌（App Token）</h2></div>
+      <div class="card-body">
+        <div class="sub" id="tokenLimit"></div>
+        <div class="row" style="margin-top:12px">
+          <label>用途标签 <input id="tokenLabel" placeholder="例如 我的 Mac" maxlength="64"></label>
+          <button class="btn-primary" id="tokenCreate">生成令牌</button>
+        </div>
+        <div class="once" id="tokenOnce" style="display:none"></div>
+        <div class="table-wrap" id="tokens"></div>
+        <div class="sub" style="margin-top:8px">把生成的令牌填入控制端「设置 → 一般 → 客户端令牌」；明文只显示一次，最多保存 100 个。</div>
+      </div>
+    </section>
+    <section class="card" id="machineTokensSection" style="display:none">
+      <div class="card-head"><h2>被控端令牌（Machine Token）</h2></div>
+      <div class="card-body">
+        <div class="sub" id="machineTokenLimit"></div>
+        <div class="row" style="margin-top:12px">
+          <label>用途标签 <input id="machineTokenLabel" placeholder="例如 公司电脑" maxlength="64"></label>
+          <button class="btn-primary" id="machineTokenCreate">生成令牌</button>
+        </div>
+        <div class="once" id="machineTokenOnce" style="display:none"></div>
+        <div class="table-wrap" id="machineTokens"></div>
+        <div class="sub" style="margin-top:8px">把生成的令牌（以 A- 开头）填入被控端配置的 token 字段；机器名由被控端自己填写。令牌不绑定机器名，请只在可信设备上使用。明文只显示一次，最多保存 100 个。</div>
+      </div>
+    </section>
+  </div>
+  <section class="card" id="mailSection" style="display:none">
+    <div class="card-head"><h2>邮件设置</h2></div>
+    <div class="card-body">
+      <div class="row">
+        <label>SMTP 主机 <input id="mailHost" placeholder="mail.example.com" autocomplete="off"></label>
+        <label>端口
+          <select id="mailPort">
+            <option value="465">465</option>
+            <option value="587">587</option>
+          </select>
+        </label>
+      </div>
+      <div class="row">
+        <label>账号 <input id="mailUser" placeholder="relay@example.com" autocomplete="username"></label>
+      </div>
+      <div class="row">
+        <label>密码 <input id="mailPass" type="password" placeholder="未设置" autocomplete="new-password"></label>
+      </div>
+      <div class="row">
+        <label>发件邮箱 <input id="mailFrom" type="email" placeholder="relay@example.com"></label>
+        <label>收件邮箱 <input id="mailTo" type="email" placeholder="admin@example.com"></label>
+      </div>
+      <div class="row">
+        <button class="btn-primary" type="button" id="mailSave">保存</button>
+        <button class="btn-secondary" type="button" id="mailTest">发送测试邮件</button>
+      </div>
+      <div class="sub" id="mailHint"></div>
+      <div class="sub">发件地址须与 SMTP 账号匹配；修改配置需要管理员（admin）登录。</div>
     </div>
-    <div class="row">
-      <label>账号 <input id="mailUser" placeholder="relay@example.com" autocomplete="username"></label>
-    </div>
-    <div class="row">
-      <label>密码 <input id="mailPass" type="password" placeholder="未设置" autocomplete="new-password"></label>
-    </div>
-    <div class="row">
-      <label>发件邮箱 <input id="mailFrom" type="email" placeholder="relay@example.com"></label>
-      <label>收件邮箱 <input id="mailTo" type="email" placeholder="admin@example.com"></label>
-    </div>
-    <div class="row">
-      <button type="button" id="mailSave">保存</button>
-      <button type="button" id="mailTest">发送测试邮件</button>
-    </div>
-    <div class="sub" id="mailHint"></div>
-    <div class="sub">发件地址须与 SMTP 账号匹配；修改配置需要管理员（admin）登录。</div>
   </section>
 </main>
 <div id="login"><form id="loginForm">
   <h2>管理员登录</h2>
   <input id="token" type="password" placeholder="admin token" autocomplete="current-password" required>
   <div class="err" id="loginErr"></div>
-  <button type="submit">登录</button>
-  <button type="button" id="rotateToken">生成新 token 并发送到邮箱</button>
+  <button class="btn-primary" type="submit">登录</button>
+  <button class="btn-secondary" type="button" id="rotateToken">生成新 token 并发送到邮箱</button>
   <div class="hint" id="rotateHint"></div>
 </form></div>
 <script>
@@ -120,6 +250,7 @@ function secs(n) {
 }
 
 function renderMachines(ms) {
+  $("statMachines").textContent = ms.length;
   if (!ms.length) { $("machines").innerHTML = '<div class="empty">无被控在线</div>'; return; }
   let h = "<table><tr><th>标识</th><th>系统</th><th>版本</th><th>地址</th><th>已连</th><th>心跳</th><th>入/出</th><th>通道</th>"
     + (isLoopback ? "<th></th>" : "") + "</tr>";
@@ -136,7 +267,7 @@ function renderMachines(ms) {
       + "<td>" + secs(m.lastPongAgoSec) + "前</td>"
       + "<td>" + fmtBytes(m.bytesToAgent) + " / " + fmtBytes(m.bytesToClient) + "</td>"
       + "<td>" + m.channels + "</td>"
-      + (isLoopback ? '<td><button class="danger" data-kick="' + esc(m.name) + '">踢下线</button></td>' : "")
+      + (isLoopback ? '<td><button class="btn-danger btn-sm" data-kick="' + esc(m.name) + '">踢下线</button></td>' : "")
       + "</tr>";
   }
   $("machines").innerHTML = h + "</table>";
@@ -146,6 +277,7 @@ function renderMachines(ms) {
 }
 
 function renderClients(cs) {
+  $("statClients").textContent = cs.length;
   if (!cs.length) { $("clients").innerHTML = '<div class="empty">无控制端在线</div>'; return; }
   let h = "<table><tr><th>ID</th><th>地址</th><th>已连</th><th>出/入</th><th>通道</th></tr>";
   for (const c of cs) {
@@ -163,13 +295,13 @@ function renderClients(cs) {
 function connect() {
   if (es) es.close();
   es = new EventSource("/api/events");
-  es.onopen = () => { $("status").textContent = "已连接"; };
+  es.onopen = () => { $("status").textContent = "已连接"; $("status").dataset.state = "on"; };
   es.addEventListener("state", (e) => {
     const snap = JSON.parse(e.data);
     renderMachines(snap.machines || []);
     renderClients(snap.clients || []);
   });
-  es.onerror = () => { $("status").textContent = "重连中…"; };
+  es.onerror = () => { $("status").textContent = "重连中…"; $("status").dataset.state = "warn"; };
   loadTokens(appTokenUI);
   loadTokens(machineTokenUI);
   loadMailSettings();
@@ -276,8 +408,8 @@ function renderTokens(cfg, ts, limit) {
       + "<td>" + esc(fmtTime(tk.created_at)) + "</td>"
       + "<td>" + esc(fmtTime(tk.last_used_at)) + "</td>"
       + "<td>" + tk.use_count + "</td>"
-      + '<td class="sub">' + esc(tk.id) + "</td>"
-      + '<td><button class="danger" data-del="' + esc(tk.id) + '">删除</button></td>'
+      + '<td class="mono">' + esc(tk.id) + "</td>"
+      + '<td><button class="btn-danger btn-sm" data-del="' + esc(tk.id) + '">删除</button></td>'
       + "</tr>";
   }
   const list = $(cfg.listId);
@@ -310,6 +442,7 @@ async function createToken(cfg) {
   box.innerHTML = cfg.onceLabel + "<br><code>"
     + esc(data.token) + "</code> ";
   const copy = document.createElement("button");
+  copy.className = "btn-secondary btn-sm";
   copy.textContent = "复制";
   copy.addEventListener("click", async () => {
     try { await navigator.clipboard.writeText(data.token); copy.textContent = "已复制"; }
