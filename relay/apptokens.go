@@ -19,9 +19,7 @@ const (
 // errAppTokenLimit 与控制端上限错误保持同一变量，测试按身份比较。
 var errAppTokenLimit = errTokenLimit
 
-// appTokenEntry / appTokenStore 是通用类型的别名，保留既有调用方。
-type appTokenEntry = tokenEntry
-
+// appTokenStore 是通用 hashed-token 存储的类型别名，便于控制端代码表达意图。
 type appTokenStore = hashedTokenStore
 
 // loadAppTokenStore 读取控制端 token 存储文件；文件不存在时返回空存储。
@@ -29,9 +27,7 @@ func loadAppTokenStore(path string) (*hashedTokenStore, error) {
 	return loadHashedTokenStore(path, maxAppTokens, "app token", appTokenPrefix)
 }
 
-func hashAppToken(token string) string { return hashToken(token) }
-
-// MARK: - 管理面接口（仅本机管理监听器注册）
+// MARK: - 管理面接口（本地与公网管理监听器均以 adminAuth 鉴权注册）
 
 // appTokenView 是列表接口的公开视图：绝不包含 hash。
 type appTokenView struct {

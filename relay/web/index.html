@@ -196,13 +196,29 @@ const machineTokenUI = {
   api: "/api/machine-tokens",
   onceLabel: "新令牌（只显示这一次，请立即填入被控端配置）：",
   limitMsg: "最多保存 100 个被控端令牌，请先删除不再使用的令牌",
-  deleteConfirm: "删除这个被控端令牌？使用它的被控将立即无法连接。",
+  deleteConfirm: "删除这个被控端令牌？使用它的被控端将立即无法连接。",
 };
 
 async function loadTokens(cfg) {
-  const resp = await fetch(cfg.api);
+  let resp;
+  try {
+    resp = await fetch(cfg.api);
+  } catch {
+    // 网络错误按未登录/不可用处理：保持隐藏。
+    $(cfg.section).style.display = "none";
+    return;
+  }
+  if (resp.status === 500) {
+    // 存储不可用：保留区块以显示错误，并禁止继续创建。
+    $(cfg.limitId).textContent = "令牌存储不可用";
+    $(cfg.createId).disabled = true;
+    $(cfg.section).style.display = "";
+    return;
+  }
   if (!resp.ok) { $(cfg.section).style.display = "none"; return; }
   const data = await resp.json();
+  $(cfg.limitId).textContent = "";
+  $(cfg.createId).disabled = false;
   renderTokens(cfg, data.tokens || [], data.limit || 100);
   $(cfg.section).style.display = "";
 }

@@ -353,7 +353,7 @@ func (s *Server) handleWS(endpointRole string) http.HandlerFunc {
 }
 
 // normalizeMachineName 规范化并校验动态 token 注册上报的机器名：
-// 去除首尾空白；空、超过 128 rune 或含控制字符均拒绝。
+// 去除首尾空白；空、超过 128 rune 或含控制/格式字符与行/段分隔符均拒绝。
 func normalizeMachineName(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -363,7 +363,7 @@ func normalizeMachineName(name string) (string, error) {
 		return "", errors.New("机器名超过 128 字符")
 	}
 	for _, r := range name {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029' {
 			return "", errors.New("机器名含控制字符")
 		}
 	}

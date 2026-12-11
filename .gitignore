@@ -11,3 +11,7 @@ AdaCore/.swiftpm/
 
 # 编辑器
 .DS_Store
+
+# 令牌存储（relay 从仓库根目录运行时生成）
+/app-tokens.json
+/machine-tokens.json

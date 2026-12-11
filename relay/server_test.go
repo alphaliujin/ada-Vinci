@@ -239,6 +239,63 @@ func TestDynamicMachineRegistered(t *testing.T) {
 	}
 }
 
+// TestDynamicMachineTokenInAppTokenMode app_token 模式下 A- 动态 token 同样可用：
+// 控制端走 app token 存储，被控端走独立的机器 token 存储。
+func TestDynamicMachineTokenInAppTokenMode(t *testing.T) {
+	dir := t.TempDir()
+	r := startRelay(t, func(c *Config) {
+		c.Auth.Mode = AuthModeAppToken
+		c.Auth.AppTokensFile = filepath.Join(dir, "app-tokens.json")
+		c.Auth.MachineTokensFile = filepath.Join(dir, "machine-tokens.json")
+		c.Auth.Machines = nil
+	})
+	store, err := r.srv.machineTokenStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := store.create("模式测试")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := dialRaw(t, r, "/agent", token, proto.RoleAcceptor)
+	sendEvent(t, sess, proto.NewRegisterEvent(roleAgent, "app-token-模式机"))
+	if got := waitEvent(t, sess); got["type"] != "registered" {
+		t.Fatalf("registered = %v", got)
+	}
+}
+
+// TestDynamicMachineCleanupUsesNormalizedName 注册名规范化后写入注册表，
+// 断开时须按规范化名清理（而非原始带空白名）。
+func TestDynamicMachineCleanupUsesNormalizedName(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "machine-tokens.json")
+	r := startRelay(t, func(c *Config) { c.Auth.MachineTokensFile = path })
+	store, err := r.srv.machineTokenStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := store.create("t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := dialRaw(t, r, "/agent", token, proto.RoleAcceptor)
+	sendEvent(t, sess, proto.NewRegisterEvent(roleAgent, "  办公室  "))
+	got := waitEvent(t, sess)
+	if got["type"] != "registered" || got["machineName"] != "办公室" {
+		t.Fatalf("registered = %v", got)
+	}
+	sess.Close()
+	deadline := time.Now().Add(testTimeout)
+	for r.srv.reg.Machine("办公室") != nil {
+		if time.Now().After(deadline) {
+			t.Fatal("规范化机器名未从注册表清理")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if r.srv.reg.Machine("  办公室  ") != nil {
+		t.Fatal("带空白机器名不应存在于注册表")
+	}
+}
+
 // TestDynamicMachineNameValidation 动态 token 注册必须携带合法机器名。
 func TestDynamicMachineNameValidation(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "machine-tokens.json")
@@ -278,6 +335,7 @@ func TestCorruptMachineTokenStore(t *testing.T) {
 	}
 	r := startRelay(t, func(c *Config) { c.Auth.MachineTokensFile = path })
 	dialAgent(t, r, testMachineName, testMachineToken) // 静态机器不受影响
+	dialClient(t, r)                                   // 客户端路径同样不受损坏的机器存储影响
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	defer cancel()
 	_, err := transport.Dial(ctx, r.wsURL+"/agent", transport.DialOptions{
@@ -300,5 +358,30 @@ func TestUnprefixedWSTokenRejected(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "401") {
 			t.Fatalf("%s 无前缀 token 应 401，得到 %v", endpoint, err)
 		}
+	}
+}
+
+// TestUnprefixedAppTokenRejectedInAppTokenMode app_token 模式下，即便存储文件里
+// 存在与旧无前缀 token 摘要一致的记录，缺少 C- 前缀也不得通过。
+func TestUnprefixedAppTokenRejectedInAppTokenMode(t *testing.T) {
+	dir := t.TempDir()
+	legacy := "client-token-0123456789abcdef"
+	appPath := filepath.Join(dir, "app-tokens.json")
+	payload := `{"version":1,"tokens":[{"id":"legacy","hash":"` + hashToken(legacy) + `"}]}`
+	if err := os.WriteFile(appPath, []byte(payload), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := startRelay(t, func(c *Config) {
+		c.Auth.Mode = AuthModeAppToken
+		c.Auth.AppTokensFile = appPath
+		c.Auth.MachineTokensFile = filepath.Join(dir, "machine-tokens.json")
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	_, err := transport.Dial(ctx, r.wsURL+"/client", transport.DialOptions{
+		Header: http.Header{"Authorization": []string{"Bearer " + legacy}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("app_token 模式旧无前缀 token 应 401，得到 %v", err)
 	}
 }

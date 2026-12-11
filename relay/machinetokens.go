@@ -20,15 +20,12 @@ const (
 // errMachineTokenLimit 与被控端上限错误保持同一变量，测试按身份比较。
 var errMachineTokenLimit = errTokenLimit
 
-// machineTokenEntry 是通用类型的别名，便于被控端代码表达意图。
-type machineTokenEntry = tokenEntry
-
 // loadMachineTokenStore 读取被控端 token 存储文件；文件不存在时返回空存储。
 func loadMachineTokenStore(path string) (*hashedTokenStore, error) {
 	return loadHashedTokenStore(path, maxMachineTokens, "被控端令牌", machineTokenPrefix)
 }
 
-// MARK: - 管理面接口（仅本机管理监听器注册）
+// MARK: - 管理面接口（本地与公网管理监听器均以 adminAuth 鉴权注册）
 
 // machineTokenView 是列表接口的公开视图：绝不包含 hash 或明文。
 type machineTokenView struct {

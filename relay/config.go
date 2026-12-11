@@ -214,8 +214,9 @@ func (c *Config) Validate() error {
 		add("auth.mode 必须是 static | app_token，得到 %q", c.Auth.Mode)
 	}
 	// 两类令牌共用同一 hashed-token 存储实现；同文件会让记录互相污染。
+	// 用绝对路径比较，避免绝对/相对别名绕过（Abs 失败时退回 Clean）。
 	if c.Auth.AppTokensFile != "" && c.Auth.MachineTokensFile != "" &&
-		filepath.Clean(c.Auth.AppTokensFile) == filepath.Clean(c.Auth.MachineTokensFile) {
+		absOrCleanPath(c.Auth.AppTokensFile) == absOrCleanPath(c.Auth.MachineTokensFile) {
 		add("auth.app_tokens_file 与 auth.machine_tokens_file 不能指向同一文件")
 	}
 	switch {
@@ -298,6 +299,14 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("配置校验失败:\n  - %s", strings.Join(issues, "\n  - "))
 	}
 	return nil
+}
+
+// absOrCleanPath 返回用于同文件比较的路径：优先绝对路径，Abs 失败时退回 Clean。
+func absOrCleanPath(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		return abs
+	}
+	return filepath.Clean(path)
 }
 
 // validateAdminListen 管理面只允许回环绑定：该监听器不走 TLS，公网绑定
