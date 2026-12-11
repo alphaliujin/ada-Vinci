@@ -54,8 +54,11 @@ type hostMetricsSampler interface {
 }
 
 // gopsutilMetrics 是生产采集器：按需采样，1 秒内复用缓存。
+// 用带缓冲 channel 而不是 sync.Mutex，等待采样锁的请求可以被 ctx 取消
+// （与 internal/execengine 的 gopsutilCollector 保持同一约定）。
 type gopsutilMetrics struct {
-	mu sync.Mutex
+	semOnce sync.Once
+	sem     chan struct{}
 
 	cached   hostMetrics
 	cachedAt time.Time
@@ -65,15 +68,55 @@ type gopsutilMetrics struct {
 	lastNetAt time.Time
 
 	cpuPrimed bool
+
+	now        func() time.Time
+	primeDelay time.Duration
+
+	cpuPercent    func(context.Context) ([]float64, error)
+	virtualMemory func(context.Context) (*mem.VirtualMemoryStat, error)
+	diskUsage     func(context.Context, string) (*disk.UsageStat, error)
+	loadAvg       func(context.Context) (*load.AvgStat, error)
+	netCounters   func(context.Context) ([]gopsnet.IOCountersStat, error)
+	hostInfo      func(context.Context) (*host.InfoStat, error)
 }
 
-func newGopsutilMetrics() *gopsutilMetrics { return &gopsutilMetrics{} }
+func newGopsutilMetrics() *gopsutilMetrics {
+	return &gopsutilMetrics{
+		now:        time.Now,
+		primeDelay: metricsPrimeDelay,
+		cpuPercent: func(ctx context.Context) ([]float64, error) {
+			return cpu.PercentWithContext(ctx, 0, false)
+		},
+		virtualMemory: mem.VirtualMemoryWithContext,
+		diskUsage:     disk.UsageWithContext,
+		loadAvg:       load.AvgWithContext,
+		netCounters: func(ctx context.Context) ([]gopsnet.IOCountersStat, error) {
+			return gopsnet.IOCountersWithContext(ctx, false)
+		},
+		hostInfo: host.InfoWithContext,
+	}
+}
+
+// lock 获取采样权；ctx 取消时返回 false，避免请求取消后仍挂在锁上。
+func (g *gopsutilMetrics) lock(ctx context.Context) bool {
+	g.semOnce.Do(func() { g.sem = make(chan struct{}, 1) })
+	select {
+	case g.sem <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (g *gopsutilMetrics) unlock() { <-g.sem }
 
 func (g *gopsutilMetrics) snapshot(ctx context.Context) (hostMetrics, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
+	if !g.lock(ctx) {
+		return hostMetrics{}, ctx.Err()
+	}
+	defer g.unlock()
 
-	now := time.Now()
+	now := g.now()
 	if !g.cachedAt.IsZero() && now.Sub(g.cachedAt) < metricsCacheTTL {
 		return g.cached, nil
 	}
@@ -84,17 +127,17 @@ func (g *gopsutilMetrics) snapshot(ctx context.Context) (hostMetrics, error) {
 	if !g.cpuPrimed {
 		// 首次调用只建立 gopsutil 的 CPU 时间基准，等一小段再取差值，
 		// 避免首屏永远显示 0%。
-		if _, err := cpu.PercentWithContext(ctx, 0, false); err != nil {
+		if _, err := g.cpuPercent(ctx); err != nil {
 			return hostMetrics{}, fmt.Errorf("采集 CPU: %w", err)
 		}
 		select {
-		case <-time.After(metricsPrimeDelay):
+		case <-time.After(g.primeDelay):
 		case <-ctx.Done():
 			return hostMetrics{}, ctx.Err()
 		}
 		g.cpuPrimed = true
 	}
-	percents, err := cpu.PercentWithContext(ctx, 0, false)
+	percents, err := g.cpuPercent(ctx)
 	if err != nil {
 		return hostMetrics{}, fmt.Errorf("采集 CPU: %w", err)
 	}
@@ -103,7 +146,7 @@ func (g *gopsutilMetrics) snapshot(ctx context.Context) (hostMetrics, error) {
 		m.CPUAvailable = true
 	}
 
-	vm, err := mem.VirtualMemoryWithContext(ctx)
+	vm, err := g.virtualMemory(ctx)
 	if err != nil {
 		return hostMetrics{}, fmt.Errorf("采集内存: %w", err)
 	}
@@ -111,7 +154,7 @@ func (g *gopsutilMetrics) snapshot(ctx context.Context) (hostMetrics, error) {
 	m.MemUsed = vm.Used
 	m.MemPercent = percent(vm.Used, vm.Total)
 
-	du, err := disk.UsageWithContext(ctx, "/")
+	du, err := g.diskUsage(ctx, "/")
 	if err != nil {
 		return hostMetrics{}, fmt.Errorf("采集磁盘: %w", err)
 	}
@@ -120,14 +163,14 @@ func (g *gopsutilMetrics) snapshot(ctx context.Context) (hostMetrics, error) {
 	m.DiskPercent = percent(du.Used, du.Total)
 
 	// 负载与网络失败不致命：对应 available=false，其余指标照常返回。
-	if la, err := load.AvgWithContext(ctx); err == nil {
+	if la, err := g.loadAvg(ctx); err == nil {
 		m.Load1 = round2(la.Load1)
 		m.Load5 = round2(la.Load5)
 		m.Load15 = round2(la.Load15)
 		m.LoadAvailable = true
 	}
 
-	if counters, err := gopsnet.IOCountersWithContext(ctx, false); err == nil && len(counters) > 0 {
+	if counters, err := g.netCounters(ctx); err == nil && len(counters) > 0 {
 		var rx, tx uint64
 		for _, c := range counters {
 			rx += c.BytesRecv
@@ -146,7 +189,7 @@ func (g *gopsutilMetrics) snapshot(ctx context.Context) (hostMetrics, error) {
 		g.lastNetAt = now
 	}
 
-	if hi, err := host.InfoWithContext(ctx); err == nil {
+	if hi, err := g.hostInfo(ctx); err == nil {
 		m.UptimeSeconds = hi.Uptime
 	}
 
