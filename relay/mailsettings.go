@@ -269,13 +269,6 @@ func (s *mailSettingsStore) snapshotLocked() mailSnapshot {
 	}
 }
 
-// configured 报告发送是否就绪。
-func (s *mailSettingsStore) configured() bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.configuredLocked()
-}
-
 // mailer 返回当前 sender 与发件/收件地址；未就绪时返回 errMailNotConfigured。
 func (s *mailSettingsStore) mailer() (mailSender, string, string, error) {
 	s.mu.RLock()
@@ -322,14 +315,16 @@ func (s *mailSettingsStore) save(req mailSettingsRequest) (mailSnapshot, error) 
 		return mailSnapshot{}, fmt.Errorf("%w: to: %v", errInvalidMailSettings, err)
 	}
 
+	// 持写锁串行化「沿用当前密码」读取、落盘与内存更新：并发保存时以提交时刻的
+	// 当前密码为准（空密码沿用），避免较早开始、较晚提交的保存用陈旧密码覆盖。
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	// 空密码沿用当前密码；非空密码原样替换（不 trim，保留空格/特殊字符）。
-	s.mu.RLock()
 	password := s.smtp.password
-	s.mu.RUnlock()
 	if req.Password != "" {
 		password = req.Password
 	}
-
 	raw, err := json.Marshal(mailSettingsFile{
 		Version:  mailSettingsVersion,
 		SMTPHost: host,
@@ -342,9 +337,6 @@ func (s *mailSettingsStore) save(req mailSettingsRequest) (mailSnapshot, error) 
 	if err != nil {
 		return mailSnapshot{}, fmt.Errorf("序列化邮件设置: %w", err)
 	}
-	// 持写锁串行化落盘与内存更新，避免并发保存时内存与磁盘不一致。
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if err := writeMailSettingsFile(s.path, raw); err != nil {
 		return mailSnapshot{}, err
 	}

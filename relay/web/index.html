@@ -336,7 +336,7 @@ $("mailSave").addEventListener("click", async () => {
       $("mailFrom").value = data.from || "";
       $("mailTo").value = data.to || "";
       $("mailTest").disabled = !data.configured;
-      hint.textContent = "已保存，下一次发信即生效";
+      hint.textContent = data.configured ? "已保存，下一次发信即生效" : "已保存；请补全 SMTP 配置";
     } else if (resp.status === 400) {
       hint.textContent = "配置无效，请检查各字段";
     } else if (resp.status === 401) {

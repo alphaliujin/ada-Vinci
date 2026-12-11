@@ -332,7 +332,8 @@ func (s *Server) registerAdminRoutes(mux *http.ServeMux, readOnly bool) {
 	mux.HandleFunc("DELETE /api/tokens/{id}", s.adminAuth(s.handleTokenDelete))
 	// admin token 轮换匿名可用（找回流程在登录之前），安全边界由限流与邮件交付承担。
 	mux.HandleFunc("POST /api/admin-token/rotate", s.handleAdminTokenRotate)
-	// 发件/收件地址只允许已鉴权的 admin 修改；轮换请求方不能指定地址。
+	// 完整 SMTP 配置（主机/端口/账号/密码）与发件/收件地址只允许已鉴权的 admin
+	// 修改；轮换请求方不能指定地址。
 	mux.HandleFunc("GET /api/mail-settings", s.adminAuth(s.handleMailSettingsGet))
 	mux.HandleFunc("PUT /api/mail-settings", s.adminAuth(s.handleMailSettingsPut))
 	// 测试发送只允许 admin 触发，收件地址固定为已保存的 to。

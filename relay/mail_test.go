@@ -44,6 +44,49 @@ func mailConfigForTest(passwordFile string) MailConfig {
 	}
 }
 
+// TestMaskPassword 覆盖 nil 错误、空密码、错误不含密码（原样返回）、
+// 错误含密码（替换为 [REDACTED] 且不保留可 unwrap 的原始错误）。
+func TestMaskPassword(t *testing.T) {
+	const password = "s3cret"
+	plain := errors.New("auth failed")
+	cases := []struct {
+		name      string
+		err       error
+		password  string
+		wantText  string
+		unchanged bool
+	}{
+		{"nil 错误", nil, password, "", true},
+		{"空密码", plain, "", "auth failed", true},
+		{"错误不含密码", plain, password, "auth failed", true},
+		{"错误含密码", errors.New("auth failed for password " + password), password,
+			"auth failed for password [REDACTED]", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := maskPassword(tc.err, tc.password)
+			if tc.unchanged {
+				if got != tc.err {
+					t.Fatalf("maskPassword 应原样返回错误，得到 %v", got)
+				}
+				return
+			}
+			if got == nil {
+				t.Fatal("maskPassword 返回 nil，want 掩码后的错误")
+			}
+			if got.Error() != tc.wantText {
+				t.Fatalf("掩码后文本 = %q, want %q", got.Error(), tc.wantText)
+			}
+			if strings.Contains(got.Error(), password) {
+				t.Fatalf("掩码后仍含明文密码: %v", got)
+			}
+			if errors.Unwrap(got) != nil {
+				t.Fatalf("掩码错误不得 unwrap 回原始错误: %v", errors.Unwrap(got))
+			}
+		})
+	}
+}
+
 func TestBuildMailMessage(t *testing.T) {
 	const (
 		from    = "relay@example.com"

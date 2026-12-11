@@ -386,6 +386,37 @@ func TestMailSettingsSaveEmptyPasswordKeepsExisting(t *testing.T) {
 	}
 }
 
+func TestMailSettingsSaveKeepsLatestPassword(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mail-settings.json")
+	st, err := loadMailSettings(path, MailConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 两次带非空密码的保存：最近写入的密码必须同时出现在内存与磁盘。
+	for _, pw := range []string{"first-secret", "second-secret"} {
+		if _, err := st.save(mailSettingsRequest{
+			SMTPHost: "h", SMTPPort: 465, Username: "u", Password: pw,
+			From: "f@example.com", To: "t@example.com",
+		}); err != nil {
+			t.Fatalf("save(%q): %v", pw, err)
+		}
+	}
+	if snap := st.snapshot(); !snap.PasswordSet {
+		t.Fatalf("保存后应已设置密码: %+v", snap)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("读取 settings 文件: %v", err)
+	}
+	var f mailSettingsFile
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatal(err)
+	}
+	if f.Password != "second-secret" {
+		t.Fatalf("落盘密码 = %q, want 最近写入的 %q", f.Password, "second-secret")
+	}
+}
+
 type recordingSenderFactory struct {
 	mu   sync.Mutex
 	cfgs []smtpMailConfig
@@ -738,6 +769,17 @@ func TestMailSettingsTestSendFailureGeneric(t *testing.T) {
 	}
 	if strings.Contains(string(body), "p@ss word") {
 		t.Fatalf("响应泄露密码: %s", body)
+	}
+}
+
+func TestMailSettingsTestSendUnconfigured(t *testing.T) {
+	// settings store 存在但未配置（无密码），且不注入 ServerDeps.Mail：
+	// 测试发送应走生产 mailer() 分支并返回 503。
+	srv := mailSettingsServer(t, nil, mailSettingsForTest(t))
+	ts := rotateHTTP(t, srv)
+	resp, body := httpReq(t, ts.URL, http.MethodPost, "/api/mail-settings/test", testAdminToken, nil, "")
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("未配置时测试发送 = %d, want 503（%s）", resp.StatusCode, body)
 	}
 }
 

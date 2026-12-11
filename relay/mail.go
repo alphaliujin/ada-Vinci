@@ -26,7 +26,7 @@ type mailSender interface {
 	send(ctx context.Context, from, to, subject, body string) error
 }
 
-// smtpMailConfig 是 loadMailSender 解析后的内部 SMTP 配置（密码已读出）。
+// smtpMailConfig 是发信器内部的 SMTP 配置（密码已读出）；由邮件设置 store 构造。
 type smtpMailConfig struct {
 	host     string
 	port     int

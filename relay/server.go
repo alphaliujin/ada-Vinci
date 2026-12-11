@@ -68,8 +68,8 @@ type Server struct {
 	reg   *Registry
 	admin *adminStore
 
-	// admin token 与轮换依赖：main.go 注入文件 store、邮件发送器与邮件设置；
-	// 测试可注入假时钟与假 store（ServerDeps）。
+	// admin token 与轮换依赖：main.go 注入文件 store 与邮件设置 store（后者自带
+	// 发信器）；ServerDeps.Mail 仅作测试注入覆盖，测试可另注入假时钟与假 store。
 	adminTokens   *adminTokenStore
 	mail          mailSender
 	mailSettings  *mailSettingsStore
@@ -107,8 +107,8 @@ func NewServer(cfg *Config, logger *slog.Logger) *Server {
 	return newServer(cfg, logger, ServerDeps{})
 }
 
-// newServer 构造服务并填充依赖默认值；main.go 注入文件 store 与 mailer，
-// 测试注入假 store、假 mailer 与假时钟。
+// newServer 构造服务并填充依赖默认值；main.go 注入文件 store 与邮件设置 store，
+// 测试可经 ServerDeps 注入假 store、假 mailer（仅测试覆盖）与假时钟。
 func newServer(cfg *Config, logger *slog.Logger, deps ServerDeps) *Server {
 	if deps.AdminTokens == nil {
 		deps.AdminTokens = newStaticAdminTokenStore(cfg.Auth.AdminToken)
