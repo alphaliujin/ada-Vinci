@@ -144,6 +144,8 @@ ada-vinci/
 - 注册表按 `machineName` 路由；display identity 为「主机名（私网IP）」，重名追加 `-2/-3`。
 - 桥接层剥离 OPEN 的 `target`，在目标连接上重新分配通道 ID，双向泵字节并透传 WINDOW。
 - 管理面 `admin_listen`（默认 `127.0.0.1:8080`）提供列表/kick + SSE；公网 443 上复用列表 API 与仪表盘（登录 cookie 会话），并开放控制端令牌管理，踢人仍仅限本机。
+- 概览页展示中转服务器整机状态（CPU/负载、内存、根磁盘、网络速率与累计、运行时长），
+  数据来自 `GET /api/host-metrics`（admin 鉴权，gopsutil 采集，页面每 5 秒刷新）。
 - 管理员令牌二选一：`auth.admin_token`（静态，不支持轮换）或 `auth.admin_token_file`
   （独立文件 0600，缺失时自动生成，轮换接口原子更新）；`mail:` 段启用邮件找回
   （SMTP 主机/端口/账号/密码/发件/收件均可在仪表盘配置，存 `settings_file` 0600），

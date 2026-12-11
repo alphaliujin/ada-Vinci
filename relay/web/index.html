@@ -59,6 +59,16 @@ h1, h2 { margin: 0; }
 .stat-card { background: #fff; border-radius: var(--radius); box-shadow: var(--shadow-card); padding: 16px 20px; }
 .stat-value { font-size: 24px; line-height: 32px; font-weight: 500; color: var(--font-title); font-variant-numeric: tabular-nums; }
 .stat-label { font-size: 14px; color: var(--font-secondary); margin-top: 4px; }
+.metric-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin-bottom: 24px; }
+.metric-card { background: #fff; border-radius: var(--radius); box-shadow: var(--shadow-card); padding: 16px 20px; }
+.metric-head { display: flex; justify-content: space-between; align-items: baseline; }
+.metric-head span { font-size: 14px; color: var(--font-secondary); }
+.metric-head strong { font-size: 24px; line-height: 32px; font-weight: 500; color: var(--font-title); font-variant-numeric: tabular-nums; }
+.metric-rows { margin-top: 8px; display: grid; gap: 4px; }
+.meter { height: 8px; background: var(--bg-disabled); border-radius: 4px; overflow: hidden; margin: 8px 0; }
+.meter-fill { height: 100%; width: 0; background: var(--primary-color); transition: width .3s; }
+.meter-fill.warn { background: var(--color-warning); }
+.meter-fill.danger { background: var(--color-error); }
 
 .card { background: #fff; border-radius: var(--radius); box-shadow: var(--shadow-card); margin-bottom: 24px; overflow: hidden; }
 .card-head { height: 56px; display: flex; align-items: center; padding: 0 20px; }
@@ -177,6 +187,30 @@ label { display: flex; flex-direction: column; gap: 4px; font-size: 14px; color:
       <div class="stat-card"><div class="stat-value" id="statMachines">0</div><div class="stat-label">被控在线</div></div>
       <div class="stat-card"><div class="stat-value" id="statClients">0</div><div class="stat-label">控制端在线</div></div>
     </section>
+    <section class="metric-grid">
+      <div class="metric-card">
+        <div class="metric-head"><span>CPU</span><strong id="metricCpu">—</strong></div>
+        <div class="meter"><div class="meter-fill" id="meterCpu"></div></div>
+        <div class="sub" id="metricLoad">负载 —</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-head"><span>内存</span><strong id="metricMem">—</strong></div>
+        <div class="meter"><div class="meter-fill" id="meterMem"></div></div>
+        <div class="sub" id="metricMemSub">—</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-head"><span>磁盘</span><strong id="metricDisk">—</strong></div>
+        <div class="meter"><div class="meter-fill" id="meterDisk"></div></div>
+        <div class="sub" id="metricDiskSub">—</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-head"><span>网络</span><strong id="metricNetRx">↓ —</strong></div>
+        <div class="metric-rows">
+          <div id="metricNetTx">↑ —</div>
+          <div class="sub" id="metricNetTotal">累计 —</div>
+        </div>
+      </div>
+    </section>
   </section>
   <section class="view" id="view-connections" data-view="connections" hidden>
     <h2 class="view-title">连接清单</h2>
@@ -266,6 +300,7 @@ label { display: flex; flex-direction: column; gap: 4px; font-size: 14px; color:
 const $ = (id) => document.getElementById(id);
 const isLoopback = ["127.0.0.1", "localhost", "::1", "[::1]"].includes(location.hostname);
 let es = null;
+let metricsTimer = null;
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) =>
@@ -274,7 +309,24 @@ function esc(s) {
 function fmtBytes(n) {
   if (n < 1024) return n + " B";
   if (n < 1048576) return (n / 1024).toFixed(1) + " KiB";
-  return (n / 1048576).toFixed(2) + " MiB";
+  if (n < 1073741824) return (n / 1048576).toFixed(1) + " MiB";
+  if (n < 1099511627776) return (n / 1073741824).toFixed(1) + " GiB";
+  return (n / 1099511627776).toFixed(2) + " TiB";
+}
+function fmtRate(n) { return fmtBytes(Math.max(0, Math.round(n))) + "/s"; }
+function pctText(v) { return (Math.round(Number(v) * 10) / 10).toFixed(1) + "%"; }
+function fmtUptime(sec) {
+  const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
+  if (d > 0) return d + "d " + h + "h";
+  if (h > 0) return h + "h " + m + "m";
+  return m + "m";
+}
+function setMeter(id, pct) {
+  const el = $(id);
+  const v = Math.max(0, Math.min(100, Number(pct) || 0));
+  el.style.width = v + "%";
+  el.classList.toggle("warn", v >= 80 && v < 90);
+  el.classList.toggle("danger", v >= 90);
 }
 function secs(n) {
   if (n < 60) return n + "s";
@@ -338,6 +390,8 @@ function connect() {
   loadTokens(appTokenUI);
   loadTokens(machineTokenUI);
   loadMailSettings();
+  loadHostMetrics();
+  if (!metricsTimer) metricsTimer = setInterval(loadHostMetrics, 5000);
 }
 
 function fmtTime(s) {
@@ -426,6 +480,56 @@ async function loadMailSettings() {
     $(id).disabled = true;
   }
   $("mailHint").textContent = "加载失败，请刷新";
+}
+
+async function loadHostMetrics() {
+  if (document.hidden) return;
+  let resp;
+  try {
+    resp = await fetch("/api/host-metrics");
+  } catch {
+    setMetricsUnavailable();
+    return;
+  }
+  if (!resp.ok) { setMetricsUnavailable(); return; }
+  const m = await resp.json();
+  $("metricCpu").textContent = m.cpu_available ? pctText(m.cpu_percent) : "不可用";
+  $("metricLoad").textContent = (m.load_available
+    ? "负载 " + Number(m.load1).toFixed(2) + " / " + Number(m.load5).toFixed(2) + " / " + Number(m.load15).toFixed(2)
+    : "负载不可用") + " · 运行 " + fmtUptime(m.uptime_seconds || 0);
+  setMeter("meterCpu", m.cpu_available ? m.cpu_percent : 0);
+  $("metricMem").textContent = pctText(m.mem_percent);
+  $("metricMemSub").textContent = fmtBytes(m.mem_used) + " / " + fmtBytes(m.mem_total);
+  setMeter("meterMem", m.mem_percent);
+  $("metricDisk").textContent = pctText(m.disk_percent);
+  $("metricDiskSub").textContent = fmtBytes(m.disk_used) + " / " + fmtBytes(m.disk_total);
+  setMeter("meterDisk", m.disk_percent);
+  if (m.net_available) {
+    $("metricNetRx").textContent = "↓ " + fmtRate(m.net_rx_per_sec);
+    $("metricNetTx").textContent = "↑ " + fmtRate(m.net_tx_per_sec);
+    $("metricNetTotal").textContent = "累计 ↓ " + fmtBytes(m.net_rx_total) + " · ↑ " + fmtBytes(m.net_tx_total);
+  } else {
+    setNetUnavailable();
+  }
+}
+
+function setNetUnavailable() {
+  $("metricNetRx").textContent = "↓ 不可用";
+  $("metricNetTx").textContent = "↑ 不可用";
+  $("metricNetTotal").textContent = "累计 —";
+}
+
+function setMetricsUnavailable() {
+  $("metricCpu").textContent = "不可用";
+  $("metricLoad").textContent = "负载不可用";
+  $("metricMem").textContent = "不可用";
+  $("metricMemSub").textContent = "—";
+  $("metricDisk").textContent = "不可用";
+  $("metricDiskSub").textContent = "—";
+  setNetUnavailable();
+  setMeter("meterCpu", 0);
+  setMeter("meterMem", 0);
+  setMeter("meterDisk", 0);
 }
 
 function renderTokens(cfg, ts, limit) {

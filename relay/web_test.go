@@ -45,6 +45,8 @@ func TestWebNsfocusTheme(t *testing.T) {
 		`id="machineTokensSection"`, `id="mailSection"`, `id="loginForm"`,
 		`id="tokens"`, `id="tokensGrid"`, `<h1 class="nav-title">`,
 		`$("statMachines").textContent`, `$("statClients").textContent`,
+		`id="metricCpu"`, `id="metricMem"`, `id="metricDisk"`, `id="metricNetRx"`,
+		`id="meterCpu"`, `/api/host-metrics`, `setInterval(loadHostMetrics, 5000)`,
 		`data-view="overview"`, `data-view="connections"`, `data-view="mail"`,
 		`href="#/connections"`, `id="view-overview"`, `id="view-tokens"`,
 		`连接清单`,
