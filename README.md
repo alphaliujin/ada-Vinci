@@ -131,9 +131,13 @@ ada-vinci/
 
 ### relay/ —— ada-relay
 
-- 端点：`/agent`（机器 token）、`/client`（client token 或管理面生成的 app token），均 `Authorization: Bearer`。
+- 端点：`/agent`（`A-` 被控端令牌）、`/client`（`C-` 控制端令牌），均 `Authorization: Bearer`。
+  所有无前缀的 WS 令牌一律拒绝（admin 管理令牌无前缀，仅管理面使用，不受影响）。
+- 被控端认证两种方式并存：`auth.machines` 静态配置（令牌须 `A-` 开头、绑定机器名），
+  或仪表盘「被控端令牌」生成动态 `A-` 令牌（最多 100 个，只存 SHA-256 摘要、
+  不绑定机器名，机器名由 agent 注册时提供）。
 - 控制端认证支持两种模式（`auth.mode`）：
-  - `static`（默认）：所有控制端共用一个静态 `client_token`；
+  - `static`（默认）：所有控制端共用一个静态 `client_token`（须 `C-` 开头）；
   - `app_token`：在管理面或公网仪表盘「控制端令牌」生成随机令牌（最多 100 个），
     明文只在生成时显示一次，服务器只保存 SHA-256 摘要与使用记录；删除后立即失效。
     控制端把令牌填入「设置 → 一般 → 客户端令牌」并保存在本机钥匙串。
@@ -234,11 +238,15 @@ chmod 600 relay.yaml               # 配置含全部 token，权限过宽会拒�
 go run ./relay -config relay.yaml
 ```
 
-token 用 `openssl rand -hex 32` 生成，每台机器一个独立 token 登记在 `auth.machines`。
+令牌用 `openssl rand -hex 32` 生成并加角色前缀：控制端 `C-`、被控端 `A-`。
+每台机器一个独立令牌：可登记在 `auth.machines`（须 `A-` 开头，绑定机器名），
+或在仪表盘「被控端令牌」生成动态令牌（不绑定机器名）。`auth.machine_tokens_file`
+缺省为工作目录下 `machine-tokens.json`，建议生产显式写
+`/var/lib/ada-relay/machine-tokens.json`；它不能与 `auth.app_tokens_file` 同路径。
 
 控制端令牌二选一：
 
-- `auth.mode: static`：填写 `auth.client_token`，所有控制端共用；
+- `auth.mode: static`：填写 `auth.client_token`（须 `C-` 开头），所有控制端共用；
 - `auth.mode: app_token`：访问仪表盘（`https://relay.zaowu.team/` 或本机
   `http://127.0.0.1:8080`）的「控制端令牌」区域生成令牌（最多 100 个），把明文
   填入控制端设置并保存。服务器只在 `auth.app_tokens_file` 保存摘要；删除令牌后
@@ -249,12 +257,15 @@ token 用 `openssl rand -hex 32` 生成，每台机器一个独立 token 登记�
 - **Windows / Linux**：exe 同目录 `agent-win.json` / `agent-linux.json`（旧名 `ada-agent.json` 自动兼容）：
 
   ```json
-  {"relayURL": "https://your-relay.example.com", "token": "机器token", "name": "web-server"}
+  {"relayURL": "https://your-relay.example.com", "token": "A-机器token", "name": "web-server"}
   ```
 
   命令行可覆盖：`-config <path>` `-relay <url>` `-token <tok>` `-name <n>`。
 
 - **macOS**：`~/Library/Application Support/agent-mac/config.json`（600），字段同上。
+- `token` 须为 `A-` 开头的被控端令牌（静态 `auth.machines` 或仪表盘生成）。
+  使用动态令牌时不绑定配置里的机器名：`name`（或 `-name`）由 agent 在注册时上报，
+  relay 校验其非空、不含控制字符、不超过 128 个字符。
 
 ### 3. 接入客户端
 
@@ -327,6 +338,46 @@ version 1 的旧版 relay 启动时会因版本不受支持而拒绝启动。如
 **找回兜底**：若轮换后邮件丢失，服务器上的 `ada-relay` 用户或 root 可直接读取
 `/var/lib/ada-relay/admin-token`，该文件即 `auth.admin_token_file` 的部署路径。
 
+## 被控端令牌（Machine Token）
+
+仪表盘「被控端令牌」区与控制端令牌同布局：用途标签、生成按钮、明文只显示一次、
+列表（标签 / 创建 / 最近使用 / 次数 / ID / 删除）。生成的令牌以 `A-` 开头，
+填入被控端配置的 `token` 字段；机器名由被控端在注册时填写（`name` / `-name`），
+令牌本身不绑定机器名。
+
+- 最多保存 100 个；服务器只在 `auth.machine_tokens_file`（0600、原子写）保存
+  SHA-256 摘要与元数据，明文只在生成响应中出现一次；删除令牌后，后续连接立即失败
+  （已建立的连接不会被主动断开）。
+- 动态令牌不绑定机器名：持有令牌者可在注册时声明任意机器名，从而冒充该机器或把
+  同名真实机器顶下线。只有管理员能生成令牌；请只在可信设备上使用，令牌泄露后
+  立即删除并重新生成。
+- 动态令牌与静态 `auth.machines` 并存：`A-` 令牌先匹配静态列表（绑定机器名，名字
+  不匹配返回 `MACHINE_MISMATCH`），未命中再查动态存储（不绑定机器名）。
+- 生成/删除令牌无需重启 relay；修改 `auth.machine_tokens_file` 等配置路径需要重启。
+- `auth.app_tokens_file` 与 `auth.machine_tokens_file` 不能指向同一路径，否则
+  relay 拒绝启动（两类令牌共用同一存储实现，同文件会让记录互相污染）。
+
+## 破坏性升级：WS 令牌必须带 C-/A- 前缀
+
+从本版本起，`/client` 与 `/agent` 的 WebSocket 令牌必须带角色前缀：控制端 `C-`、
+被控端 `A-`。**所有无前缀的 WS 令牌一律失效**；admin 管理令牌保持无前缀，不受影响。
+
+升级前请先完成：
+
+1. `auth.mode: static` 的 `auth.client_token` 改为 `C-` 开头（例如
+   `C-$(openssl rand -hex 32)`），并同步更新所有控制端。
+2. `auth.machines` 中每个 token 改为 `A-` 开头，并同步更新对应 agent；不再使用的
+   项可直接删除。**不改则会因启动校验失败而拒绝启动**（`client_token` 须 `C-`，
+   每个 `auth.machines` token 须 `A-`）。
+3. `app_token` 模式：旧的无前缀动态控制端令牌升级后将无法认证。请生成新的 `C-`
+   令牌并更新控制端，再在仪表盘删除旧条目（旧条目仍留在文件中但不可用）。
+4. 确认 `auth.app_tokens_file` 与 `auth.machine_tokens_file` 不是同一路径。
+
+升级后迁移静态被控端令牌：在仪表盘生成 `A-` 令牌，填入 agent 的 `token`，由 agent
+填写 `name`；确认新令牌能正常连接后，再从 `auth.machines` 删除对应静态项，全部切换
+后可把 `auth.machines` 清空（可为空；动态存储是默认鉴权通道）。令牌生成/删除即时
+生效，无需重启。
+
 ## 发布包（v0.1.0）
 
 | 平台 | 资产 |
@@ -336,8 +387,8 @@ version 1 的旧版 relay 启动时会因版本不受支持而拒绝启动。如
 | Linux arm64 | `agent-linux-5347aa7-arm64.tar.gz` |
 | macOS（universal） | `agent-mac-5347aa7-universal.zip` |
 
-包内配置为 `*.json.example` 占位符：复制为正式配置文件后填入 relay 地址、机器 token
-与机器名。**发布包不含任何 token。** 当前 agent 最新版本号为 `V0.9.0.1`。
+包内配置为 `*.json.example` 占位符：复制为正式配置文件后填入 relay 地址、`A-`
+被控端令牌与机器名。**发布包不含任何 token。** 当前 agent 最新版本号为 `V0.9.0.1`。
 
 ## 项目状态
 

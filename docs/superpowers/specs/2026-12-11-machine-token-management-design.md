@@ -2,7 +2,7 @@
 
 - 日期：2026-12-11
 - 范围：ada-relay（中转服务器）与内嵌仪表盘
-- 状态：待用户批准
+- 状态：已批准并实现
 - 前置：`docs/superpowers/specs/2026-12-11-smtp-web-config-design.md`（同一仪表盘的邮件配置）
 
 ## 1. 意图与为什么
