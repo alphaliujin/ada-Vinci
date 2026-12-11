@@ -485,7 +485,7 @@ func TestMailSettingsAPIAuth(t *testing.T) {
 		body   string
 	}{
 		{http.MethodGet, ""},
-		{http.MethodPut, `{"from":"a@example.com","to":"b@example.com"}`},
+		{http.MethodPut, `{"smtp_host":"h","smtp_port":465,"username":"u","password":"p","from":"a@example.com","to":"b@example.com"}`},
 	}
 	for _, tc := range cases {
 		resp, body := httpReq(t, ts.URL, tc.method, "/api/mail-settings", "", nil, tc.body)
@@ -506,35 +506,51 @@ func TestMailSettingsAPIGetPut(t *testing.T) {
 	srv := mailSettingsServer(t, &fakeMailer{}, settings)
 	ts := rotateHTTP(t, srv)
 
-	decode := func(body []byte) (from, to string) {
+	// decodeSnapshot 断言响应不含 password 键且包含完整摘要字段。
+	decodeSnapshot := func(body []byte) mailSnapshot {
 		t.Helper()
-		var got struct {
-			From string `json:"from"`
-			To   string `json:"to"`
+		if strings.Contains(string(body), `"password":`) {
+			t.Fatalf("响应不得包含 password 键: %s", body)
 		}
-		if err := json.Unmarshal(body, &got); err != nil {
+		var keys map[string]json.RawMessage
+		if err := json.Unmarshal(body, &keys); err != nil {
 			t.Fatalf("响应非 JSON: %v（%q）", err, string(body))
 		}
-		return got.From, got.To
+		for _, k := range []string{"smtp_host", "smtp_port", "username", "password_set", "configured", "from", "to"} {
+			if _, ok := keys[k]; !ok {
+				t.Fatalf("响应缺少 %q 键: %s", k, body)
+			}
+		}
+		var snap mailSnapshot
+		if err := json.Unmarshal(body, &snap); err != nil {
+			t.Fatalf("响应非 mailSnapshot: %v（%q）", err, string(body))
+		}
+		return snap
 	}
 
-	// GET 默认值（settings 文件缺失 → yaml 回退值）。
+	// GET 默认值（settings 文件缺失 → yaml 回退值）；无密码。
 	resp, body := httpReq(t, ts.URL, http.MethodGet, "/api/mail-settings", testAdminToken, nil, "")
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET = %d, want 200（%s）", resp.StatusCode, body)
 	}
-	if from, to := decode(body); from != mailSettingsTestFrom || to != mailSettingsTestTo {
-		t.Fatalf("GET 默认值 = (%q, %q), want (%q, %q)", from, to, mailSettingsTestFrom, mailSettingsTestTo)
+	snap := decodeSnapshot(body)
+	if snap.SMTPHost != "mail.example.com" || snap.SMTPPort != 465 || snap.Username != "user" ||
+		snap.From != mailSettingsTestFrom || snap.To != mailSettingsTestTo ||
+		snap.PasswordSet || snap.Configured {
+		t.Fatalf("GET 默认值 = %+v", snap)
 	}
 
-	// PUT 返回规范化值（显示名被剥离）。
+	// PUT 完整字段：响应返回完整摘要且不含密码，地址被规范化（显示名剥离）。
 	resp, body = httpReq(t, ts.URL, http.MethodPut, "/api/mail-settings", testAdminToken, nil,
-		`{"from":"Ops <ops@example.com>","to":"new-admin@example.com"}`)
+		`{"smtp_host":"smtp.example.com","smtp_port":587,"username":"u@example.com","password":"secret","from":"Ops <ops@example.com>","to":"new-admin@example.com"}`)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("PUT = %d, want 200（%s）", resp.StatusCode, body)
 	}
-	if from, to := decode(body); from != "ops@example.com" || to != "new-admin@example.com" {
-		t.Fatalf("PUT 响应 = (%q, %q), want 规范化值", from, to)
+	snap = decodeSnapshot(body)
+	if snap.SMTPHost != "smtp.example.com" || snap.SMTPPort != 587 || snap.Username != "u@example.com" ||
+		snap.From != "ops@example.com" || snap.To != "new-admin@example.com" ||
+		!snap.PasswordSet || !snap.Configured {
+		t.Fatalf("PUT 响应 = %+v", snap)
 	}
 
 	// GET 反映变化。
@@ -542,8 +558,10 @@ func TestMailSettingsAPIGetPut(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("PUT 后 GET = %d, want 200（%s）", resp.StatusCode, body)
 	}
-	if from, to := decode(body); from != "ops@example.com" || to != "new-admin@example.com" {
-		t.Fatalf("PUT 后 GET = (%q, %q), want 新值", from, to)
+	snap = decodeSnapshot(body)
+	if snap.SMTPHost != "smtp.example.com" || snap.SMTPPort != 587 || snap.Username != "u@example.com" ||
+		snap.From != "ops@example.com" || snap.To != "new-admin@example.com" || !snap.PasswordSet {
+		t.Fatalf("PUT 后 GET = %+v", snap)
 	}
 
 	// 文件已落盘且 0600。
@@ -562,9 +580,13 @@ func TestMailSettingsAPIInvalid(t *testing.T) {
 
 	cases := map[string]string{
 		"非法 JSON":  `{`,
-		"from 为空":  `{"from":"","to":"b@example.com"}`,
-		"to 非法":    `{"from":"a@example.com","to":"not-an-email"}`,
-		"from 含换行": `{"from":"a@example.com\nBcc: evil@example.com","to":"b@example.com"}`,
+		"host 为空":  `{"smtp_host":"","smtp_port":465,"username":"u","password":"p","from":"f@example.com","to":"t@example.com"}`,
+		"host 含空格": `{"smtp_host":"bad host","smtp_port":465,"username":"u","password":"p","from":"f@example.com","to":"t@example.com"}`,
+		"端口非法":     `{"smtp_host":"h","smtp_port":25,"username":"u","password":"p","from":"f@example.com","to":"t@example.com"}`,
+		"用户名空":     `{"smtp_host":"h","smtp_port":465,"username":"","password":"p","from":"f@example.com","to":"t@example.com"}`,
+		"from 为空":  `{"smtp_host":"h","smtp_port":465,"username":"u","password":"p","from":"","to":"t@example.com"}`,
+		"to 非法":    `{"smtp_host":"h","smtp_port":465,"username":"u","password":"p","from":"f@example.com","to":"not-an-email"}`,
+		"from 含换行": `{"smtp_host":"h","smtp_port":465,"username":"u","password":"p","from":"a@example.com\nBcc: evil@example.com","to":"t@example.com"}`,
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -580,15 +602,31 @@ func TestMailSettingsAPIInvalid(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET = %d, want 200（%s）", resp.StatusCode, body)
 	}
-	var got struct {
-		From string `json:"from"`
-		To   string `json:"to"`
-	}
+	var got mailSnapshot
 	if err := json.Unmarshal(body, &got); err != nil {
 		t.Fatalf("响应非 JSON: %v（%q）", err, string(body))
 	}
-	if got.From != mailSettingsTestFrom || got.To != mailSettingsTestTo {
-		t.Fatalf("非法 PUT 后 GET = (%q, %q), want 保持默认值", got.From, got.To)
+	if got.SMTPHost != "mail.example.com" || got.SMTPPort != 465 || got.Username != "user" ||
+		got.From != mailSettingsTestFrom || got.To != mailSettingsTestTo ||
+		got.PasswordSet || got.Configured {
+		t.Fatalf("非法 PUT 后 GET = %+v, want 保持默认值", got)
+	}
+}
+
+func TestMailSettingsAPIEmptyPasswordKeeps(t *testing.T) {
+	settings := mailSettingsForTest(t)
+	srv := mailSettingsServer(t, &fakeMailer{}, settings)
+	ts := rotateHTTP(t, srv)
+	_, _ = httpReq(t, ts.URL, http.MethodPut, "/api/mail-settings", testAdminToken, nil,
+		`{"smtp_host":"h","smtp_port":465,"username":"u","password":"first","from":"f@example.com","to":"t@example.com"}`)
+	_, body := httpReq(t, ts.URL, http.MethodPut, "/api/mail-settings", testAdminToken, nil,
+		`{"smtp_host":"h","smtp_port":465,"username":"u","password":"","from":"f@example.com","to":"t@example.com"}`)
+	if strings.Contains(string(body), "first") || strings.Contains(string(body), `"password":`) {
+		t.Fatalf("响应泄露密码或改动: %s", body)
+	}
+	_, getBody := httpReq(t, ts.URL, http.MethodGet, "/api/mail-settings", testAdminToken, nil, "")
+	if !strings.Contains(string(getBody), `"password_set":true`) {
+		t.Fatalf("密码应仍存在: %s", getBody)
 	}
 }
 
@@ -608,7 +646,7 @@ func TestMailSettingsAPIDisabled(t *testing.T) {
 				t.Fatalf("GET = %d, want 503（%s）", resp.StatusCode, body)
 			}
 			resp, body = httpReq(t, ts.URL, http.MethodPut, "/api/mail-settings", testAdminToken, nil,
-				`{"from":"a@example.com","to":"b@example.com"}`)
+				`{"smtp_host":"h","smtp_port":465,"username":"u","password":"p","from":"a@example.com","to":"b@example.com"}`)
 			if resp.StatusCode != http.StatusServiceUnavailable {
 				t.Fatalf("PUT = %d, want 503（%s）", resp.StatusCode, body)
 			}
@@ -647,7 +685,7 @@ func TestMailSettingsAPIPersistFailure(t *testing.T) {
 	ts := rotateHTTP(t, srv)
 
 	resp, body := httpReq(t, ts.URL, http.MethodPut, "/api/mail-settings", testAdminToken, nil,
-		`{"from":"new-from@example.com","to":"new-to@example.com"}`)
+		`{"smtp_host":"h","smtp_port":465,"username":"u","password":"p","from":"new-from@example.com","to":"new-to@example.com"}`)
 	if resp.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("落盘失败 PUT = %d, want 500（%s）", resp.StatusCode, body)
 	}
@@ -659,10 +697,7 @@ func TestMailSettingsAPIPersistFailure(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET = %d, want 200（%s）", resp.StatusCode, body)
 	}
-	var got struct {
-		From string `json:"from"`
-		To   string `json:"to"`
-	}
+	var got mailSnapshot
 	if err := json.Unmarshal(body, &got); err != nil {
 		t.Fatalf("响应非 JSON: %v（%q）", err, string(body))
 	}

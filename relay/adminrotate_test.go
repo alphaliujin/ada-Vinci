@@ -374,9 +374,9 @@ func TestRotateUsesCurrentMailSettings(t *testing.T) {
 	srv, _, _ := rotateTestServer(t, mail)
 	ts := rotateHTTP(t, srv)
 
-	// 通过 API 保存新的 from/to。
+	// 通过 API 保存新的 from/to（PUT 需完整 SMTP 配置）。
 	resp, body := httpReq(t, ts.URL, http.MethodPut, "/api/mail-settings", testAdminToken, nil,
-		`{"from":"new-from@example.com","to":"new-to@example.com"}`)
+		`{"smtp_host":"mail.example.com","smtp_port":465,"username":"user","password":"","from":"new-from@example.com","to":"new-to@example.com"}`)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("保存邮件设置 = %d, want 200（%s）", resp.StatusCode, body)
 	}

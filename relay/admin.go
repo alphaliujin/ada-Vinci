@@ -200,27 +200,25 @@ func (s *Server) handleAdminTokenRotate(w http.ResponseWriter, r *http.Request) 
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// handleMailSettingsGet 返回当前发件/收件地址；mail 或 settings 缺失时 503。
+// handleMailSettingsGet 返回完整邮件配置摘要（不含密码）；settings 缺失时 503。
 func (s *Server) handleMailSettingsGet(w http.ResponseWriter, _ *http.Request) {
-	if s.mail == nil || s.mailSettings == nil {
+	if s.mailSettings == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "mail not configured"})
 		return
 	}
-	from, to := s.mailSettings.current()
-	writeJSON(w, http.StatusOK, map[string]string{"from": from, "to": to})
+	writeJSON(w, http.StatusOK, s.mailSettings.snapshot())
 }
 
-// handleMailSettingsPut 校验并原子保存邮件配置：
-// 400 非法输入、503 未配置邮件、500 落盘失败；成功 200 返回规范化 from/to。
-// 未提供的 SMTP 字段沿用当前值（兼容只发送 from/to 的旧请求）。
+// handleMailSettingsPut 校验并原子保存完整 SMTP 配置：
+// 400 非法输入、503 未配置邮件、500 落盘失败；成功 200 返回完整摘要（不含密码）。
+// password 为空表示保持现有密码。响应与日志绝不包含密码。
 func (s *Server) handleMailSettingsPut(w http.ResponseWriter, r *http.Request) {
-	if s.mail == nil || s.mailSettings == nil {
+	if s.mailSettings == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "mail not configured"})
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
-	cur := s.mailSettings.snapshot()
-	req := mailSettingsRequest{SMTPHost: cur.SMTPHost, SMTPPort: cur.SMTPPort, Username: cur.Username}
+	var req mailSettingsRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
 		return
@@ -235,8 +233,10 @@ func (s *Server) handleMailSettingsPut(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "persist failed"})
 		return
 	}
-	s.log.Info("邮件设置已更新", "ip", clientIP(r), "from", snap.From, "to", snap.To)
-	writeJSON(w, http.StatusOK, map[string]string{"from": snap.From, "to": snap.To})
+	// 只记录字段名与来源 IP；任何字段值（尤其密码）都不进日志。
+	s.log.Info("邮件设置已更新", "ip", clientIP(r),
+		"fields", "smtp_host,smtp_port,username,password,from,to")
+	writeJSON(w, http.StatusOK, snap)
 }
 
 func (s *Server) handleMachines(w http.ResponseWriter, _ *http.Request) {
