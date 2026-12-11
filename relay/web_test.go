@@ -41,10 +41,18 @@ func TestWebNsfocusTheme(t *testing.T) {
 		`data:image/png;base64,`, `id="statMachines"`, `id="statClients"`,
 		`class="page"`, `class="card"`, `class="stat-card"`,
 		`--primary-color: #55A722`, `Pingfang SC`,
-		`id="machines"`, `id="machineTokensSection"`, `id="mailSection"`, `id="loginForm"`,
+		`id="machines"`, `id="clients"`, `id="status"`,
+		`id="machineTokensSection"`, `id="mailSection"`, `id="loginForm"`,
+		`id="tokens"`, `id="tokensGrid"`, `<h1 class="nav-title">`,
+		`$("statMachines").textContent`, `$("statClients").textContent`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("页面缺少 %q", want)
+		}
+	}
+	for _, bad := range []string{`src="http`, `href="http`, `url(http`} {
+		if strings.Contains(body, bad) {
+			t.Fatalf("页面不应引用外部资源：%q", bad)
 		}
 	}
 }
