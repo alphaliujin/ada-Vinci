@@ -369,6 +369,53 @@ func TestRotateAdminTokenConcurrent(t *testing.T) {
 	}
 }
 
+func TestRotateUnconfiguredMail(t *testing.T) {
+	settings, err := loadMailSettings(filepath.Join(t.TempDir(), "mail-settings.json"), MailConfig{From: "f@example.com", To: "t@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := newServer(testConfig(), slog.New(slog.NewTextHandler(io.Discard, nil)), ServerDeps{
+		MailSettings: settings, Now: func() time.Time { return rotateTestNow },
+	})
+	ts := rotateHTTP(t, srv)
+	resp, body := httpReq(t, ts.URL, http.MethodPost, "/api/admin-token/rotate", "", nil, "")
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("rotate = %d, want 503 (%s)", resp.StatusCode, body)
+	}
+}
+
+func TestRotateUsesSavedConfig(t *testing.T) {
+	settings, err := loadMailSettings(filepath.Join(t.TempDir(), "mail-settings.json"), MailConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mail := &fakeMailer{}
+	settings.factory = func(smtpMailConfig) mailSender { return mail }
+	// 轮换需要可持久化的 token store；静态 store 的 rotate 恒定失败。
+	path := filepath.Join(t.TempDir(), "admin-token")
+	if err := os.WriteFile(path, []byte(testAdminToken), 0o600); err != nil {
+		t.Fatalf("写入测试 token 文件: %v", err)
+	}
+	store, err := loadAdminTokenStore(AuthConfig{AdminTokenFile: path})
+	if err != nil {
+		t.Fatalf("loadAdminTokenStore: %v", err)
+	}
+	srv := newServer(testConfig(), slog.New(slog.NewTextHandler(io.Discard, nil)), ServerDeps{
+		AdminTokens: store, MailSettings: settings, Now: func() time.Time { return rotateTestNow },
+	})
+	ts := rotateHTTP(t, srv)
+	_, _ = httpReq(t, ts.URL, http.MethodPut, "/api/mail-settings", testAdminToken, nil,
+		`{"smtp_host":"h","smtp_port":465,"username":"u","password":"p","from":"from@example.com","to":"to@example.com"}`)
+	resp, body := httpReq(t, ts.URL, http.MethodPost, "/api/admin-token/rotate", "", nil, "")
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("rotate = %d (%s)", resp.StatusCode, body)
+	}
+	calls, from, to, _, msg := mail.result()
+	if calls != 1 || from != "from@example.com" || to != "to@example.com" || !rotateTokenRe.MatchString(msg) {
+		t.Fatalf("mailer = %d %q %q", calls, from, to)
+	}
+}
+
 func TestRotateUsesCurrentMailSettings(t *testing.T) {
 	mail := &fakeMailer{}
 	srv, _, _ := rotateTestServer(t, mail)

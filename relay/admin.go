@@ -166,10 +166,27 @@ func (s *Server) handleAdminTokenRotate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if s.mail == nil || s.mailSettings == nil {
+	if s.mailSettings == nil {
 		s.log.Info("admin token 轮换", "ip", ip, "ok", false, "reason", "mail_unconfigured")
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "mail not configured"})
 		return
+	}
+
+	// 注入的测试 mailer 优先；生产路径每次按当前保存的配置取发信器，
+	// 保存邮件设置后无需重启即可生效。
+	var sender mailSender
+	var from, to string
+	if s.mail != nil {
+		sender = s.mail
+		from, to = s.mailSettings.current()
+	} else {
+		var err error
+		sender, from, to, err = s.mailSettings.mailer()
+		if err != nil {
+			s.log.Info("admin token 轮换", "ip", ip, "ok", false, "reason", "mail_unconfigured")
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "mail not configured"})
+			return
+		}
 	}
 
 	token, err := generateAdminToken()
@@ -182,8 +199,7 @@ func (s *Server) handleAdminTokenRotate(w http.ResponseWriter, r *http.Request) 
 	// 独立 context 限制发信时长（与 SMTP 整体预算一致），不随客户端断开取消。
 	ctx, cancel := context.WithTimeout(context.Background(), mailTotalTimeout)
 	defer cancel()
-	from, to := s.mailSettings.current()
-	if err := s.mail.send(ctx, from, to, "ada-relay 管理员令牌", adminTokenMailBody(token, now, ip)); err != nil {
+	if err := sender.send(ctx, from, to, "ada-relay 管理员令牌", adminTokenMailBody(token, now, ip)); err != nil {
 		s.log.Warn("admin token 轮换", "ip", ip, "ok", false, "reason", "smtp", "err", err)
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "mail send failed"})
 		return
