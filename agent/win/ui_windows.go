@@ -18,6 +18,7 @@ var (
 	pRegisterClassExW              = user32.NewProc("RegisterClassExW")
 	pCreateWindowExW               = user32.NewProc("CreateWindowExW")
 	pDefWindowProcW                = user32.NewProc("DefWindowProcW")
+	pDestroyWindow                 = user32.NewProc("DestroyWindow")
 	pGetMessageW                   = user32.NewProc("GetMessageW")
 	pTranslateMessage              = user32.NewProc("TranslateMessage")
 	pDispatchMessageW              = user32.NewProc("DispatchMessageW")
@@ -63,6 +64,7 @@ const (
 	// WM_COMMAND 的 LOWORD(wParam) 是控件 ID，HIWORD(wParam) 是通知码。
 	BN_CLICKED = 0
 	idReload   = 1001
+	idExit     = 1002
 
 	timerID = 1
 
@@ -109,6 +111,7 @@ type appUI struct {
 	hwndLastErr  windows.HWND
 	hwndLog      windows.HWND
 	hwndReload   windows.HWND
+	hwndExit     windows.HWND
 	onTimer      func()
 	onReload     func()
 	logLines     []string
@@ -123,9 +126,19 @@ func (u *appUI) wndProc(hwnd windows.HWND, msg uint32, wp, lp uintptr) uintptr {
 		}
 		return 0
 	case WM_COMMAND:
-		// 低字是控件 ID，高字是通知码；只响应重载按钮的点击。
-		if uint16(wp&0xffff) == idReload && uint16(wp>>16) == BN_CLICKED && u.onReload != nil {
-			u.onReload()
+		// 低字是控件 ID，高字是通知码；只响应按钮点击。
+		if uint16(wp>>16) != BN_CLICKED {
+			return 0
+		}
+		switch uint16(wp & 0xffff) {
+		case idReload:
+			if u.onReload != nil {
+				u.onReload()
+			}
+		case idExit:
+			// 销毁主窗口触发 WM_DESTROY → PostQuitMessage，消息循环返回后
+			// main 走与关窗相同的 host.Stop 收尾路径。
+			pDestroyWindow.Call(uintptr(hwnd))
 		}
 		return 0
 	case WM_DESTROY:
@@ -355,7 +368,7 @@ func runUI(title string, onTimer, onReload func()) error {
 	if ui.hwndStatus, err = createChild("STATIC", "中转连接: …", 0, 16, 12, 580, 24, 0); err != nil {
 		return err
 	}
-	if ui.hwndAttached, err = createChild("STATIC", "本地接入: …", 0, 16, 40, 712, 24, 0); err != nil {
+	if ui.hwndAttached, err = createChild("STATIC", "本地接入: …", 0, 16, 40, 580, 24, 0); err != nil {
 		return err
 	}
 	if ui.hwndInfo, err = createChild("STATIC", "机器: …    版本: …", 0, 16, 68, 712, 24, 0); err != nil {
@@ -367,9 +380,12 @@ func runUI(title string, onTimer, onReload func()) error {
 	if ui.hwndReload, err = createChild("BUTTON", "重新加载配置", 0, 608, 12, 120, 26, idReload); err != nil {
 		return err
 	}
+	if ui.hwndExit, err = createChild("BUTTON", "退出", 0, 608, 44, 120, 26, idExit); err != nil {
+		return err
+	}
 	// 760×520 的客户区在 96 DPI 下约 744×481（去掉 16px 边框与 23px 标题栏）：
-	// 状态区占 y=12..120，按钮在首行右侧，日志 EDIT 从 y=128 起，高 344
-	// （底边 472，留 9px 余量），已是该布局能给出的最大日志区域。
+	// 状态区占 y=12..120，右侧两行放「重新加载配置」「退出」，日志 EDIT 从
+	// y=128 起，高 344（底边 472，留 9px 余量），已是该布局能给出的最大日志区域。
 	if ui.hwndLog, err = createChild("EDIT", "",
 		ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL|WS_VSCROLL, 16, 128, 712, 344, 0); err != nil {
 		return err
@@ -377,7 +393,7 @@ func runUI(title string, onTimer, onReload func()) error {
 
 	font, _, _ := pGetStockObject.Call(DEFAULT_GUI_FONT)
 	for _, h := range []windows.HWND{
-		ui.hwndStatus, ui.hwndAttached, ui.hwndInfo, ui.hwndLastErr, ui.hwndLog, ui.hwndReload,
+		ui.hwndStatus, ui.hwndAttached, ui.hwndInfo, ui.hwndLastErr, ui.hwndLog, ui.hwndReload, ui.hwndExit,
 	} {
 		pSendMessageW.Call(uintptr(h), WM_SETFONT, font, 1)
 	}
