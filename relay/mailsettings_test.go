@@ -705,3 +705,47 @@ func TestMailSettingsAPIPersistFailure(t *testing.T) {
 		t.Fatalf("落盘失败后 GET = (%q, %q), want 保持旧值", got.From, got.To)
 	}
 }
+
+func TestMailSettingsTestSend(t *testing.T) {
+	mail := &fakeMailer{}
+	srv := mailSettingsServer(t, mail, mailSettingsForTest(t))
+	ts := rotateHTTP(t, srv)
+	// 先用 PUT 配好完整字段
+	_, _ = httpReq(t, ts.URL, http.MethodPut, "/api/mail-settings", testAdminToken, nil,
+		`{"smtp_host":"h","smtp_port":465,"username":"u","password":"p","from":"f@example.com","to":"t@example.com"}`)
+	resp, body := httpReq(t, ts.URL, http.MethodPost, "/api/mail-settings/test", testAdminToken, nil, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("test send = %d (%s)", resp.StatusCode, body)
+	}
+	calls, from, to, subject, msg := mail.result()
+	if calls != 1 || from != "f@example.com" || to != "t@example.com" || subject != "ada-relay 测试邮件" {
+		t.Fatalf("mailer 调用 = %d %q %q %q", calls, from, to, subject)
+	}
+	if strings.Contains(msg, "token") || strings.Contains(msg, "令牌") {
+		t.Fatalf("测试邮件不应含 token: %s", msg)
+	}
+}
+
+func TestMailSettingsTestSendFailureGeneric(t *testing.T) {
+	mail := &fakeMailer{err: errors.New("auth failed for p@ss word")}
+	srv := mailSettingsServer(t, mail, mailSettingsForTest(t))
+	ts := rotateHTTP(t, srv)
+	_, _ = httpReq(t, ts.URL, http.MethodPut, "/api/mail-settings", testAdminToken, nil,
+		`{"smtp_host":"h","smtp_port":465,"username":"u","password":"p@ss word","from":"f@example.com","to":"t@example.com"}`)
+	resp, body := httpReq(t, ts.URL, http.MethodPost, "/api/mail-settings/test", testAdminToken, nil, "")
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("= %d", resp.StatusCode)
+	}
+	if strings.Contains(string(body), "p@ss word") {
+		t.Fatalf("响应泄露密码: %s", body)
+	}
+}
+
+func TestMailSettingsTestRequiresAdmin(t *testing.T) {
+	srv := mailSettingsServer(t, &fakeMailer{}, mailSettingsForTest(t))
+	ts := rotateHTTP(t, srv)
+	resp, _ := httpReq(t, ts.URL, http.MethodPost, "/api/mail-settings/test", "", nil, "")
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("= %d", resp.StatusCode)
+	}
+}

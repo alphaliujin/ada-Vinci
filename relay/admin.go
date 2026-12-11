@@ -255,6 +255,43 @@ func (s *Server) handleMailSettingsPut(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, snap)
 }
 
+// mailTestBody 测试邮件正文：固定说明文本，不含 token 或任何机密。
+const mailTestBody = "这是一封来自 ada-relay 仪表盘的测试邮件。\n\n收到此邮件说明邮件发送配置可用。\n"
+
+// handleMailSettingsTest 发送一封测试邮件到已保存的收件地址。
+// 收件人不可由调用方指定；发信失败只返回通用错误，日志不含密码（smtpSender 已脱敏）。
+func (s *Server) handleMailSettingsTest(w http.ResponseWriter, _ *http.Request) {
+	if s.mailSettings == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "mail not configured"})
+		return
+	}
+
+	// 与轮换相同的 sender 选择：注入的测试 mailer 优先，否则按当前保存配置构造。
+	var sender mailSender
+	var from, to string
+	if s.mail != nil {
+		sender = s.mail
+		from, to = s.mailSettings.current()
+	} else {
+		var err error
+		sender, from, to, err = s.mailSettings.mailer()
+		if err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "mail not configured"})
+			return
+		}
+	}
+
+	// 独立 context 限制发信时长，不随客户端断开取消。
+	ctx, cancel := context.WithTimeout(context.Background(), mailTotalTimeout)
+	defer cancel()
+	if err := sender.send(ctx, from, to, "ada-relay 测试邮件", mailTestBody); err != nil {
+		s.log.Warn("测试邮件发送失败", "err", err)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "mail send failed"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
 func (s *Server) handleMachines(w http.ResponseWriter, _ *http.Request) {
 	machines, _ := s.reg.Snapshot()
 	writeJSON(w, http.StatusOK, map[string]any{"machines": machines})
@@ -298,6 +335,8 @@ func (s *Server) registerAdminRoutes(mux *http.ServeMux, readOnly bool) {
 	// 发件/收件地址只允许已鉴权的 admin 修改；轮换请求方不能指定地址。
 	mux.HandleFunc("GET /api/mail-settings", s.adminAuth(s.handleMailSettingsGet))
 	mux.HandleFunc("PUT /api/mail-settings", s.adminAuth(s.handleMailSettingsPut))
+	// 测试发送只允许 admin 触发，收件地址固定为已保存的 to。
+	mux.HandleFunc("POST /api/mail-settings/test", s.adminAuth(s.handleMailSettingsTest))
 }
 
 // AdminHandler 本机管理面路由（全量，含 kick）。
