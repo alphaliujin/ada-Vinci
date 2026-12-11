@@ -13,23 +13,49 @@ import (
 	"unicode"
 )
 
-// mailSettingsVersion 是 settings 文件的格式版本；不匹配即拒绝启动。
-const mailSettingsVersion = 1
+// settings 文件的格式版本：v2 保存完整 SMTP 配置，v1（仅 from/to）仍可读。
+const (
+	mailSettingsVersion       = 2
+	mailSettingsLegacyVersion = 1
+)
+
+// errMailNotConfigured 表示邮件发送配置不完整（轮换/测试接口据此返回 503）。
+var errMailNotConfigured = errors.New("mail not configured")
 
 // mailSettingsFile 是 mail.settings_file 的 JSON 结构（0600）。
 type mailSettingsFile struct {
-	Version int    `json:"version"`
-	From    string `json:"from"`
-	To      string `json:"to"`
+	Version  int    `json:"version"`
+	SMTPHost string `json:"smtp_host,omitempty"`
+	SMTPPort int    `json:"smtp_port,omitempty"`
+	Username string `json:"username,omitempty"`
+	Password string `json:"password,omitempty"`
+	From     string `json:"from"`
+	To       string `json:"to"`
 }
 
-// mailSettingsStore 保存 Web 可修改的发件/收件地址；保存原子落盘后才更新内存。
+// mailSnapshot 是管理页可见的邮件配置摘要；不含密码，只暴露是否已设置。
+type mailSnapshot struct {
+	SMTPHost    string `json:"smtp_host"`
+	SMTPPort    int    `json:"smtp_port"`
+	Username    string `json:"username"`
+	From        string `json:"from"`
+	To          string `json:"to"`
+	PasswordSet bool   `json:"password_set"`
+	Configured  bool   `json:"configured"`
+}
+
+// mailSettingsStore 保存 Web 可修改的 SMTP 配置与发件/收件地址；保存原子落盘后才更新内存。
+// factory 构造真实发信器（测试可注入），sender 仅在配置完整时非 nil。
 type mailSettingsStore struct {
 	path string
 
-	mu   sync.RWMutex
-	from string
-	to   string
+	factory func(smtpMailConfig) mailSender
+
+	mu     sync.RWMutex
+	from   string
+	to     string
+	smtp   smtpMailConfig
+	sender mailSender
 }
 
 // normalizeMailAddress 用 net/mail.ParseAddress 解析地址，只返回纯地址
@@ -50,50 +76,157 @@ func normalizeMailAddress(s string) (string, error) {
 	return addr.Address, nil
 }
 
+// normalizeOptionalMailAddress 允许空值（表示尚未配置），非空时按正规邮箱校验。
+func normalizeOptionalMailAddress(s string) (string, error) {
+	if s == "" {
+		return "", nil
+	}
+	return normalizeMailAddress(s)
+}
+
+// normalizeSMTPHost 去首尾空白；空值允许（表示尚未配置），非空时拒绝空白与控制字符。
+func normalizeSMTPHost(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", nil
+	}
+	for _, r := range s {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return "", fmt.Errorf("SMTP 主机 %q 含空白或控制字符", s)
+		}
+	}
+	return s, nil
+}
+
+// normalizeSMTPUsername 去首尾空白；空值允许（表示尚未配置），非空时拒绝控制字符。
+func normalizeSMTPUsername(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", nil
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return "", fmt.Errorf("SMTP 用户名 %q 含控制字符", s)
+		}
+	}
+	return s, nil
+}
+
+// validateSMTPPort 校验端口：0 表示未配置，合法值仅 465（隐式 TLS）与 587（STARTTLS）。
+func validateSMTPPort(p int) error {
+	switch p {
+	case 0, 465, 587:
+		return nil
+	default:
+		return fmt.Errorf("SMTP 端口只能是 465（隐式 TLS）或 587（STARTTLS），得到 %d", p)
+	}
+}
+
+// resolveMailPassword 解析 SMTP 密码：settings 文件中的非空密码优先；否则读取
+// fallback.PasswordFile（配置了但缺失/为空/权限过宽即报错）；都没有则返回空。
+func resolveMailPassword(filePassword string, fallback MailConfig) (string, error) {
+	if filePassword != "" {
+		return filePassword, nil
+	}
+	if fallback.PasswordFile != "" {
+		return readPasswordFile(fallback.PasswordFile)
+	}
+	return "", nil
+}
+
 // loadMailSettings 加载邮件设置：文件存在则校验权限（非 Windows 上不宽于
-// 0600）并解析；文件缺失则使用经规范化的 yaml 回退值，且不创建文件。
-func loadMailSettings(path, fallbackFrom, fallbackTo string) (*mailSettingsStore, error) {
-	st, err := os.Stat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		from, ferr := normalizeMailAddress(fallbackFrom)
-		if ferr != nil {
-			return nil, fmt.Errorf("mail.from: %w", ferr)
-		}
-		to, terr := normalizeMailAddress(fallbackTo)
-		if terr != nil {
-			return nil, fmt.Errorf("mail.to: %w", terr)
-		}
-		return &mailSettingsStore{path: path, from: from, to: to}, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("读取邮件设置文件 %s: %w", path, err)
-	}
-	// Windows 的 os.Stat 不提供 POSIX 权限位，跳过该检查（与配置文件一致）。
-	if runtime.GOOS != "windows" && st.Mode().Perm()&0o077 != 0 {
-		return nil, fmt.Errorf("邮件设置文件 %s 权限过宽（%04o）：请执行 chmod 600 %s",
-			path, st.Mode().Perm(), path)
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("读取邮件设置文件 %s: %w", path, err)
-	}
+// 0600）并按版本解析；文件缺失则 from/to 使用 yaml 回退值，且不创建文件。
+// SMTP 字段逐字段合并（文件非空值优先，否则回退 yaml），密码按
+// resolveMailPassword 的顺序解析。from/to 允许为空（degraded），仅当
+// host/port/username/password/from/to 全部齐备时构造 sender 并视为就绪。
+func loadMailSettings(path string, fallback MailConfig) (*mailSettingsStore, error) {
+	st := &mailSettingsStore{path: path, factory: newSMTPSender}
+
 	var f mailSettingsFile
-	if err := json.Unmarshal(raw, &f); err != nil {
-		return nil, fmt.Errorf("解析邮件设置文件 %s: %w", path, err)
+	info, err := os.Stat(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		// 文件缺失：from/to 回退 yaml（允许为空），SMTP 字段全空后逐字段合并。
+		f.From, f.To = fallback.From, fallback.To
+	case err != nil:
+		return nil, fmt.Errorf("读取邮件设置文件 %s: %w", path, err)
+	default:
+		// Windows 的 os.Stat 不提供 POSIX 权限位，跳过该检查（与配置文件一致）。
+		if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+			return nil, fmt.Errorf("邮件设置文件 %s 权限过宽（%04o）：请执行 chmod 600 %s",
+				path, info.Mode().Perm(), path)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("读取邮件设置文件 %s: %w", path, err)
+		}
+		if err := json.Unmarshal(raw, &f); err != nil {
+			return nil, fmt.Errorf("解析邮件设置文件 %s: %w", path, err)
+		}
+		switch f.Version {
+		case mailSettingsLegacyVersion:
+			// v1 只有 from/to；清除可能多出的 SMTP 字段，统一回退 yaml。
+			f.SMTPHost, f.SMTPPort, f.Username, f.Password = "", 0, "", ""
+		case mailSettingsVersion:
+		default:
+			return nil, fmt.Errorf("邮件设置文件 %s 版本 %d 不受支持（需要 %d）",
+				path, f.Version, mailSettingsVersion)
+		}
 	}
-	if f.Version != mailSettingsVersion {
-		return nil, fmt.Errorf("邮件设置文件 %s 版本 %d 不受支持（需要 %d）",
-			path, f.Version, mailSettingsVersion)
+
+	host := f.SMTPHost
+	if host == "" {
+		host = fallback.SMTPHost
 	}
-	from, err := normalizeMailAddress(f.From)
+	port := f.SMTPPort
+	if port == 0 {
+		port = fallback.SMTPPort
+	}
+	username := f.Username
+	if username == "" {
+		username = fallback.Username
+	}
+
+	password, err := resolveMailPassword(f.Password, fallback)
 	if err != nil {
-		return nil, fmt.Errorf("邮件设置文件 %s 的 from: %w", path, err)
+		return nil, err
 	}
-	to, err := normalizeMailAddress(f.To)
+
+	host, err = normalizeSMTPHost(host)
 	if err != nil {
-		return nil, fmt.Errorf("邮件设置文件 %s 的 to: %w", path, err)
+		return nil, fmt.Errorf("邮件设置 smtp_host: %w", err)
 	}
-	return &mailSettingsStore{path: path, from: from, to: to}, nil
+	if err := validateSMTPPort(port); err != nil {
+		return nil, fmt.Errorf("邮件设置 smtp_port: %w", err)
+	}
+	username, err = normalizeSMTPUsername(username)
+	if err != nil {
+		return nil, fmt.Errorf("邮件设置 username: %w", err)
+	}
+	from, err := normalizeOptionalMailAddress(f.From)
+	if err != nil {
+		return nil, fmt.Errorf("邮件设置 from: %w", err)
+	}
+	to, err := normalizeOptionalMailAddress(f.To)
+	if err != nil {
+		return nil, fmt.Errorf("邮件设置 to: %w", err)
+	}
+
+	st.from, st.to = from, to
+	st.smtp = smtpMailConfig{host: host, port: port, username: username, password: password}
+	if st.configuredLocked() {
+		st.sender = st.factory(st.smtp)
+	}
+	return st, nil
+}
+
+// configuredLocked 判定发送是否就绪（调用方需持锁）：SMTP 四要素齐全且
+// from/to 非空，与 mailer() 的可用判定一致。
+func (s *mailSettingsStore) configuredLocked() bool {
+	return s.smtp.host != "" &&
+		(s.smtp.port == 465 || s.smtp.port == 587) &&
+		s.smtp.username != "" && s.smtp.password != "" &&
+		s.from != "" && s.to != ""
 }
 
 // current 返回当前发件/收件地址。
@@ -101,6 +234,38 @@ func (s *mailSettingsStore) current() (from, to string) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.from, s.to
+}
+
+// snapshot 返回管理页可见的配置摘要（不含密码）。
+func (s *mailSettingsStore) snapshot() mailSnapshot {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return mailSnapshot{
+		SMTPHost:    s.smtp.host,
+		SMTPPort:    s.smtp.port,
+		Username:    s.smtp.username,
+		From:        s.from,
+		To:          s.to,
+		PasswordSet: s.smtp.password != "",
+		Configured:  s.configuredLocked(),
+	}
+}
+
+// configured 报告发送是否就绪。
+func (s *mailSettingsStore) configured() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.configuredLocked()
+}
+
+// mailer 返回当前 sender 与发件/收件地址；未就绪时返回 errMailNotConfigured。
+func (s *mailSettingsStore) mailer() (mailSender, string, string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if !s.configuredLocked() {
+		return nil, "", "", errMailNotConfigured
+	}
+	return s.sender, s.from, s.to, nil
 }
 
 // save 规范化后原子落盘（临时文件 + rename + 尽力目录 fsync）；

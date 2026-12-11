@@ -44,7 +44,7 @@ func run() error {
 	// 邮件设置只在启用邮件时加载；未启用时保持 nil（轮换/邮件设置接口返回 503）。
 	var mailSettings *mailSettingsStore
 	if mail != nil {
-		mailSettings, err = loadMailSettings(cfg.Mail.SettingsFile, cfg.Mail.From, cfg.Mail.To)
+		mailSettings, err = loadMailSettings(cfg.Mail.SettingsFile, cfg.Mail)
 		if err != nil {
 			return err
 		}

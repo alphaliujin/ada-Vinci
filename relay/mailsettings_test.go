@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -29,11 +30,18 @@ func writeMailSettingsFileForTest(t *testing.T, path, content string, perm os.Fi
 	}
 }
 
-// mailSettingsForTest 在临时目录构造回退到测试地址的 store（文件不存在）。
+// mailFallbackForTest 返回测试用 yaml 回退配置（SMTP 四要素 + from/to）。
+func mailFallbackForTest() MailConfig {
+	return MailConfig{
+		SMTPHost: "mail.example.com", SMTPPort: 465, Username: "user",
+		From: "relay@example.com", To: "admin@example.com",
+	}
+}
+
+// mailSettingsForTest 在临时目录构造回退到测试配置的 store（文件不存在）。
 func mailSettingsForTest(t *testing.T) *mailSettingsStore {
 	t.Helper()
-	st, err := loadMailSettings(filepath.Join(t.TempDir(), "mail-settings.json"),
-		mailSettingsTestFrom, mailSettingsTestTo)
+	st, err := loadMailSettings(filepath.Join(t.TempDir(), "mail-settings.json"), mailFallbackForTest())
 	if err != nil {
 		t.Fatalf("loadMailSettings: %v", err)
 	}
@@ -52,7 +60,9 @@ func mailSettingsServer(t *testing.T, mail mailSender, settings *mailSettingsSto
 
 func TestMailSettingsFallback(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mail-settings.json")
-	st, err := loadMailSettings(path, "Relay <relay@example.com>", "admin@example.com")
+	st, err := loadMailSettings(path, MailConfig{
+		From: "Relay <relay@example.com>", To: "admin@example.com",
+	})
 	if err != nil {
 		t.Fatalf("loadMailSettings: %v", err)
 	}
@@ -69,7 +79,7 @@ func TestMailSettingsLoadsFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mail-settings.json")
 	writeMailSettingsFileForTest(t, path,
 		`{"version":1,"from":"File From <file-from@example.com>","to":"file-to@example.com"}`, 0o600)
-	st, err := loadMailSettings(path, "fallback-from@example.com", "fallback-to@example.com")
+	st, err := loadMailSettings(path, MailConfig{From: "fallback-from@example.com", To: "fallback-to@example.com"})
 	if err != nil {
 		t.Fatalf("loadMailSettings: %v", err)
 	}
@@ -79,30 +89,173 @@ func TestMailSettingsLoadsFile(t *testing.T) {
 	}
 }
 
+func TestMailSettingsLoadsV2File(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mail-settings.json")
+	writeMailSettingsFileForTest(t, path,
+		`{"version":2,"smtp_host":"smtp.example.com","smtp_port":587,"username":"u@example.com","password":"p@ss word","from":"f@example.com","to":"t@example.com"}`, 0o600)
+	st, err := loadMailSettings(path, mailFallbackForTest())
+	if err != nil {
+		t.Fatalf("loadMailSettings: %v", err)
+	}
+	snap := st.snapshot()
+	if snap.SMTPHost != "smtp.example.com" || snap.SMTPPort != 587 || snap.Username != "u@example.com" ||
+		!snap.PasswordSet || !snap.Configured || snap.From != "f@example.com" || snap.To != "t@example.com" {
+		t.Fatalf("snapshot = %+v", snap)
+	}
+	sender, from, to, err := st.mailer()
+	if err != nil || sender == nil || from != "f@example.com" || to != "t@example.com" {
+		t.Fatalf("mailer() = (%v,%q,%q,%v)", sender, from, to, err)
+	}
+}
+
+func TestMailSettingsLoadsLegacyV1File(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mail-settings.json")
+	writeMailSettingsFileForTest(t, path,
+		`{"version":1,"from":"file-from@example.com","to":"file-to@example.com"}`, 0o600)
+	st, err := loadMailSettings(path, mailFallbackForTest())
+	if err != nil {
+		t.Fatalf("loadMailSettings: %v", err)
+	}
+	snap := st.snapshot()
+	if snap.SMTPHost != "mail.example.com" || snap.SMTPPort != 465 || snap.Username != "user" {
+		t.Fatalf("v1 应回退 yaml 的 SMTP 字段，snapshot = %+v", snap)
+	}
+	if snap.From != "file-from@example.com" || snap.To != "file-to@example.com" {
+		t.Fatalf("from/to = %q/%q", snap.From, snap.To)
+	}
+	if snap.PasswordSet || snap.Configured {
+		t.Fatalf("无密码时应未就绪，snapshot = %+v", snap)
+	}
+}
+
+func TestMailSettingsPasswordPrefersFile(t *testing.T) {
+	dir := t.TempDir()
+	pwPath := filepath.Join(dir, "smtp-password")
+	if err := os.WriteFile(pwPath, []byte("file-password\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fallback := mailFallbackForTest()
+	fallback.PasswordFile = pwPath
+	path := filepath.Join(dir, "mail-settings.json")
+	writeMailSettingsFileForTest(t, path,
+		`{"version":2,"password":"settings-password","from":"f@example.com","to":"t@example.com"}`, 0o600)
+	st, err := loadMailSettings(path, fallback)
+	if err != nil {
+		t.Fatalf("loadMailSettings: %v", err)
+	}
+	if _, _, _, err := st.mailer(); err != nil {
+		t.Fatalf("settings 密码应让配置就绪: %v", err)
+	}
+}
+
+func TestMailSettingsPasswordFallsBackToPasswordFile(t *testing.T) {
+	dir := t.TempDir()
+	pwPath := filepath.Join(dir, "smtp-password")
+	if err := os.WriteFile(pwPath, []byte("file-password\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fallback := mailFallbackForTest()
+	fallback.PasswordFile = pwPath
+	path := filepath.Join(dir, "mail-settings.json")
+	writeMailSettingsFileForTest(t, path,
+		`{"version":2,"from":"f@example.com","to":"t@example.com"}`, 0o600)
+	st, err := loadMailSettings(path, fallback)
+	if err != nil {
+		t.Fatalf("loadMailSettings: %v", err)
+	}
+	if !st.snapshot().PasswordSet {
+		t.Fatal("文件无密码时应回退 password_file")
+	}
+	if _, _, _, err := st.mailer(); err != nil {
+		t.Fatalf("回退密码应让配置就绪: %v", err)
+	}
+}
+
+func TestMailSettingsMissingPasswordFileFatal(t *testing.T) {
+	fallback := mailFallbackForTest()
+	fallback.PasswordFile = filepath.Join(t.TempDir(), "nope")
+	_, err := loadMailSettings(filepath.Join(t.TempDir(), "mail-settings.json"), fallback)
+	if err == nil {
+		t.Fatal("配置了 password_file 但文件缺失应启动失败")
+	}
+}
+
+func TestMailSettingsAllowsEmptyPassword(t *testing.T) {
+	st, err := loadMailSettings(filepath.Join(t.TempDir(), "mail-settings.json"),
+		MailConfig{From: "f@example.com", To: "t@example.com"})
+	if err != nil {
+		t.Fatalf("loadMailSettings: %v", err)
+	}
+	snap := st.snapshot()
+	if snap.Configured || snap.PasswordSet {
+		t.Fatalf("空密码不应就绪: %+v", snap)
+	}
+	if _, _, _, err := st.mailer(); !errors.Is(err, errMailNotConfigured) {
+		t.Fatalf("mailer err = %v", err)
+	}
+}
+
 func TestMailSettingsLoadsFileInvalid(t *testing.T) {
 	cases := map[string]string{
 		"非法 JSON":   `{`,
-		"版本不符":      `{"version":2,"from":"a@example.com","to":"b@example.com"}`,
+		"版本不符":      `{"version":3,"from":"a@example.com","to":"b@example.com"}`,
 		"缺 version": `{"from":"a@example.com","to":"b@example.com"}`,
-		"from 缺失":   `{"version":1,"to":"b@example.com"}`,
+		"from 非法":   `{"version":1,"from":"not-an-email","to":"b@example.com"}`,
 		"to 非法":     `{"version":1,"from":"a@example.com","to":"not-an-email"}`,
 	}
 	for name, content := range cases {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "mail-settings.json")
 			writeMailSettingsFileForTest(t, path, content, 0o600)
-			if _, err := loadMailSettings(path, "f@example.com", "t@example.com"); err == nil {
+			if _, err := loadMailSettings(path, MailConfig{From: "f@example.com", To: "t@example.com"}); err == nil {
 				t.Fatal("非法 settings 文件应报错")
 			}
 		})
 	}
 }
 
+func TestNormalizeSMTPFields(t *testing.T) {
+	t.Run("host", func(t *testing.T) {
+		if got, err := normalizeSMTPHost("  smtp.example.com  "); err != nil || got != "smtp.example.com" {
+			t.Fatalf("normalizeSMTPHost = (%q, %v), want 去空白后的主机", got, err)
+		}
+		if got, err := normalizeSMTPHost(""); err != nil || got != "" {
+			t.Fatalf("空主机应允许（未配置），得到 (%q, %v)", got, err)
+		}
+		if _, err := normalizeSMTPHost("bad host"); err == nil {
+			t.Fatal("含空格的主机应报错")
+		}
+	})
+	t.Run("username", func(t *testing.T) {
+		if got, err := normalizeSMTPUsername(" u@example.com "); err != nil || got != "u@example.com" {
+			t.Fatalf("normalizeSMTPUsername = (%q, %v)", got, err)
+		}
+		if got, err := normalizeSMTPUsername(""); err != nil || got != "" {
+			t.Fatalf("空用户名应允许（未配置），得到 (%q, %v)", got, err)
+		}
+		if _, err := normalizeSMTPUsername("u\r\nBcc: evil"); err == nil {
+			t.Fatal("含控制字符的用户名应报错")
+		}
+	})
+	t.Run("port", func(t *testing.T) {
+		for _, p := range []int{0, 465, 587} {
+			if err := validateSMTPPort(p); err != nil {
+				t.Fatalf("validateSMTPPort(%d) = %v, want nil", p, err)
+			}
+		}
+		for _, p := range []int{25, 993, -1} {
+			if err := validateSMTPPort(p); err == nil {
+				t.Fatalf("validateSMTPPort(%d) 应报错", p)
+			}
+		}
+	})
+}
+
 func TestMailSettingsRejectsLoosePermissions(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mail-settings.json")
 	writeMailSettingsFileForTest(t, path,
 		`{"version":1,"from":"a@example.com","to":"b@example.com"}`, 0o644)
-	_, err := loadMailSettings(path, "f@example.com", "t@example.com")
+	_, err := loadMailSettings(path, MailConfig{From: "f@example.com", To: "t@example.com"})
 	if err == nil {
 		t.Fatal("权限 0644 的 settings 文件应被拒绝")
 	}
@@ -113,7 +266,7 @@ func TestMailSettingsRejectsLoosePermissions(t *testing.T) {
 
 func TestMailSettingsSavePersists(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mail-settings.json")
-	st, err := loadMailSettings(path, "old-from@example.com", "old-to@example.com")
+	st, err := loadMailSettings(path, MailConfig{From: "old-from@example.com", To: "old-to@example.com"})
 	if err != nil {
 		t.Fatalf("loadMailSettings: %v", err)
 	}
@@ -143,12 +296,12 @@ func TestMailSettingsSavePersists(t *testing.T) {
 	if err := json.Unmarshal(raw, &persisted); err != nil {
 		t.Fatalf("settings 文件非合法 JSON: %v（%q）", err, string(raw))
 	}
-	if persisted.Version != 1 || persisted.From != "new-from@example.com" || persisted.To != "new-to@example.com" {
-		t.Fatalf("落盘内容 = %+v, want version=1 且地址为纯地址", persisted)
+	if persisted.Version != 2 || persisted.From != "new-from@example.com" || persisted.To != "new-to@example.com" {
+		t.Fatalf("落盘内容 = %+v, want version=2 且地址为纯地址", persisted)
 	}
 
 	// 模拟重启：从同一文件重新加载（回退值必须被文件覆盖）。
-	st2, err := loadMailSettings(path, "ignored@example.com", "ignored@example.com")
+	st2, err := loadMailSettings(path, MailConfig{From: "ignored@example.com", To: "ignored@example.com"})
 	if err != nil {
 		t.Fatalf("重新 loadMailSettings: %v", err)
 	}
@@ -160,7 +313,7 @@ func TestMailSettingsSavePersists(t *testing.T) {
 func TestMailSettingsSaveFailureKeepsMemory(t *testing.T) {
 	// 父目录不存在：load 走回退，save 的临时文件创建必然失败。
 	path := filepath.Join(t.TempDir(), "missing-dir", "mail-settings.json")
-	st, err := loadMailSettings(path, "old-from@example.com", "old-to@example.com")
+	st, err := loadMailSettings(path, MailConfig{From: "old-from@example.com", To: "old-to@example.com"})
 	if err != nil {
 		t.Fatalf("loadMailSettings: %v", err)
 	}
@@ -369,7 +522,7 @@ func TestMailSettingsAPIPersistFailure(t *testing.T) {
 		t.Fatalf("创建 settings 目录: %v", err)
 	}
 	settings, err := loadMailSettings(filepath.Join(dir, "mail-settings.json"),
-		mailSettingsTestFrom, mailSettingsTestTo)
+		MailConfig{From: mailSettingsTestFrom, To: mailSettingsTestTo})
 	if err != nil {
 		t.Fatalf("loadMailSettings: %v", err)
 	}

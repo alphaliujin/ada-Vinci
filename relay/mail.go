@@ -58,6 +58,9 @@ func loadMailSender(mail MailConfig) (mailSender, error) {
 	}}, nil
 }
 
+// newSMTPSender 按已解析的配置构造真实发信器（密码由调用方读入内存）。
+func newSMTPSender(cfg smtpMailConfig) mailSender { return &smtpSender{cfg: cfg} }
+
 // readPasswordFile 读取 SMTP 密码：文件须存在，非 Windows 上权限不宽于 0600；
 // 内容去掉首尾空白后不得为空。错误信息不含密码内容。
 func readPasswordFile(path string) (string, error) {
