@@ -25,10 +25,10 @@ tls:
   hosts: ["relay.example.com"]
   cache_dir: "./acme"
 auth:
-  client_token: "client-token-0123456789abcdef"
+  client_token: "C-client-token-0123456789abcdef"
   admin_token: "admin-token-0123456789abcdef"
   machines:
-    web-server: "machine-token-0123456789abcdef"
+    web-server: "A-machine-token-0123456789abcdef"
 `
 
 func TestLoadConfigDefaults(t *testing.T) {
@@ -79,9 +79,9 @@ keepalive:
 
 func TestLoadConfigInvalid(t *testing.T) {
 	tests := []struct {
-		name string
-		yaml string
-		want string // 错误信息须包含的子串
+		name    string
+		yaml    string
+		wantErr string // 空串表示期望通过
 	}{
 		{"未知字段", validAutocertYAML + "\nbogus: 1\n", "bogus"},
 		{"非法时长", validAutocertYAML + "\nkeepalive:\n  interval: \"30xx\"\n", "非法时长"},
@@ -90,33 +90,43 @@ func TestLoadConfigInvalid(t *testing.T) {
 listen: ":443"
 tls: {mode: files}
 auth:
-  client_token: "client-token-0123456789abcdef"
+  client_token: "C-client-token-0123456789abcdef"
   admin_token: "admin-token-0123456789abcdef"
-  machines: {web-server: "machine-token-0123456789abcdef"}
+  machines: {web-server: "A-machine-token-0123456789abcdef"}
 `, "tls.cert_file"},
 		{"client token 过短", strings.Replace(validAutocertYAML,
-			"client-token-0123456789abcdef", "short", 1), "auth.client_token"},
+			"C-client-token-0123456789abcdef", "C-short", 1), "auth.client_token"},
 		{"machine token 过短", strings.Replace(validAutocertYAML,
-			"machine-token-0123456789abcdef", "short", 1), "auth.machines"},
+			"A-machine-token-0123456789abcdef", "A-short", 1), "auth.machines"},
+		{"client token 缺少 C- 前缀", strings.Replace(validAutocertYAML,
+			"C-client-token-0123456789abcdef", "client-token-0123456789abcdef", 1), "auth.client_token"},
+		{"machine token 缺少 A- 前缀", strings.Replace(validAutocertYAML,
+			"A-machine-token-0123456789abcdef", "machine-token-0123456789abcdef", 1), "auth.machines"},
 		{"machines 为空", `
 listen: ":443"
 tls: {mode: off}
 auth:
-  client_token: "client-token-0123456789abcdef"
+  client_token: "C-client-token-0123456789abcdef"
   admin_token: "admin-token-0123456789abcdef"
   machines: {}
-`, "auth.machines 不能为空"},
+`, ""},
 		{"负数限制", validAutocertYAML + "\nlimits:\n  max_connections: -1\n", "limits.max_connections"},
 		{"非法日志级别", validAutocertYAML + "\nlog:\n  level: verbose\n", "log.level"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := LoadConfig(writeCfg(t, tt.yaml))
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("期望通过，实际报错: %v", err)
+				}
+				return
+			}
 			if err == nil {
 				t.Fatal("期望报错，实际通过")
 			}
-			if !strings.Contains(err.Error(), tt.want) {
-				t.Fatalf("错误信息 %q 不含 %q", err.Error(), tt.want)
+			if !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("错误信息 %q 不含 %q", err.Error(), tt.wantErr)
 			}
 		})
 	}
@@ -157,7 +167,7 @@ auth:
   mode: app_token
   admin_token: "admin-token-0123456789abcdef"
   machines:
-    web-server: "machine-token-0123456789abcdef"
+    web-server: "A-machine-token-0123456789abcdef"
 `
 
 func TestLoadConfigAppTokenMode(t *testing.T) {
@@ -193,7 +203,7 @@ func TestLoadConfigRejectsUnknownAuthMode(t *testing.T) {
 
 func TestLoadConfigStaticModeStillRequiresClientToken(t *testing.T) {
 	bad := strings.Replace(validAutocertYAML,
-		`  client_token: "client-token-0123456789abcdef"`+"\n", "", 1)
+		`  client_token: "C-client-token-0123456789abcdef"`+"\n", "", 1)
 	_, err := LoadConfig(writeCfg(t, bad))
 	if err == nil || !strings.Contains(err.Error(), "client_token") {
 		t.Fatalf("static 模式缺少 client_token 应被拒绝，实际: %v", err)
@@ -209,10 +219,10 @@ tls:
   hosts: ["relay.example.com"]
   cache_dir: "./acme"
 auth:
-  client_token: "client-token-0123456789abcdef"
+  client_token: "C-client-token-0123456789abcdef"
   admin_token_file: "/tmp/admin-token"
   machines:
-    web-server: "machine-token-0123456789abcdef"
+    web-server: "A-machine-token-0123456789abcdef"
 `
 
 func TestConfigAdminTokenSourcesExclusive(t *testing.T) {
@@ -303,5 +313,28 @@ func TestConfigMailValidation(t *testing.T) {
 				t.Fatalf("错误信息 %q 不含 %q", err.Error(), tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestConfigMachineTokenPaths(t *testing.T) {
+	base := `
+listen: "127.0.0.1:0"
+admin_listen: "127.0.0.1:8080"
+tls: {mode: off}
+auth:
+  mode: app_token
+  admin_token: "0123456789abcdef0123456789abcdef"
+  app_tokens_file: "/tmp/shared.json"
+  machine_tokens_file: "/tmp/shared.json"
+  machines: {}
+limits: {max_connections: 1, max_channels_per_conn: 1}
+keepalive: {interval: 1s, timeout: 1s, register_timeout: 1s}
+log: {level: info}
+`
+	if _, err := LoadConfig(writeCfg(t, base)); err == nil {
+		t.Fatal("app_tokens_file 与 machine_tokens_file 同路径应被拒绝")
+	}
+	if _, err := LoadConfig(writeCfg(t, strings.Replace(base, `machine_tokens_file: "/tmp/shared.json"`, `machine_tokens_file: "/tmp/other.json"`, 1))); err != nil {
+		t.Fatalf("不同路径应通过: %v", err)
 	}
 }

@@ -14,16 +14,20 @@ tls:
 auth:
   # static：单个 client_token（旧行为，默认）；app_token：管理面生成/撤销的多个令牌。
   mode: static
-  client_token: "REPLACE_openssl_rand_hex_32"   # static 模式必填；app_token 模式可留空
+  client_token: "C-REPLACE_openssl_rand_hex_32"   # static 模式必填，须以 C- 开头
   admin_token: "REPLACE_openssl_rand_hex_32"
   # 与 admin_token 二选一：管理员令牌存独立文件（0600），轮换接口会原子更新它。
   # admin_token_file: /var/lib/ada-relay/admin-token   # 与 admin_token 二选一
   # app_token 模式的令牌存储（0600；最多 100 个；只存 SHA-256 摘要）。
   # 未填写时默认相对工作目录的 app-tokens.json。
   # app_tokens_file: /var/lib/ada-relay/app-tokens.json
+  # 被控端（agent）令牌存储（0600；最多 100 个；只存 SHA-256 摘要）。
+  # 未填写时默认相对工作目录的 machine-tokens.json；不可与 app_tokens_file 相同。
+  # machine_tokens_file: /var/lib/ada-relay/machine-tokens.json
+  # 静态设备令牌（可选）；每个须以 A- 开头。
   machines:
-    web-server: "REPLACE_openssl_rand_hex_32"
-    dev-mac: "REPLACE_openssl_rand_hex_32"
+    web-server: "A-REPLACE_openssl_rand_hex_32"
+    dev-mac: "A-REPLACE_openssl_rand_hex_32"
 
 # mail：管理员令牌轮换的邮件通知与仪表盘「邮件设置」。整段缺省即未启用
 # （轮换/测试接口返回 503）。一旦填写任一字段，settings_file 必填，

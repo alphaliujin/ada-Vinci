@@ -15,10 +15,10 @@ import (
 )
 
 const (
-	testClientToken  = "client-token-0123456789abcdef"
+	testClientToken  = "C-client-token-0123456789abcdef"
 	testAdminToken   = "admin-token-0123456789abcdef"
 	testMachineName  = "web-server"
-	testMachineToken = "machine-token-0123456789abcdef"
+	testMachineToken = "A-machine-token-0123456789abcdef"
 	testTimeout      = 5 * time.Second
 )
 

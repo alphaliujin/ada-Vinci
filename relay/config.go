@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -67,12 +68,13 @@ type TLSConfig struct {
 
 type AuthConfig struct {
 	// Mode：static（默认，单 client_token）| app_token（管理面生成的多 token）。
-	Mode           string            `yaml:"mode"`
-	ClientToken    string            `yaml:"client_token"`
-	AdminToken     string            `yaml:"admin_token"`
-	AdminTokenFile string            `yaml:"admin_token_file"` // 与 AdminToken 二选一
-	AppTokensFile  string            `yaml:"app_tokens_file"`
-	Machines       map[string]string `yaml:"machines"` // 机器名 → 设备 token
+	Mode              string            `yaml:"mode"`
+	ClientToken       string            `yaml:"client_token"`
+	AdminToken        string            `yaml:"admin_token"`
+	AdminTokenFile    string            `yaml:"admin_token_file"` // 与 AdminToken 二选一
+	AppTokensFile     string            `yaml:"app_tokens_file"`
+	MachineTokensFile string            `yaml:"machine_tokens_file"` // 被控端令牌存储
+	Machines          map[string]string `yaml:"machines"`            // 机器名 → 设备 token
 }
 
 // MailConfig 轮换邮件通知的 SMTP 配置；整段缺省表示未启用邮件。
@@ -139,6 +141,9 @@ func (c *Config) applyDefaults() {
 	if c.Auth.Mode == AuthModeAppToken && c.Auth.AppTokensFile == "" {
 		c.Auth.AppTokensFile = "app-tokens.json"
 	}
+	if c.Auth.MachineTokensFile == "" {
+		c.Auth.MachineTokensFile = "machine-tokens.json"
+	}
 	if c.AdminListen == "" {
 		c.AdminListen = "127.0.0.1:8080"
 	}
@@ -198,12 +203,20 @@ func (c *Config) Validate() error {
 		if len(c.Auth.ClientToken) < minTokenLen {
 			add("auth.client_token 长度须 ≥ %d（openssl rand -hex 32）", minTokenLen)
 		}
+		if c.Auth.ClientToken != "" && !strings.HasPrefix(c.Auth.ClientToken, appTokenPrefix) {
+			add("auth.client_token 须以 %q 开头（控制端令牌）", appTokenPrefix)
+		}
 	case AuthModeAppToken:
 		if c.Auth.AppTokensFile == "" {
 			add("auth.app_tokens_file 不能为空（app_token 模式）")
 		}
 	default:
 		add("auth.mode 必须是 static | app_token，得到 %q", c.Auth.Mode)
+	}
+	// 两类令牌共用同一 hashed-token 存储实现；同文件会让记录互相污染。
+	if c.Auth.AppTokensFile != "" && c.Auth.MachineTokensFile != "" &&
+		filepath.Clean(c.Auth.AppTokensFile) == filepath.Clean(c.Auth.MachineTokensFile) {
+		add("auth.app_tokens_file 与 auth.machine_tokens_file 不能指向同一文件")
 	}
 	switch {
 	case c.Auth.AdminToken != "" && c.Auth.AdminTokenFile != "":
@@ -215,15 +228,15 @@ func (c *Config) Validate() error {
 	case c.Auth.AdminTokenFile == "":
 		add("auth.admin_token 或 auth.admin_token_file 必须配置其一")
 	}
-	if len(c.Auth.Machines) == 0 {
-		add("auth.machines 不能为空（至少一台设备）")
-	}
 	for name, tok := range c.Auth.Machines {
 		if name == "" {
 			add("auth.machines 含空机器名")
 		}
 		if len(tok) < minTokenLen {
 			add("auth.machines[%s] token 长度须 ≥ %d", name, minTokenLen)
+		}
+		if !strings.HasPrefix(tok, machineTokenPrefix) {
+			add("auth.machines[%s] token 须以 %q 开头（被控端令牌）", name, machineTokenPrefix)
 		}
 	}
 	mailSet := c.Mail.SMTPHost != "" || c.Mail.SMTPPort != 0 || c.Mail.Username != "" ||
