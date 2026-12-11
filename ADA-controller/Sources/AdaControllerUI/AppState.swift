@@ -51,7 +51,7 @@ public final class AppState: ObservableObject {
     /// 内存中的结构化日志（LogsSheet 展示）。
     @Published public private(set) var logs: [LogEntry] = []
 
-    /// relay 与直连机器的合并状态：各自按配置顺序，relay 在前。
+    /// relay（含自动发现）与直连机器的合并状态：直连机器优先于同名 relay 行。
     /// 尚无快照时按配置清单展示「未知」。
     public var machines: [MachineStatus] {
         let relay = snapshot?.machines ?? config.machines.map {
@@ -61,12 +61,18 @@ public final class AppState: ObservableObject {
             directStatuses.first(where: { $0.name == machine.name })
                 ?? MachineStatus(name: machine.name, state: .unknown, channels: 0)
         }
-        return relay + direct
+        return MachineMerge.merging(relay: relay, direct: direct)
     }
 
     /// 该机器名是否来自直连配置。
     public func isDirectMachine(_ name: String) -> Bool {
         config.directMachines.contains { $0.name == name }
+    }
+
+    /// 该机器名是否为自动发现（且不属于手工配置/直连）的在线机器。
+    public func isDiscoveredMachine(_ name: String) -> Bool {
+        guard let names = snapshot?.discoveredNames, names.contains(name) else { return false }
+        return !config.machines.contains(name) && !isDirectMachine(name)
     }
 
     /// 会话控制器（视图直接观察它的 messages/streaming/state 等状态）。
@@ -101,6 +107,10 @@ public final class AppState: ObservableObject {
     private var hasShutDown = false
     /// 记录「上次快照的 relay 状态」，用于只在状态切换时写日志。
     private var lastRelayState: RelayState?
+    /// 记录「上次发现错误」，用于只在变化时写日志（避免每轮刷屏）。
+    private var lastDiscoveryError: String?
+    /// 记录「上次发现数量」，用于只在数量变化时写日志。
+    private var lastDiscoveredCount: Int?
     /// 正在删除中的会话 id：阻止删除等待期间再次打开/发送到该会话。
     private var deletingSessionIDs: Set<UUID> = []
 
@@ -207,7 +217,7 @@ public final class AppState: ObservableObject {
     /// 发起新建会话：已配置机器时先让用户选择绑定主机；未配置机器时直接创建本机会话。
     /// - Parameter prefill: 新建后一次性填入输入框的文本（空态示例使用）。
     public func requestNewChat(prefill: String? = nil) {
-        if config.machines.isEmpty && config.directMachines.isEmpty {
+        if machines.isEmpty {
             pendingComposerPrefill = prefill
             createNewChat(boundMachines: [])
         } else {
@@ -1131,7 +1141,8 @@ public final class AppState: ObservableObject {
         let service = RelayMonitorService(
             configuration: RelayMonitorService.Configuration(relayURL: url,
                                                             token: token,
-                                                            machines: config.machines))
+                                                            machines: config.machines),
+            discovery: RelayMachineDiscovery(relayURL: url, token: token))
         monitor = service
         monitorTask = Task { [weak self] in
             let snapshots = service.snapshots()
@@ -1171,6 +1182,17 @@ public final class AppState: ObservableObject {
                 text += "（\(error)）"
             }
             log(.info, "relay", text)
+        }
+        if lastDiscoveryError != snapshot.discoveryError {
+            lastDiscoveryError = snapshot.discoveryError
+            if let error = snapshot.discoveryError {
+                log(.warn, "relay", "自动发现失败：\(error)")
+            }
+        }
+        let discoveredCount = snapshot.discoveredNames.count
+        if lastDiscoveredCount != discoveredCount {
+            lastDiscoveredCount = discoveredCount
+            log(.info, "relay", "自动发现 \(discoveredCount) 台在线被控机")
         }
     }
 

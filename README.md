@@ -279,7 +279,7 @@ AdaLocal（AI 工具经 MCP 使用）：
 }
 ```
 
-ADA-controller：打开 App，在设置中填入 relay 地址与 client token，添加机器路由名即可对话。
+ADA-controller：打开 App，在设置中填入 relay 地址与 client token；relay 上在线的被控机会自动出现在侧栏与新建会话的主机选择中，也可手工添加机器路由名。
 
 ### 4. 管理员令牌轮换与邮件找回（可选）
 

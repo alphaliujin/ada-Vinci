@@ -29,11 +29,11 @@ struct NewChatSheet: View {
     }
 
     private var options: [MachineOption] {
-        MachineNames.normalized(appState.config.machines).map {
-            MachineOption(name: $0, directID: nil)
-        } + appState.config.directMachines.map {
-            MachineOption(name: $0.name.trimmingCharacters(in: .whitespacesAndNewlines),
-                          directID: $0.id)
+        var seen = Set<String>()
+        return appState.machines.compactMap { status in
+            guard seen.insert(status.name).inserted else { return nil }
+            let direct = appState.config.directMachines.first { $0.name == status.name }
+            return MachineOption(name: status.name, directID: direct?.id)
         }
     }
 

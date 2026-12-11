@@ -210,6 +210,14 @@ struct SidebarView: View {
                     .padding(.vertical, 1)
                     .background(.quaternary, in: Capsule())
             }
+            if appState.isDiscoveredMachine(row.name) {
+                Text("自动")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(.quaternary, in: Capsule())
+            }
             Spacer()
             if row.channels > 0 {
                 Text("\(row.channels) 通道")
@@ -232,9 +240,11 @@ struct SidebarView: View {
             Button("重新连接") {
                 appState.reconnectMachine(named: row.name)
             }
-            Divider()
-            Button("删除机器…", role: .destructive) {
-                alert = .confirmDelete(row.name)
+            if !appState.isDiscoveredMachine(row.name) {
+                Divider()
+                Button("删除机器…", role: .destructive) {
+                    alert = .confirmDelete(row.name)
+                }
             }
         }
         .accessibilityElement(children: .combine)

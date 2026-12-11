@@ -143,6 +143,8 @@ swift scripts/make-icon.swift
    machine token）。导入结果先填入草稿，点「保存」后才持久化。
 4. **机器清单**：保存后监控会每 15 秒主动探活；⌘R 可立即刷新。路由名必须与
    agent 上报的主机名一致，否则会显示离线。
+   **自动发现**：relay 上在线的被控机会被自动列出（侧栏带「自动」标签，可直接
+   用于新建会话），无需手工加入机器清单；手工配置的机器即使离线也会保留显示。
 5. **Claude CLI**：设置 → 一般里点「自动检测」定位 `claude`（搜索 PATH、常见安装
    路径、登录 shell）；也可填写显式路径。「检查登录状态」运行 `claude auth status`。
    未登录时可在终端运行 `claude` 完成登录，或在设置 → 高级里配置
@@ -412,7 +414,7 @@ Developer ID 签名 + 公证。
 - **宿主协议依赖 CLI 版本**：会话依赖 Claude Code 的 stream-json / stdio 控制协议
   （设计阶段按 CLI 2.1.296 实测）。CLI 升级若改变协议，应用可能无法解析事件或
   控制请求，此时可降级 CLI 或等待适配。
-- 不做机器自动发现（使用配置的机器清单 + 主动探活）；不上架 Mac App Store，
+- 不做跨 relay 的机器发现（只发现当前 relay 上在线的被控机）；不上架 Mac App Store，
   不使用 App Sandbox（需要 spawn 子进程与任意网络访问）。
 - **直连仅支持 Linux/macOS**：Windows OpenSSH 会在连接测试阶段报「暂不支持」。
 - **写入类直连工具需要 App 在场**：exec、写入/编辑/删除与结束进程都要在 App 内
