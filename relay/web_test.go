@@ -45,8 +45,9 @@ func TestWebNsfocusTheme(t *testing.T) {
 		`id="machineTokensSection"`, `id="mailSection"`, `id="loginForm"`,
 		`id="tokens"`, `id="tokensGrid"`, `<h1 class="nav-title">`,
 		`$("statMachines").textContent`, `$("statClients").textContent`,
-		`data-view="overview"`, `data-view="agents"`, `data-view="mail"`,
-		`href="#/agents"`, `id="view-overview"`, `id="view-tokens"`,
+		`data-view="overview"`, `data-view="connections"`, `data-view="mail"`,
+		`href="#/connections"`, `id="view-overview"`, `id="view-tokens"`,
+		`连接清单`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("页面缺少 %q", want)
@@ -62,8 +63,8 @@ func TestWebNsfocusTheme(t *testing.T) {
 func TestWebPageRouting(t *testing.T) {
 	body := string(indexHTML)
 	for _, want := range []string{
-		`class="view"`, `id="view-agents"`, `id="view-controllers"`, `id="view-mail"`,
-		`data-view="controllers"`, `data-view="tokens"`,
+		`class="view"`, `id="view-connections"`, `id="view-mail"`,
+		`data-view="tokens"`, `id="agents"`, `id="controllers"`,
 		`function showView(`, `addEventListener("hashchange"`, `aria-current`,
 	} {
 		if !strings.Contains(body, want) {

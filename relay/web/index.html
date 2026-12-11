@@ -164,8 +164,7 @@ label { display: flex; flex-direction: column; gap: 4px; font-size: 14px; color:
   <h1 class="nav-title">ada-relay</h1>
   <nav class="nav-menu">
     <a class="active" href="#/overview" data-view="overview" aria-current="page">概览</a>
-    <a href="#/agents" data-view="agents">被控端</a>
-    <a href="#/controllers" data-view="controllers">控制端</a>
+    <a href="#/connections" data-view="connections">连接清单</a>
     <a href="#/tokens" data-view="tokens">令牌</a>
     <a href="#/mail" data-view="mail">邮件设置</a>
   </nav>
@@ -179,13 +178,12 @@ label { display: flex; flex-direction: column; gap: 4px; font-size: 14px; color:
       <div class="stat-card"><div class="stat-value" id="statClients">0</div><div class="stat-label">控制端在线</div></div>
     </section>
   </section>
-  <section class="view" id="view-agents" data-view="agents" hidden>
+  <section class="view" id="view-connections" data-view="connections" hidden>
+    <h2 class="view-title">连接清单</h2>
     <section class="card" id="agents">
       <div class="card-head"><h2>被控（agents）</h2></div>
       <div class="card-body"><div class="table-wrap" id="machines"></div></div>
     </section>
-  </section>
-  <section class="view" id="view-controllers" data-view="controllers" hidden>
     <section class="card" id="controllers">
       <div class="card-head"><h2>控制端（Controller）</h2></div>
       <div class="card-body"><div class="table-wrap" id="clients"></div></div>
@@ -618,10 +616,13 @@ $("rotateToken").addEventListener("click", async () => {
   }
 });
 
-const viewNames = ["overview", "agents", "controllers", "tokens", "mail"];
+const viewNames = ["overview", "connections", "tokens", "mail"];
+const viewAliases = { agents: "connections", controllers: "connections" };
 function currentView() {
   const m = location.hash.match(/^#\/([a-z]+)$/);
-  return m && viewNames.includes(m[1]) ? m[1] : "overview";
+  if (!m) return "overview";
+  const name = viewAliases[m[1]] || m[1];
+  return viewNames.includes(name) ? name : "overview";
 }
 function showView(name) {
   if (!viewNames.includes(name)) name = "overview";
