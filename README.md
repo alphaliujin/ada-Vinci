@@ -142,7 +142,8 @@ ada-vinci/
 - 管理面 `admin_listen`（默认 `127.0.0.1:8080`）提供列表/kick + SSE；公网 443 上复用列表 API 与仪表盘（登录 cookie 会话），并开放控制端令牌管理，踢人仍仅限本机。
 - 管理员令牌二选一：`auth.admin_token`（静态，不支持轮换）或 `auth.admin_token_file`
   （独立文件 0600，缺失时自动生成，轮换接口原子更新）；`mail:` 段启用邮件找回
-  （465 隐式 TLS / 587 STARTTLS、密码文件 0600），详见「快速上手」第 4 步。
+  （SMTP 主机/端口/账号/密码/发件/收件均可在仪表盘配置，存 `settings_file` 0600），
+  详见「快速上手」第 4 步。
 
 ### agent/ —— 远端 agent
 
@@ -275,20 +276,23 @@ ADA-controller：打开 App，在设置中填入 relay 地址与 client token，
 - `auth.admin_token_file`：独立文件保存令牌（0600）；文件缺失时 relay 自动生成，
   登录页轮换接口会原子更新它，重启后仍是新值。
 
-启用邮件找回需配置 `mail:` 段（整段缺省即未启用；一旦填写任一字段，则全部必填，
-且必须使用 `auth.admin_token_file`）：
+启用邮件找回需配置 `mail:` 段（整段缺省即未启用；一旦填写任一字段，
+`mail.settings_file` 必填，且必须使用 `auth.admin_token_file`）。其余 SMTP 字段
+都是**初始值/兜底**：仪表盘保存后以 `settings_file` 为准（逐字段回退，文件缺某
+字段时才用这里的值）；`password_file` 可省略。部署也可以只保留 `settings_file`
+（其余字段全留空），或保留现有配置作为初始值。
 
 ```yaml
 auth:
   admin_token_file: /var/lib/ada-relay/admin-token   # 与 admin_token 二选一
 mail:
-  smtp_host: mail.example.com
+  settings_file: /var/lib/ada-relay/mail-settings.json   # 启用邮件管理的持久化文件（0600 JSON）
+  smtp_host: mail.example.com        # 以下均为初始值/兜底，可在仪表盘覆盖
   smtp_port: 465                     # 465 隐式 TLS；587 STARTTLS
   username: relay@example.com
-  password_file: /etc/ada-relay/smtp-password   # 0600，权限过宽会拒绝启动
-  settings_file: /var/lib/ada-relay/mail-settings.json   # Web 修改 from/to 的持久化文件（0600 JSON）
+  password_file: /etc/ada-relay/smtp-password   # 可选；0600，权限过宽会拒绝启动
   from: relay@example.com            # 初始发件地址；settings 文件缺失时使用
-  to: admin@example.com              # 初始收件地址；新 token 只发往这个预设地址
+  to: admin@example.com              # 初始收件地址；新 token 只发往已保存的预设地址
 ```
 
 公网仪表盘登录页的「生成新 token 并发送到邮箱」按钮：
@@ -301,9 +305,16 @@ mail:
   计数在内存中，重启清零）。
 - 邮件未配置时接口返回 503，按钮提示「邮件未配置」，不影响既有登录。
 
-登录后仪表盘会显示「邮件设置」区域（未启用 `mail:` 时显示「邮件未配置」并禁用）：
-发件/收件地址可直接修改，保存后立即原子写入 `settings_file`，下一次轮换即发往新地址，
-重启后仍生效。**修改地址需要管理员登录**（admin cookie 或 Bearer token）；
+登录后仪表盘会显示「邮件设置」区域（未启用 `mail:` 或 `settings_file` 缺失时显示
+「邮件未配置」并禁用）：可配置 SMTP 主机、端口（465/587）、账号、密码、发件与收件
+地址，保存后**立即热替换发信器**，下一次轮换/测试即生效，重启后仍保留。保存会原子
+写入 `settings_file`（0600）。**密码只写不读回**：接口只返回是否已设置
+（`password_set`），页面不回显明文，密码框留空保存表示保持原密码。配置补全后
+「发送测试邮件」按钮可用，会向已保存的 `to` 发送一封固定内容的测试邮件，用于当场
+验证 SMTP；收件地址固定为已保存值，调用方不能指定。**注意**：首次在仪表盘保存时，
+会把当前生效的密码（包括从 `password_file` 读到的）一并写入 0600 的
+`settings_file`；此后文件中的密码优先，`password_file` 仅在文件中没有密码时才回退读取。
+**修改配置需要管理员登录**（admin cookie 或 Bearer token）；
 **发件地址必须与 `mail.username` 的 SMTP 账号匹配**，否则可能被发信服务器拒绝，
 或被收件方判为伪造。轮换请求本身不能指定地址，只能使用这里保存的预设值。
 

@@ -25,15 +25,21 @@ auth:
     web-server: "REPLACE_openssl_rand_hex_32"
     dev-mac: "REPLACE_openssl_rand_hex_32"
 
-# mail：管理员令牌轮换的邮件通知。整段缺省即未启用（轮换接口返回 503）；
-# 一旦填写任一字段，下列字段全部必填，且 auth.admin_token_file 必须配置。
-# from/to 是初始值；登录仪表盘可修改，修改结果存入 settings_file（0600 JSON）。
+# mail：管理员令牌轮换的邮件通知与仪表盘「邮件设置」。整段缺省即未启用
+# （轮换/测试接口返回 503）。一旦填写任一字段，settings_file 必填，
+# 且 auth 必须使用 admin_token_file（轮换后的令牌写入其中）。
+# 下列 SMTP 字段都是初始值/兜底：仪表盘保存后以 settings_file 为准
+# （逐字段回退，文件缺某字段时才用这里的值）。部署可以只保留 settings_file，
+# 其余字段全留空；也可以保留现有配置作为初始值。
+# password_file 可省略：密码可在仪表盘填写并存进 settings_file（只写不读回，
+# 留空保持不变）。首次在仪表盘保存时，会把当前生效的密码（含从 password_file
+# 读到的）一并写入 0600 的 settings_file。
 # mail:
+#   settings_file: /var/lib/ada-relay/mail-settings.json   # 启用邮件管理（0600 JSON）
 #   smtp_host: mail.example.com
 #   smtp_port: 465          # 465 隐式 TLS；587 STARTTLS
 #   username: user
 #   password_file: /etc/ada-relay/smtp-password
-#   settings_file: /var/lib/ada-relay/mail-settings.json   # Web 保存的 from/to
 #   from: relay@example.com   # 发件地址须与 SMTP 账号匹配
 #   to: admin@example.com
 
