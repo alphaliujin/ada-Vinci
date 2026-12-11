@@ -85,7 +85,9 @@ func TestAdminTokenLifecycle(t *testing.T) {
 	if err := json.Unmarshal(body, &created); err != nil {
 		t.Fatalf("创建响应: %v（%s）", err, body)
 	}
-	if len(created.Token) != appTokenHexLen || created.ID == "" || created.Label != "我的 Mac" {
+	if !strings.HasPrefix(created.Token, appTokenPrefix) ||
+		len(created.Token) != len(appTokenPrefix)+appTokenHexLen ||
+		created.ID == "" || created.Label != "我的 Mac" {
 		t.Fatalf("创建响应不完整: %+v", created)
 	}
 

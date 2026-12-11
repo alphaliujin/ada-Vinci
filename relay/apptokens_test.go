@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,8 +26,8 @@ func TestAppTokenCreateAuthenticateDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if len(token) != appTokenHexLen {
-		t.Fatalf("token 长度 = %d, want %d", len(token), appTokenHexLen)
+	if !strings.HasPrefix(token, appTokenPrefix) || len(token) != len(appTokenPrefix)+appTokenHexLen {
+		t.Fatalf("token = %q，want %s 前缀 + %d 位十六进制", token, appTokenPrefix, appTokenHexLen)
 	}
 	if entry.Label != "我的 Mac" || entry.ID == "" {
 		t.Fatalf("entry 不完整: %+v", entry)
@@ -143,5 +144,27 @@ func TestAppTokenAuthenticatePersistFailureStillAccepts(t *testing.T) {
 	}
 	if saveErr == nil {
 		t.Skip("当前环境仍可写入（可能以 root 运行），跳过")
+	}
+}
+
+func TestAppTokenRejectsUnprefixed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app-tokens.json")
+	legacy := "legacy-unprefixed-token"
+	content := fmt.Sprintf(`{"version":1,"tokens":[{"id":"x","label":"old","hash":%q,"created_at":"2026-12-10T00:00:00Z","use_count":0}]}`, hashToken(legacy))
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := loadAppTokenStore(path)
+	if err != nil {
+		t.Fatalf("loadAppTokenStore: %v", err)
+	}
+	if used, err := store.authenticate(legacy); used || err != nil {
+		t.Fatalf("无前缀旧 token 必须失效: used=%v err=%v", used, err)
+	}
+	if used, _ := store.authenticate("C-" + legacy); used {
+		t.Fatal("加了前缀但摘要不同的 token 不应命中")
 	}
 }
