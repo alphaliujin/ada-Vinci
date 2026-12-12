@@ -179,6 +179,28 @@ final class DirectActionContractTests: XCTestCase {
         XCTAssertEqual(json["eof"] as? Bool, true)
     }
 
+    func testFileReadRejectsOverflowingOffsetWithoutDispatch() async throws {
+        let fixture = makeFixture(results: [])
+        do {
+            _ = try await perform(fixture, tool: "file_read", arguments: [
+                "path": "/tmp/x", "offset": Int64.max,
+            ])
+            XCTFail("offset=Int64.max 必须拒绝")
+        } catch let DirectToolError.invalidArguments(message) {
+            XCTAssertTrue(message.contains("offset"), message)
+        }
+        XCTAssertEqual(fixture.runner.calls.count, 1, "只允许平台探测，不得派发读取")
+    }
+
+    func testFileReadEOFHandlesOffsetNearInt64Max() async throws {
+        let content = Data("ab".utf8).base64EncodedString()
+        let fixture = makeFixture(results: [ok("__ADA_SIZE__5\n\(content)\n")])
+        let json = try await perform(fixture, tool: "file_read", arguments: [
+            "path": "/tmp/x", "offset": Int64.max - 1,
+        ])
+        XCTAssertEqual(json["eof"] as? Bool, true)
+    }
+
     func testFileWriteSendsBytesAndAppliesModeOnlyForNewFile() async throws {
         let fixture = makeFixture(results: [ok()])
         let payload = Data("hello".utf8)
@@ -335,6 +357,16 @@ final class DirectActionContractTests: XCTestCase {
         XCTAssertEqual(processes[1]["pid"] as? Int, 42)
         XCTAssertEqual(processes[1]["name"] as? String, "my proc")
         XCTAssertEqual(processes[1]["memBytes"] as? Int64, 2_048 * 1024)
+    }
+
+    func testProcessListSkipsOverflowingRSS() async throws {
+        let fixture = makeFixture(results: [ok(
+            "1 huge 0.0 9223372036854775807\n2 ok 0.0 1024\n")])
+        let json = try await perform(fixture, tool: "process_list", arguments: [:])
+        let processes = try XCTUnwrap(json["processes"] as? [[String: Any]])
+        XCTAssertEqual(processes.count, 1)
+        XCTAssertEqual(processes[0]["pid"] as? Int, 2)
+        XCTAssertEqual(processes[0]["memBytes"] as? Int64, 1024 * 1024)
     }
 
     func testProcessKillRejectsNonPositivePIDWithoutSSH() async throws {

@@ -454,6 +454,34 @@ final class ClaudeProcessServiceTests: XCTestCase {
 
     // MARK: - LineSplitter
 
+    /// stop(expectedSession:) 只停止 start 返回的那个会话；旧 begin 的迟到
+    /// 收尾不能误停已经启动的新会话。
+    func testStopWithStaleSessionTokenDoesNotStopNewSession() async throws {
+        let script = try makeScript("""
+        echo '{"type":"system","subtype":"init","session_id":"sess-1"}'
+        IFS= read -r line
+        """)
+        let service = ClaudeProcessService(prompting: FakePrompter())
+
+        let firstRecorder = EventRecorder()
+        let firstStart = await service.start(makeSpec(script: script),
+                                             onEvent: { firstRecorder.record($0) })
+        let firstToken = try XCTUnwrap(firstStart)
+        try await withTimeout(.seconds(5)) { await service.stop() }
+
+        let secondRecorder = EventRecorder()
+        let secondStart = await service.start(makeSpec(script: script),
+                                              onEvent: { secondRecorder.record($0) })
+        let secondToken = try XCTUnwrap(secondStart)
+        XCTAssertNotEqual(firstToken, secondToken)
+
+        await service.stop(expectedSession: firstToken)
+        let state = await service.state
+        XCTAssertEqual(state, .running, "旧 token 的 stop 不得停掉新会话")
+
+        try await withTimeout(.seconds(5)) { await service.stop() }
+    }
+
     /// 跨块切行：残余留在内部，完整行按序返回。
     func testLineSplitterSplitsAcrossChunks() {
         var splitter = LineSplitter()

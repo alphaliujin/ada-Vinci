@@ -149,10 +149,11 @@ swift scripts/make-icon.swift
    路径、登录 shell）；也可填写显式路径。「检查登录状态」运行 `claude auth status`。
    未登录时可在终端运行 `claude` 完成登录，或在设置 → 高级里配置
    `ANTHROPIC_API_KEY` 等环境变量（值只进钥匙串，`config.json` 仅记录键名）。
-6. **权限**：控制端调用 Claude CLI **固定使用 `bypassPermissions`**：本机工具
-   全部自动放行、不再弹出确认；直连机器的读取类工具也直接执行，执行/写入/删除
-   类操作仍会在 App 内逐次确认，不受此模式影响。请仅在受控环境中使用。默认继承
-   `~/.claude` 用户配置，详见「安全模型」。
+6. **权限**：控制端默认使用 `bypassPermissions`：本机工具全部自动放行、不再
+   弹出确认；直连机器的读取类工具也直接执行，执行/写入/删除类操作仍会在 App 内
+   逐次确认。高级设置开启「远程工具调用需逐次确认」后改用 `manual`，`mcp__ada__*`
+   远程工具会经 stdio 控制通道弹出权限确认（本机工具也按 CLI 权限规则询问）。
+   请仅在受控环境中使用。默认继承 `~/.claude` 用户配置，详见「安全模型」。
 7. **智能体**：设置 → 智能体 选择后台 Claude 使用的自定义 agent。列表扫描
    `~/.claude/agents` 与工作区 `.claude/agents` 下的 `.md` 定义（只读取
    frontmatter 的 name/description，同名时工作区优先）；保存后以
@@ -349,6 +350,9 @@ Developer ID 签名 + 公证。
   供随包 helper 连接 relay 使用，绝不进入日志、界面明文或 `config.json`。
 - **文件权限收紧**：应用数据目录 0700；`config.json`、会话转录、MCP/helper 配置
   均为 0600。`config.json` 若被放宽权限，加载会拒绝并提示 `chmod 600`。
+- **直连审批通道**：会话级 Unix socket 位于 `/tmp`、权限 0600；服务端在 accept 后
+  校验对端代码签名，只接受与本进程同一 Team ID 的随包 helper。无签名/ad-hoc
+  开发构建没有 Team ID，此时退回 socket 文件权限边界，请仅在受控环境使用。
 - **日志全局掩码**：日志、导出与 `logs.ndjson` 在入缓冲前经 `SecretMasker` 掩码，
   密钥不会以明文出现；helper 的错误消息与日志也从不包含 token。
 - **fail closed 的权限**：权限询问超时（60 秒）、会话结束、请求撤回、未知

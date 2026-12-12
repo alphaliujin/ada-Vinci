@@ -34,4 +34,21 @@ final class ProcessSSHExecutorTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(started), 2.5,
                           "取消后应在宽限期内终止进程，而不是等它自然退出")
     }
+
+    func testTimeoutDoesNotCrashWhenProcessMustBeKilled() async throws {
+        let executor = ProcessSSHExecutor()
+        // 忽略 SIGTERM，强制走 SIGKILL 兜底；随后读取终止状态不能崩溃。
+        let result = try await executor.run(
+            executable: URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", "trap '' TERM; exec /bin/sleep 5"],
+            environment: ["HOME": NSHomeDirectory(), "PATH": "/bin:/usr/bin"],
+            passwordFIFO: nil,
+            password: nil,
+            stdin: nil,
+            timeout: .milliseconds(100),
+            onStdout: nil,
+            onStderr: nil,
+            maxCollectedBytes: nil)
+        XCTAssertTrue(result.timedOut)
+    }
 }

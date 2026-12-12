@@ -67,3 +67,65 @@ final class AppStateDiscoveryTests: XCTestCase {
                       "没有配置与直连机器时，停止监控后列表应为空")
     }
 }
+
+/// 设置草稿与外部配置变更的合并语义：只有用户实际编辑过的字段才能覆盖
+/// 保存瞬间的最新配置，避免设置窗口开着时侧栏导入的 relay/机器被回滚。
+final class SettingsDraftMergeTests: XCTestCase {
+    private func makeConfig() -> AppConfig {
+        var config = AppConfig()
+        config.relayURL = "wss://old.example"
+        config.machines = ["m1"]
+        return config
+    }
+
+    func testUnchangedDraftPreservesExternalImport() {
+        let old = makeConfig()
+        let draft = SettingsDraft(config: old, tokenPresent: true, environmentValues: [:])
+
+        var current = old
+        current.relayURL = "wss://imported.example"
+        current.machines = ["m2"]
+
+        let merged = draft.makeConfig(preserving: current)
+        XCTAssertEqual(merged.relayURL, "wss://imported.example")
+        XCTAssertEqual(merged.machines, ["m2"])
+    }
+
+    func testEditedDraftWinsOverExternalImport() {
+        let old = makeConfig()
+        var draft = SettingsDraft(config: old, tokenPresent: true, environmentValues: [:])
+        draft.relayURL = "wss://edited.example"
+
+        var current = old
+        current.relayURL = "wss://imported.example"
+
+        let merged = draft.makeConfig(preserving: current)
+        XCTAssertEqual(merged.relayURL, "wss://edited.example")
+        XCTAssertEqual(merged.machines, ["m1"], "未编辑的机器清单保留旧值")
+    }
+
+    func testRemoteApprovalToggleSetsPermissionMode() {
+        var old = makeConfig()
+        old.remoteToolsRequireApproval = false
+        var draft = SettingsDraft(config: old, tokenPresent: true, environmentValues: [:])
+        draft.remoteToolsRequireApproval = true
+
+        let merged = draft.makeConfig(preserving: old)
+        XCTAssertTrue(merged.remoteToolsRequireApproval)
+        XCTAssertEqual(merged.permissionMode, .ask)
+    }
+
+    func testCommitAfterSaveAdoptsMergedConfigAsNewBaseline() {
+        let old = makeConfig()
+        var draft = SettingsDraft(config: old, tokenPresent: true, environmentValues: [:])
+
+        var current = old
+        current.relayURL = "wss://imported.example"
+        let merged = draft.makeConfig(preserving: current)
+        draft.commitAfterSave(tokenSaved: false, savedConfig: merged)
+
+        // 第二次保存不能把第一次保存时保留的导入值再回滚掉。
+        let second = draft.makeConfig(preserving: merged)
+        XCTAssertEqual(second.relayURL, "wss://imported.example")
+    }
+}

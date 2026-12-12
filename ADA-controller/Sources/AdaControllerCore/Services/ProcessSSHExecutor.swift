@@ -105,7 +105,16 @@ public struct ProcessSSHExecutor: SSHProcessRunning {
         stdoutPipe.fileHandleForReading.readabilityHandler = nil
         stderrPipe.fileHandleForReading.readabilityHandler = nil
 
-        return SSHProcessResult(exitCode: process.terminationStatus,
+        // SIGKILL 后进程可能尚未被 Foundation 回收，此时 reading
+        // terminationStatus 会抛 NSInvalidArgumentException；有界等它退出，
+        // 仍未退出就用 -1 作为未知退出码（timedOut 已经标记）。
+        let exitCode: Int32
+        if process.isRunning {
+            exitCode = -1
+        } else {
+            exitCode = process.terminationStatus
+        }
+        return SSHProcessResult(exitCode: exitCode,
                                 stdout: stdout.data,
                                 stderr: stderr.data,
                                 timedOut: outcome == .timedOut,
@@ -147,6 +156,12 @@ public struct ProcessSSHExecutor: SSHProcessRunning {
         }
         if process.isRunning {
             kill(process.processIdentifier, SIGKILL)
+            // 给 Foundation 的 Process 状态更新留出有界时间；调用方随后读取
+            // isRunning/terminationStatus，不能依赖 SIGKILL 后立即已回收。
+            let killDeadline = ContinuousClock.now.advanced(by: .seconds(1))
+            while process.isRunning, ContinuousClock.now < killDeadline {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
         }
     }
 

@@ -97,7 +97,7 @@ struct AdvancedSettingsTab: View {
             VStack(alignment: .leading, spacing: 8) {
                 Toggle("远程工具调用需逐次确认", isOn: $draft.remoteToolsRequireApproval)
                 Text(draft.remoteToolsRequireApproval
-                     ? "每次 mcp__ada__* 远程工具调用都会弹出权限确认：更安全但更慢。"
+                     ? "每次 mcp__ada__* 远程工具调用都会弹出权限确认（本机工具也按 CLI 权限规则询问）：更安全但更慢。"
                      : "远程工具默认自动放行（推荐）：控制端可直接在被控机器上执行操作。")
                     .font(.caption)
                     .foregroundStyle(draft.remoteToolsRequireApproval

@@ -84,6 +84,10 @@ public final class ChatController: ObservableObject {
     private var saveTask: Task<Void, Never>?
     /// 会话代际：每次 begin 递增，旧会话的迟到事件据此丢弃。
     private var generation = 0
+    /// 应用退出已开始：此后任何 begin 都必须直接放弃，避免退出后再拉起子进程。
+    private var shutdownRequested = false
+    /// 当前 ClaudeProcessService 会话令牌；shutdown 只停止这个会话。
+    private var serviceSessionToken: Int?
     /// 最近一次 begin 请求的目标会话 id（在首个 await 之前同步写入）。
     /// AppState 删除会话时据此判断控制器是否正为被删会话启动，
     /// 避免误伤「正在切换到另一个会话」的在途 begin。
@@ -135,6 +139,8 @@ public final class ChatController: ObservableObject {
     /// 本机会话写空 MCP 配置且不启动 helper；绑定会话的 helper 只接受会话绑定列表。
     /// 任一准备步骤失败都以 `.failed(可操作文案)` 收尾，不启动进程、不崩溃。
     public func begin(session: ChatSession, config: AppConfig, token: String) async {
+        // 退出已开始：即使 begin Task 在 shutdown 之后才被调度，也不得再启动进程。
+        guard !shutdownRequested else { return }
         // 0. 先递增代际：此后旧进程的任何迟到事件都会被本轮 begin 丢弃。
         generation += 1
         let currentGeneration = generation
@@ -343,12 +349,13 @@ public final class ChatController: ObservableObject {
         }
 
         // 9. 组装启动参数；新会话使用全新 CLI session id，恢复会话语义优先 --resume。
+        // “远程工具逐次确认”开启时改用 manual：CLI 不为 mcp__ada__* 预先放行，
+        // 而是通过 stdio 控制通道发 can_use_tool；默认仍用 bypass。
+        let permissionMode: PermissionMode = config.remoteToolsRequireApproval ? .ask : .bypass
         let options = ClaudeLaunchOptions(
             binary: binary,
             mcpConfigPath: mcpConfigURL.path,
-            // 需求：控制端调用 Claude CLI 一律使用 bypassPermissions。
-            // 直连机器的工具调用仍由 App 内的审批通道逐次确认，不受此项影响。
-            permissionMode: .bypass,
+            permissionMode: permissionMode,
             remoteToolsRequireApproval: config.remoteToolsRequireApproval,
             inheritUserSettings: config.inheritUserSettings,
             model: config.model,
@@ -369,7 +376,7 @@ public final class ChatController: ObservableObject {
             : "绑定 " + boundMachines.joined(separator: "、")
         log(.info, "claude",
             "启动会话 \(session.id.uuidString.lowercased())：\(binary.path)"
-            + "（权限模式 bypassPermissions（固定），\(bindingText)，"
+            + "（权限模式 \(permissionMode.cliValue)，\(bindingText)，"
             + (session.claudeSessionID == nil ? "新会话" : "恢复会话") + "）")
 
         // 10. 建立事件桥并启动进程。
@@ -393,7 +400,14 @@ public final class ChatController: ObservableObject {
             continuation.finish()
             return
         }
-        await service.start(spec, onEvent: sink)
+        guard let serviceSession = await service.start(spec, onEvent: sink) else { return }
+        if generation == currentGeneration {
+            serviceSessionToken = serviceSession
+        } else {
+            // start 期间可能又有新的 begin 或应用退出：只停止本次启动的会话，
+            // 不能误停 token 已经变化的新会话。
+            await service.stop(expectedSession: serviceSession)
+        }
     }
 
     // MARK: - 输入与会话控制
@@ -595,13 +609,20 @@ public final class ChatController: ObservableObject {
 
     /// 结束当前会话：取消防抖任务 → 立即落盘 → 停止子进程（有界等待）。
     /// 未启动过时是安全空操作。
-    public func shutdown() async {
+    /// - Parameter invalidateStartup: 为 true 时递增代际，使仍在准备阶段的
+    ///   begin 作废（应用退出用）；普通会话切换由 begin 自己递增代际。
+    public func shutdown(invalidateStartup: Bool = false) async {
+        if invalidateStartup {
+            shutdownRequested = true
+            generation += 1
+        }
         await stopDirectApproval()
         saveTask?.cancel()
         saveTask = nil
         persistNow()
         let hadSession = activeSession != nil
-        await service.stop()
+        let token = serviceSessionToken
+        await service.stop(expectedSession: token)
         // 进程已停止：关闭事件桥，避免消费者任务悬挂。
         eventContinuation?.finish()
         eventContinuation = nil

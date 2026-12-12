@@ -2,7 +2,9 @@
 // 直连操作的本机审批通道：helper 只能提交申请并等待 App 的用户批准。
 //
 // 设计：
-// - Unix domain socket（会话级路径，目录 0700），不开任何网络监听；
+// - Unix domain socket（会话级路径，socket 0600；/tmp 为系统共享目录），
+//   不开任何网络监听；连接建立后校验对端代码签名，只接受同一 Team ID 的进程
+//   （随包 ada-mcp helper）；无签名/ad-hoc 开发构建退回文件权限边界；
 // - 单行 JSON 请求/响应；请求包含机器 UUID、工具名与完整参数；
 // - App 侧 DirectActionServer 校验会话绑定与机器 UUID，交给 DirectActionApproval，
 //   用户批准后才调用注入的执行器（真实 SSH 执行在 App 进程内）；
@@ -11,6 +13,7 @@
 
 import Darwin
 import Foundation
+import Security
 
 /// App 侧执行器：只接受已批准的操作。
 public protocol DirectActionExecuting: Sendable {
@@ -157,7 +160,11 @@ public actor DirectActionServer {
             close(fd)
             throw DirectChannelError.socket("审批通道 bind 失败：\(String(cString: strerror(errno)))")
         }
-        chmod(socketPath, 0o600)
+        guard chmod(socketPath, 0o600) == 0 else {
+            close(fd)
+            unlink(socketPath)
+            throw DirectChannelError.socket("审批通道权限设置失败：\(String(cString: strerror(errno)))")
+        }
         guard listen(fd, 4) == 0 else {
             close(fd)
             throw DirectChannelError.socket("审批通道 listen 失败")
@@ -193,6 +200,45 @@ public actor DirectActionServer {
 
     // MARK: - 连接处理
 
+    /// 只接受与本进程同 Team ID 的代码签名对端（随包 ada-mcp helper）。
+    /// 无签名/ad-hoc 开发构建没有 Team ID，此时退回 socket 0600 的文件权限边界。
+    private static func isTrustedPeer(fd: Int32) -> Bool {
+        var pid: pid_t = 0
+        var length = socklen_t(MemoryLayout<pid_t>.size)
+        guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &length) == 0, pid > 0 else {
+            return false
+        }
+        guard let ownTeam = teamIdentifier(forPID: getpid()) else {
+            return true
+        }
+        guard let peerTeam = teamIdentifier(forPID: pid) else {
+            return false
+        }
+        return peerTeam == ownTeam
+    }
+
+    /// 读取指定进程的 Team ID；未签名/ad-hoc 进程返回 nil。
+    private static func teamIdentifier(forPID pid: pid_t) -> String? {
+        var code: SecCode?
+        let attributes = [kSecGuestAttributePid as String: pid] as CFDictionary
+        guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &code) == errSecSuccess,
+              let code else {
+            return nil
+        }
+        var staticCode: SecStaticCode?
+        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess,
+              let staticCode else {
+            return nil
+        }
+        var information: CFDictionary?
+        guard SecCodeCopySigningInformation(
+            staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
+              let info = information as? [String: Any] else {
+            return nil
+        }
+        return info[kSecCodeInfoTeamIdentifier as String] as? String
+    }
+
     private func acceptLoop(_ fd: Int32) async {
         while !stopped {
             let client = await SocketLineIO.acceptAsync(fd: fd)
@@ -208,6 +254,7 @@ public actor DirectActionServer {
         defer {
             closeFD(fd)
         }
+        guard Self.isTrustedPeer(fd: fd) else { return }
         while !stopped {
             guard let line = await SocketLineIO.readLineAsync(fd: fd) else { break }
             guard let parsed = try? JSONSerialization.jsonObject(with: line),

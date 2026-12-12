@@ -203,7 +203,9 @@ public struct ApprovedDirectActionService: Sendable {
             throw DirectToolError.invalidArguments("path 必填")
         }
         let offset = Self.intValue(arguments["offset"]) ?? 0
-        if offset < 0 { throw DirectToolError.invalidArguments("offset 不得为负") }
+        guard offset >= 0, offset < Int64.max else {
+            throw DirectToolError.invalidArguments("offset 超出范围")
+        }
         var limit = Self.intValue(arguments["limit"]) ?? 262_144
         if limit <= 0 { limit = 262_144 }
         limit = min(limit, 32 << 20)
@@ -232,7 +234,13 @@ public struct ApprovedDirectActionService: Sendable {
         let base64 = lines.dropFirst().joined()
         let decoded = Data(base64Encoded: base64,
                            options: .ignoreUnknownCharacters) ?? Data()
-        let eof = offset + Int64(decoded.count) >= totalSize
+        let eof: Bool
+        let (end, endOverflow) = offset.addingReportingOverflow(Int64(decoded.count))
+        if endOverflow {
+            eof = true
+        } else {
+            eof = end >= totalSize
+        }
         return [
             "data": decoded.base64EncodedString(),
             "totalSize": totalSize,
@@ -475,14 +483,16 @@ public struct ApprovedDirectActionService: Sendable {
             guard fields.count >= 4,
                   let pid = Int(fields[0]), pid > 0,
                   let cpu = Double(fields[fields.count - 2]),
-                  let rss = Int64(fields[fields.count - 1]) else { continue }
+                  let rss = Int64(fields[fields.count - 1]), rss >= 0 else { continue }
+            let (memBytes, memOverflow) = rss.multipliedReportingOverflow(by: 1024)
+            guard !memOverflow else { continue }
             let name = fields[1..<(fields.count - 2)].map(String.init).joined(separator: " ")
             guard !name.isEmpty else { continue }
             processes.append([
                 "pid": pid,
                 "name": name,
                 "cpu": cpu,
-                "memBytes": rss * 1024,
+                "memBytes": memBytes,
             ])
         }
         return ["processes": processes]

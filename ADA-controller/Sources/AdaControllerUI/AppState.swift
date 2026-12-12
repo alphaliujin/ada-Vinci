@@ -453,7 +453,7 @@ public final class AppState: ObservableObject {
         permissionTask = nil
         // 停止 claude 子进程：否则「退出」后它（连同 ada-mcp 与第二条 relay
         // 连接）仍会跑完当前轮次，长时间远端工具调用可能持续数分钟。
-        await chatController.shutdown()
+        await chatController.shutdown(invalidateStartup: true)
         stopMonitor()
         stopDirectMonitor()
         log(.info, "应用", "退出收尾完成：会话进程与 relay 监控已停止")

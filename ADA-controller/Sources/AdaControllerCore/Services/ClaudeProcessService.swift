@@ -128,6 +128,8 @@ public actor ClaudeProcessService {
     private var sessionGeneration = 0
     /// .stopped 是否已发出（保证恰好一次）。
     private var stoppedEmitted = false
+    /// stop() 在途：阻止同一代际的 start 在 stop 等待期间继续把进程拉起来。
+    private var stopRequested = false
     /// 最近一次发出的 session id（init 与 result 重复时不重复上报）。
     private var lastSessionID: String?
 
@@ -150,17 +152,19 @@ public actor ClaudeProcessService {
     ///
     /// 已在 starting/running 时拒绝：向本次调用方发出
     /// `.stateChanged(.failed("进程已在运行"))` 并返回，不影响原进程。
+    @discardableResult
     public func start(_ spec: LaunchSpec,
-                      onEvent: @escaping @Sendable (ClaudeProcessEvent) -> Void) async {
+                      onEvent: @escaping @Sendable (ClaudeProcessEvent) -> Void) async -> Int? {
         // 1. 双重启动保护：先发失败事件（不改内部状态），直接返回。
         if currentState == .starting || currentState == .running {
             onEvent(.stateChanged(.failed("进程已在运行")))
-            return
+            return nil
         }
 
         // 2. 立即占用状态（在第一个 await 之前），避免并发 start 穿插。
         sessionGeneration += 1
         let generation = sessionGeneration
+        stopRequested = false
         eventSink = onEvent
         stoppedEmitted = false
         lastSessionID = nil
@@ -173,7 +177,13 @@ public actor ClaudeProcessService {
         for requestID in stalePermissionIDs {
             await prompting.cancel(requestID)
         }
-        await teardownTransport()
+        await teardownTransport(generation: generation)
+        // stop() 可能在上面几个 await 期间进来（进程尚未启动）：此时放弃本轮，
+        // 避免 stop 返回后仍把 claude 拉起来。
+        if stopRequested {
+            await finishStopped(exitCode: nil, generation: generation)
+            return nil
+        }
 
         // 4. 构造进程与三条 pipe。
         let process = Process()
@@ -240,10 +250,10 @@ public actor ClaudeProcessService {
         } catch {
             process.terminationHandler = nil
             let message = "进程启动失败：\(error.localizedDescription)"
-            await teardownTransport()
+            await teardownTransport(generation: generation)
             currentState = .failed(message)
             onEvent(.stateChanged(.failed(message)))
-            return
+            return nil
         }
 
         currentState = .running
@@ -268,6 +278,7 @@ public actor ClaudeProcessService {
             }
         }
         pumpTasks = [stdoutPump, stderrPump]
+        return generation
     }
 
     // MARK: - 输入
@@ -312,17 +323,23 @@ public actor ClaudeProcessService {
     ///
     /// 所有等待都是有界轮询（50ms 间隔），保证必定返回；最终状态一定是
     /// `.stopped`（退出码未知时为 nil）。未启动过时是安全空操作。
-    public func stop() async {
+    /// - Parameter expectedSession: 传入 start 返回的会话令牌时，只有该会话仍是
+    ///   当前会话才停止；旧 begin 的迟到收尾不会误停新会话。
+    public func stop(expectedSession: Int? = nil) async {
+        if let expectedSession, expectedSession != sessionGeneration { return }
+        stopRequested = true
         guard let process else { return }
+        let generation = sessionGeneration
 
         // 1. 关闭 stdin：CLI 会跑完当前轮次后自然退出（设计文档 §6.5）。
-        if let writer = stdinWriter {
+        let writer = stdinWriter
+        stdinWriter = nil
+        if let writer {
             await writer.close()
-            stdinWriter = nil
         }
         if await pollUntilExited(process, seconds: 5) {
-            await finishStopped(exitCode: safeExitCode(of: process), generation: sessionGeneration)
-            await teardownTransport()
+            await finishStopped(exitCode: safeExitCode(of: process), generation: generation)
+            await teardownTransport(generation: generation)
             return
         }
 
@@ -331,8 +348,8 @@ public actor ClaudeProcessService {
             process.terminate()
         }
         if await pollUntilExited(process, seconds: 1) {
-            await finishStopped(exitCode: safeExitCode(of: process), generation: sessionGeneration)
-            await teardownTransport()
+            await finishStopped(exitCode: safeExitCode(of: process), generation: generation)
+            await teardownTransport(generation: generation)
             return
         }
 
@@ -342,8 +359,8 @@ public actor ClaudeProcessService {
             kill(pid, SIGKILL)
         }
         _ = await pollUntilExited(process, seconds: 1)
-        await finishStopped(exitCode: safeExitCode(of: process), generation: sessionGeneration)
-        await teardownTransport()
+        await finishStopped(exitCode: safeExitCode(of: process), generation: generation)
+        await teardownTransport(generation: generation)
     }
 
     // MARK: - stdout 处理
@@ -408,6 +425,9 @@ public actor ClaudeProcessService {
             return
         }
         await finishStopped(exitCode: nil, generation: generation)
+        // finishStopped 内部会 await 权限撤回；期间可能已有新 start，
+        // 此时不能再清理属于新会话的流。
+        guard generation == sessionGeneration else { return }
         cleanupStreams()
     }
 
@@ -461,13 +481,16 @@ public actor ClaudeProcessService {
         let pendingIDs = Array(pendingPermissionIDs)
         pendingPermissionIDs.removeAll()
         permissionTasks.removeAll()
+        // 先同步摘下当前 writer，再 await 权限撤回：期间若已有新 start，
+        // 关闭的仍是旧 writer，不会误关新会话的 stdin。
+        let writer = stdinWriter
+        stdinWriter = nil
         for requestID in pendingIDs {
             await prompting.cancel(requestID)
         }
 
-        if let writer = stdinWriter {
+        if let writer {
             await writer.close()
-            stdinWriter = nil
         }
     }
 
@@ -487,7 +510,10 @@ public actor ClaudeProcessService {
 
     /// 释放全部传输资源（进程、pipe、控制通道、流、权限任务）；
     /// 关停 stdin 后由 Pipe 释放负责最终关闭文件描述符。
-    private func teardownTransport() async {
+    /// - Parameter generation: 传入时仅在仍是当前代际才清理，避免旧 stop 的
+    ///   迟到收尾拆掉新会话的传输。
+    private func teardownTransport(generation: Int? = nil) async {
+        if let generation, generation != sessionGeneration { return }
         cleanupStreams()
         process?.terminationHandler = nil
         process = nil

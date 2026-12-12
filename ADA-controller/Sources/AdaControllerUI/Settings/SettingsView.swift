@@ -74,6 +74,8 @@ struct SettingsDraft: Equatable {
     var environmentEntries: [EnvironmentEntry]
     var remoteToolsRequireApproval: Bool
     var customSystemPrompt: String
+    /// 草稿载入时的配置基线；保存时用于判断字段是否被用户实际编辑。
+    private var baseline: AppConfig
 
     /// 从已加载配置与钥匙串状态构造草稿。
     /// - Parameters:
@@ -101,6 +103,7 @@ struct SettingsDraft: Equatable {
         }
         self.remoteToolsRequireApproval = config.remoteToolsRequireApproval
         self.customSystemPrompt = config.customSystemPrompt ?? ""
+        self.baseline = config
     }
 
     // MARK: 规范化值
@@ -193,9 +196,9 @@ struct SettingsDraft: Equatable {
         return values
     }
 
-    /// 构造待保存的 AppConfig：以保存瞬间的配置为底，只覆盖草稿管理的字段。
-    /// 直连机器等不在普通设置草稿中的字段必须原样保留，避免打开设置窗口后
-    /// 从侧栏新增/删除直连机器被旧草稿覆盖。
+    /// 构造待保存的 AppConfig：以保存瞬间的配置为底，只覆盖用户在草稿中
+    /// 实际修改过的字段。这样设置窗口打开期间从侧栏导入/删除的 relay 或机器
+    /// 不会被旧草稿回滚，直连机器等非草稿字段也原样保留。
     func makeConfig(preserving current: AppConfig) -> AppConfig {
         var environment: [String: String] = [:]
         for pair in environmentKeyValues {
@@ -203,37 +206,78 @@ struct SettingsDraft: Equatable {
         }
         let customPrompt = customSystemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         var config = current
-        config.relayURL = trimmedRelayURL
-        config.machines = trimmedMachines.filter { !$0.isEmpty }
-        config.claudeBinaryPath = Self.nonEmpty(claudeBinaryPath)
-        config.model = model
-        config.effort = effort
-        config.agent = Self.nonEmpty(agent)
-        // 控制端固定使用 bypassPermissions（直连工具仍由 App 审批通道逐次确认）。
-        config.permissionMode = .bypass
-        config.remoteToolsRequireApproval = remoteToolsRequireApproval
-        config.environment = environment
-        config.customSystemPrompt = customPrompt.isEmpty ? nil : customSystemPrompt
-        config.inheritUserSettings = inheritUserSettings
-        config.workspacePath = Self.nonEmpty(workspacePath)
+
+        let relayURLValue = trimmedRelayURL
+        if relayURLValue != baseline.relayURL.trimmingCharacters(in: .whitespacesAndNewlines) {
+            config.relayURL = relayURLValue
+        }
+
+        let machineValues = trimmedMachines.filter { !$0.isEmpty }
+        if machineValues != baseline.machines {
+            config.machines = machineValues
+        }
+
+        let binaryValue = Self.nonEmpty(claudeBinaryPath)
+        if binaryValue != baseline.claudeBinaryPath {
+            config.claudeBinaryPath = binaryValue
+        }
+        if model != baseline.model { config.model = model }
+        if effort != baseline.effort { config.effort = effort }
+        let agentValue = Self.nonEmpty(agent)
+        if agentValue != baseline.agent { config.agent = agentValue }
+
+        if environment != baseline.environment {
+            config.environment = environment
+        }
+        let baselinePrompt = (baseline.customSystemPrompt ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if customPrompt != baselinePrompt {
+            config.customSystemPrompt = customPrompt.isEmpty ? nil : customSystemPrompt
+        }
+        if inheritUserSettings != baseline.inheritUserSettings {
+            config.inheritUserSettings = inheritUserSettings
+        }
+        let workspaceValue = Self.nonEmpty(workspacePath)
+        if workspaceValue != baseline.workspacePath {
+            config.workspacePath = workspaceValue
+        }
+
+        // “远程工具逐次确认”既影响启动权限模式，也写入配置以保持一致。
+        if remoteToolsRequireApproval != baseline.remoteToolsRequireApproval {
+            config.remoteToolsRequireApproval = remoteToolsRequireApproval
+        }
+        config.permissionMode = config.remoteToolsRequireApproval ? .ask : .bypass
         return config
     }
 
     /// 保存成功后规范化草稿：清空 token 输入、去掉各类空白、丢弃全空行。
-    /// - Parameter tokenSaved: 本次是否真的写入了 token（决定 tokenPresent）。
-    mutating func commitAfterSave(tokenSaved: Bool) {
-        relayURL = trimmedRelayURL
-        machines = trimmedMachines.filter { !$0.isEmpty }
-        environmentEntries = environmentKeyValues.map { pair in
-            EnvironmentEntry(key: pair.key, value: pair.value)
+    /// - Parameters:
+    ///   - tokenSaved: 本次是否真的写入了 token（决定 tokenPresent）。
+    ///   - savedConfig: 实际落盘的配置，作为下一次合并的基线。
+    mutating func commitAfterSave(tokenSaved: Bool, savedConfig: AppConfig) {
+        baseline = savedConfig
+        var values: [String: String] = [:]
+        for pair in environmentKeyValues {
+            values[pair.key] = pair.value
         }
+        relayURL = savedConfig.relayURL
+        machines = savedConfig.machines
+        claudeBinaryPath = savedConfig.claudeBinaryPath ?? ""
+        model = savedConfig.model
+        effort = savedConfig.effort
+        agent = savedConfig.agent
+        permissionMode = savedConfig.permissionMode
+        inheritUserSettings = savedConfig.inheritUserSettings
+        workspacePath = savedConfig.workspacePath ?? ""
+        environmentEntries = savedConfig.environment.keys.sorted().map { key in
+            EnvironmentEntry(key: key, value: values[key] ?? "")
+        }
+        remoteToolsRequireApproval = savedConfig.remoteToolsRequireApproval
+        customSystemPrompt = savedConfig.customSystemPrompt ?? ""
         tokenDraft = ""
         tokenEdited = false
         importedToken = nil
         if tokenSaved { tokenPresent = true }
-        claudeBinaryPath = Self.nonEmpty(claudeBinaryPath) ?? ""
-        workspacePath = Self.nonEmpty(workspacePath) ?? ""
-        agent = Self.nonEmpty(agent)
     }
 
     /// 去首尾空白；nil 或空白返回 nil（供建配置时省略空字段）。
@@ -378,14 +422,15 @@ public struct SettingsView: View {
         }
         saveError = nil
         let token = draft.tokenToSave
-        let error = appState.save(config: draft.makeConfig(preserving: appState.config),
+        let config = draft.makeConfig(preserving: appState.config)
+        let error = appState.save(config: config,
                                   token: token,
                                   environmentValues: draft.environmentValuesToSave)
         if let error {
             saveError = error
             saveConfirmation = false
         } else {
-            draft.commitAfterSave(tokenSaved: token != nil)
+            draft.commitAfterSave(tokenSaved: token != nil, savedConfig: config)
             saveConfirmation = true
         }
     }
