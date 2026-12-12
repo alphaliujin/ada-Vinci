@@ -14,7 +14,7 @@ import (
 type Config struct {
 	RelayURL string // base URL，如 https://relay.example.com
 	Token    string // 设备 token
-	Name     string // 机器名（注册用），缺省主机名
+	Name     string // 分组名（注册上报，仅用于分组展示；机器唯一标识用主机名+私网IP），缺省主机名
 
 	SourcePath string `json:"-"` // 实际读取的配置文件路径（启动日志用）
 }

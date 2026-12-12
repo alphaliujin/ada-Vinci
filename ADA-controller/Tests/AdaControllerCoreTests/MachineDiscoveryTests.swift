@@ -30,7 +30,7 @@ final class MachineDiscoveryTests: XCTestCase {
     func testDiscoverSendsBearerAndParsesMachines() async throws {
         let box = RequestBox()
         let body = """
-        {"machines":[{"name":"win-pc","identity":"WIN-PC（10.0.0.2）","os":"windows",
+        {"machines":[{"key":"WIN-PC（10.0.0.2）","name":"win-group","identity":"WIN-PC（10.0.0.2）","os":"windows",
           "arch":"amd64","agentVersion":"0.1.0","connectedForSec":42,"extra":"ignored"}]}
         """.data(using: .utf8)!
         let discovery = RelayMachineDiscovery(
@@ -46,9 +46,12 @@ final class MachineDiscoveryTests: XCTestCase {
         XCTAssertEqual(box.request?.url?.absoluteString,
                        "https://relay.example.com/api/discovery/machines")
         XCTAssertEqual(box.request?.timeoutInterval, 5, "发现请求必须有 5 秒超时，避免阻塞监控循环")
-        XCTAssertEqual(machines, [DiscoveredMachine(name: "win-pc", identity: "WIN-PC（10.0.0.2）",
+        XCTAssertEqual(machines, [DiscoveredMachine(name: "win-group", identity: "WIN-PC（10.0.0.2）",
                                                     os: "windows", arch: "amd64",
-                                                    agentVersion: "0.1.0", connectedForSec: 42)])
+                                                    agentVersion: "0.1.0", connectedForSec: 42,
+                                                    key: "WIN-PC（10.0.0.2）")])
+        XCTAssertEqual(machines[0].routeName, "WIN-PC（10.0.0.2）", "有唯一键时路由用它")
+        XCTAssertEqual(machines[0].label, "WIN-PC（10.0.0.2）")
     }
 
     func testDiscoverDropsNamelessAndSkipsMissingFields() async throws {

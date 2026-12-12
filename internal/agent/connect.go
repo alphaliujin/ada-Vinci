@@ -29,13 +29,9 @@ func defaultDialer(ctx context.Context, url string, header http.Header) (proto.T
 // ErrVersionMismatch relay 明确拒绝协议版本——升级 agent 才能恢复。
 var ErrVersionMismatch = errors.New("relay 拒绝：协议版本不匹配")
 
-// ErrMachineMismatch 机器名与 token 归属不符（relay 在注册期拒绝）。
-// token 绑定单一机器名，重试永远不可能成功——必须致命退出并提示改配置。
-var ErrMachineMismatch = errors.New("relay 拒绝：机器名与 token 归属不符，请核对 name 与 token")
-
-// ErrMachineConflict 同名机器名已被另一台机器占用（relay 按 hostname/私网 IP
-// 判定不是重连）。可重试：对端下线后同名会释放；通常应修改 name 使多台机器唯一。
-var ErrMachineConflict = errors.New("relay 拒绝：机器名已被另一台机器占用，请修改配置中的 name")
+// ErrMachineMismatch 分组名与 token 归属不符（relay 在注册期拒绝）。
+// token 绑定单一分组名，重试永远不可能成功——必须致命退出并提示改配置。
+var ErrMachineMismatch = errors.New("relay 拒绝：分组名与 token 归属不符，请核对 name 与 token")
 
 // FatalError 致命错误包装：重试无意义，应停止并告知用户。
 type FatalError struct{ Err error }
@@ -44,7 +40,6 @@ func (e *FatalError) Error() string { return "致命错误: " + e.Err.Error() }
 func (e *FatalError) Unwrap() error { return e.Err }
 
 // IsFatal 致命（不重试）= 401/403 握手拒绝、VERSION_MISMATCH 或 MACHINE_MISMATCH。
-// 机器名冲突可重试（对端下线或改名后恢复）。
 func IsFatal(err error) bool {
 	var fe *FatalError
 	return errors.As(err, &fe)
@@ -111,9 +106,6 @@ func Connect(ctx context.Context, cfg *Config, h proto.Handler, d Dialer, regist
 				}
 				if ee.Code == "MACHINE_MISMATCH" {
 					return nil, proto.RegisteredEvent{}, &FatalError{Err: ErrMachineMismatch}
-				}
-				if ee.Code == "MACHINE_NAME_CONFLICT" {
-					return nil, proto.RegisteredEvent{}, ErrMachineConflict
 				}
 				return nil, proto.RegisteredEvent{}, fmt.Errorf("relay 错误事件: %s", ee.Code)
 			default:

@@ -133,25 +133,6 @@ func TestConnectMachineMismatchFatal(t *testing.T) {
 	}
 }
 
-func TestConnectMachineNameConflictRetryable(t *testing.T) {
-	f := newFakeDialer()
-	res := startConnect(&Config{RelayURL: "https://relay.example.com", Token: "t", Name: "n"}, f.dial, 2*time.Second)
-
-	ss := srvSession(t, <-f.srvCh)
-	if _, err := readEvent(ss); err != nil {
-		t.Fatalf("relay 侧读 register: %v", err)
-	}
-	sendJSON(ss, proto.ErrorEvent{Type: "error", Code: "MACHINE_NAME_CONFLICT"})
-
-	r := <-res
-	if !errors.Is(r.err, ErrMachineConflict) {
-		t.Fatalf("期望 ErrMachineConflict，得到 %v", r.err)
-	}
-	if IsFatal(r.err) {
-		t.Fatal("MACHINE_NAME_CONFLICT 应可重试：对端下线或改名后可恢复")
-	}
-}
-
 func TestConnectHandshake401Fatal(t *testing.T) {
 	d := func(ctx context.Context, url string, header http.Header) (proto.Transport, error) {
 		return nil, &transport.HandshakeError{Status: 401}

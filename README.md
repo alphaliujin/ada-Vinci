@@ -241,8 +241,8 @@ go run ./relay -config relay.yaml
 ```
 
 令牌用 `openssl rand -hex 32` 生成并加角色前缀：控制端 `C-`、被控端 `A-`。
-每台机器一个独立令牌：可登记在 `auth.machines`（须 `A-` 开头，绑定机器名），
-或在仪表盘「被控端令牌」生成动态令牌（不绑定机器名）。`auth.machine_tokens_file`
+每台机器一个独立令牌：可登记在 `auth.machines`（须 `A-` 开头，绑定分组名），
+或在仪表盘「被控端令牌」生成动态令牌（不绑定分组名）。`auth.machine_tokens_file`
 缺省为工作目录下 `machine-tokens.json`，建议生产显式写
 `/var/lib/ada-relay/machine-tokens.json`；它不能与 `auth.app_tokens_file` 同路径。
 
@@ -259,15 +259,17 @@ go run ./relay -config relay.yaml
 - **Windows / Linux**：exe 同目录 `agent-win.json` / `agent-linux.json`（旧名 `ada-agent.json` 自动兼容）：
 
   ```json
-  {"relayURL": "https://your-relay.example.com", "token": "A-机器token", "name": "web-server"}
+  {"relayURL": "https://your-relay.example.com", "token": "A-机器token", "name": "office"}
   ```
 
   命令行可覆盖：`-config <path>` `-relay <url>` `-token <tok>` `-name <n>`。
 
 - **macOS**：`~/Library/Application Support/agent-mac/config.json`（600），字段同上。
 - `token` 须为 `A-` 开头的被控端令牌（静态 `auth.machines` 或仪表盘生成）。
-  使用动态令牌时不绑定配置里的机器名：`name`（或 `-name`）由 agent 在注册时上报，
-  relay 校验其非空、不含控制字符、不超过 128 个字符。
+- `name` 只是分组名（用于展示与组织），不要求在线唯一；同一分组可同时运行多台机器。
+  机器唯一标识由 relay 按 agent 上报的 `hostname` + 私网 IP 生成（`主机名（私网IP）`），
+  注册表去重、`target` 路由与控制端展示都用它。动态令牌下 `name` 由 agent 在注册时
+  上报，relay 校验其非空、不含控制字符、不超过 128 个字符。
 
 ### 3. 接入客户端
 
@@ -279,7 +281,7 @@ AdaLocal（AI 工具经 MCP 使用）：
 }
 ```
 
-ADA-controller：打开 App，在设置中填入 relay 地址与 client token；relay 上在线的被控机会自动出现在侧栏与新建会话的主机选择中，也可手工添加机器路由名。
+ADA-controller：打开 App，在设置中填入 relay 地址与 client token；relay 上在线的被控机会自动出现在侧栏与新建会话的主机选择中，也可手工添加机器唯一标识（`主机名（私网IP）`；分组下只有一台在线时也可用分组名）。
 
 ### 4. 管理员令牌轮换与邮件找回（可选）
 
@@ -344,17 +346,17 @@ version 1 的旧版 relay 启动时会因版本不受支持而拒绝启动。如
 
 仪表盘「被控端令牌」区与控制端令牌同布局：用途标签、生成按钮、明文只显示一次、
 列表（标签 / 创建 / 最近使用 / 次数 / ID / 删除）。生成的令牌以 `A-` 开头，
-填入被控端配置的 `token` 字段；机器名由被控端在注册时填写（`name` / `-name`），
-令牌本身不绑定机器名。
+填入被控端配置的 `token` 字段；分组名由被控端在注册时填写（`name` / `-name`），
+令牌本身不绑定分组名。
 
 - 最多保存 100 个；服务器只在 `auth.machine_tokens_file`（0600、原子写）保存
   SHA-256 摘要与元数据，明文只在生成响应中出现一次；删除令牌后，后续连接立即失败
   （已建立的连接不会被主动断开）。
-- 动态令牌不绑定机器名：持有令牌者可在注册时声明任意机器名，从而冒充该机器或把
-  同名真实机器顶下线。只有管理员能生成令牌；请只在可信设备上使用，令牌泄露后
-  立即删除并重新生成。
-- 动态令牌与静态 `auth.machines` 并存：`A-` 令牌先匹配静态列表（绑定机器名，名字
-  不匹配返回 `MACHINE_MISMATCH`），未命中再查动态存储（不绑定机器名）。
+- 动态令牌不绑定分组名：持有令牌者可在注册时上报任意分组名、hostname 与私网 IP，
+  从而显示为任意机器，或用相同唯一标识把真实机器顶下线。只有管理员能生成令牌；
+  请只在可信设备上使用，令牌泄露后立即删除并重新生成。
+- 动态令牌与静态 `auth.machines` 并存：`A-` 令牌先匹配静态列表（绑定分组名，名字
+  不匹配返回 `MACHINE_MISMATCH`），未命中再查动态存储（不绑定分组名）。
 - 生成/删除令牌无需重启 relay；修改 `auth.machine_tokens_file` 等配置路径需要重启。
 - `auth.app_tokens_file` 与 `auth.machine_tokens_file` 不能指向同一路径，否则
   relay 拒绝启动（两类令牌共用同一存储实现，同文件会让记录互相污染）。

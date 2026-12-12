@@ -194,7 +194,7 @@ public actor RelayMonitorService {
     private func mergedMachines(statuses: [MachineStatus]) -> [MachineStatus] {
         let configured = configuration.machines
         var discovered: [String: DiscoveredMachine] = [:]
-        for m in lastDiscovered { discovered[m.name] = m } // 容忍重复名，后者覆盖
+        for m in lastDiscovered { discovered[m.routeName] = m } // 容忍重复键，后者覆盖
         var statusByName: [String: MachineStatus] = [:]
         for s in statuses { statusByName[s.name] = s }
 
@@ -207,7 +207,7 @@ public actor RelayMonitorService {
                 out.append(statusByName[name] ?? MachineStatus(name: name, state: .unknown, channels: 0))
             }
         }
-        let extra = lastDiscovered.map(\.name).filter { !configured.contains($0) }.sorted()
+        let extra = lastDiscovered.map(\.routeName).filter { !configured.contains($0) }.sorted()
         out += extra.map { name in
             MachineStatus(name: name, state: .online, channels: 0,
                           displayName: Self.displayName(for: discovered[name], routeName: name))
@@ -216,7 +216,7 @@ public actor RelayMonitorService {
     }
 
     /// 展示名与 relay 仪表盘（`identity || name`）一致：identity 为空或与
-    /// 路由名相同时不额外覆盖。
+    /// 路由键相同时不额外覆盖。
     private static func displayName(for machine: DiscoveredMachine?,
                                     routeName: String) -> String? {
         guard let identity = machine?.identity,
@@ -233,7 +233,7 @@ public actor RelayMonitorService {
         let (bytesIn, bytesOut) = await traffic.snapshot()
         continuation.yield(MonitorSnapshot(relay: relayStatus,
                                            machines: machines,
-                                           discoveredNames: Set(lastDiscovered.map(\.name)),
+                                           discoveredNames: Set(lastDiscovered.map(\.routeName)),
                                            discoveryError: discoveryError,
                                            bytesIn: bytesIn,
                                            bytesOut: bytesOut,

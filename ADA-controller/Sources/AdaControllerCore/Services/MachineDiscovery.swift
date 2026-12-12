@@ -6,7 +6,10 @@ import Foundation
 
 /// 一台由 relay 报告在线的被控机。
 public struct DiscoveredMachine: Sendable, Equatable {
+    /// 分组名（agent 配置的 name），不要求唯一。
     public var name: String
+    /// relay 注册表唯一键：主机名（私网IP）；旧版 relay 不返回。
+    public var key: String
     public var identity: String
     public var os: String
     public var arch: String
@@ -14,14 +17,21 @@ public struct DiscoveredMachine: Sendable, Equatable {
     public var connectedForSec: Int
 
     public init(name: String, identity: String, os: String, arch: String,
-                agentVersion: String, connectedForSec: Int) {
+                agentVersion: String, connectedForSec: Int, key: String = "") {
         self.name = name
+        self.key = key
         self.identity = identity
         self.os = os
         self.arch = arch
         self.agentVersion = agentVersion
         self.connectedForSec = connectedForSec
     }
+
+    /// 路由/去重键：新版 relay 用 key（机器身份），旧版退回分组名。
+    public var routeName: String { key.isEmpty ? name : key }
+
+    /// 展示名：机器身份优先，最后退回路由键。
+    public var label: String { identity.isEmpty ? routeName : identity }
 }
 
 /// 发现实现的注入点（监控服务与测试共用）。
@@ -107,7 +117,7 @@ public struct RelayMachineDiscovery: MachineDiscovering {
         }
         return payload.machines
             .map { $0.machine }
-            .filter { !$0.name.isEmpty }
+            .filter { !$0.routeName.isEmpty }
     }
 
     private struct Payload: Decodable {
@@ -115,6 +125,7 @@ public struct RelayMachineDiscovery: MachineDiscovering {
     }
 
     private struct Item: Decodable {
+        let key: String?
         let name: String?
         let identity: String?
         let os: String?
@@ -126,7 +137,8 @@ public struct RelayMachineDiscovery: MachineDiscovering {
             DiscoveredMachine(name: name ?? "", identity: identity ?? "",
                               os: os ?? "", arch: arch ?? "",
                               agentVersion: agentVersion ?? "",
-                              connectedForSec: connectedForSec ?? 0)
+                              connectedForSec: connectedForSec ?? 0,
+                              key: key ?? "")
         }
     }
 }

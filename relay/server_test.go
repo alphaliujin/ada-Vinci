@@ -199,34 +199,29 @@ func TestDuplicateAgentReplaces(t *testing.T) {
 	}
 }
 
-// TestDuplicateAgentNameFromDifferentMachineRejected 两台不同机器使用同一
-// 机器名时，relay 必须拒绝新连接并保留在线旧连接，而不是让双方无限互踢。
-func TestDuplicateAgentNameFromDifferentMachineRejected(t *testing.T) {
+// TestSameGroupAgentsCoexist 分组名相同、主机身份不同的两台 agent 必须同时
+// 在线：唯一键由 hostname + 私网 IP 组成，与分组名无关。
+func TestSameGroupAgentsCoexist(t *testing.T) {
 	r := startRelay(t, nil)
-	sessA, _ := dialAgent(t, r, testMachineName, testMachineToken)
+	sessA, _ := dialAgent(t, r, testMachineName, testMachineToken) // hostname web-01
+	sessB := dialAgentAs(t, r, testMachineName, testMachineToken, "laptop-02", "10.9.9.9")
 
-	sessB := dialRaw(t, r, "/agent", testMachineToken, proto.RoleAcceptor)
-	ev := proto.NewRegisterEvent(roleAgent, testMachineName)
-	ev.Hostname, ev.OS, ev.Arch, ev.AgentVersion = "other-host", "windows", "amd64", "V0.9.0.1"
-	ev.PrivateIP = "10.9.9.9"
-	sendEvent(t, sessB, ev)
-
-	got := waitEvent(t, sessB)
-	if got["type"] != "error" || got["code"] != "MACHINE_NAME_CONFLICT" {
-		t.Fatalf("期望 MACHINE_NAME_CONFLICT，得到 %v", got)
-	}
-	select {
-	case <-sessB.Done():
-	case <-time.After(testTimeout):
-		t.Fatal("冲突连接应被断开")
-	}
 	select {
 	case <-sessA.Done():
-		t.Fatal("在线机器不应被异机同名连接踢下线")
+		t.Fatal("先注册的机器不应被同组新机器踢下线")
+	case <-sessB.Done():
+		t.Fatal("同组新机器应注册成功并保持在线")
 	default:
 	}
-	if m := r.srv.reg.Machine(testMachineName); m == nil || m.hostname != "web-01" {
-		t.Fatalf("冲突后注册表应保留在线机器，得到 %+v", m)
+	machines, _ := r.srv.reg.Snapshot()
+	if len(machines) != 2 {
+		t.Fatalf("同组两台机器应同时在线，得到 %+v", machines)
+	}
+	if r.srv.reg.Machine("laptop-02（10.9.9.9）") == nil {
+		t.Fatal("新机器应按身份唯一键可路由")
+	}
+	if r.srv.reg.Machine(testMachineName) != nil {
+		t.Fatal("分组名有歧义时不应解析到某一台机器")
 	}
 }
 

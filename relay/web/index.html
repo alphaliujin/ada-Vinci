@@ -352,7 +352,7 @@ function renderMachines(ms) {
       + "<td>" + secs(m.lastPongAgoSec) + "前</td>"
       + "<td>" + fmtBytes(m.bytesToAgent) + " / " + fmtBytes(m.bytesToClient) + "</td>"
       + "<td>" + m.channels + "</td>"
-      + (isLoopback ? '<td class="action-cell"><button class="btn-danger btn-sm" data-kick="' + esc(m.name) + '">踢下线</button></td>' : "")
+      + (isLoopback ? '<td class="action-cell"><button class="btn-danger btn-sm" data-kick="' + esc(m.key || m.name) + '">踢下线</button></td>' : "")
       + "</tr>";
   }
   $("machines").innerHTML = h + "</table>";

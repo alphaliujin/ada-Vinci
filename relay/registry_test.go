@@ -19,28 +19,28 @@ func regMachine(name, connID string) *machineEntry {
 func TestRegistryMachineAddRemoveOwnership(t *testing.T) {
 	r := NewRegistry()
 	m := regMachine("web-server", "conn-1")
-	if old, conflict := r.AddMachine(m); old != nil || conflict {
-		t.Fatalf("首次注册应无旧条目且无冲突，old = %v, conflict = %v", old, conflict)
+	if old := r.AddMachine(m); old != nil {
+		t.Fatalf("首次注册应无旧条目，old = %v", old)
 	}
 	if r.Machine("web-server") != m {
 		t.Fatal("Machine 未命中")
 	}
 
 	// 旧连接的迟到清理（connID 不符）不得删除新条目
-	if got := r.RemoveMachine("web-server", "conn-stale"); got != nil {
+	if got := r.RemoveMachine("web-01", "conn-stale"); got != nil {
 		t.Fatalf("错误 connID 的删除被接受: %v", got)
 	}
-	if r.Machine("web-server") == nil {
+	if r.Machine("web-01") == nil {
 		t.Fatal("条目被误删")
 	}
 
-	if got := r.RemoveMachine("web-server", "conn-1"); got != m {
+	if got := r.RemoveMachine("web-01", "conn-1"); got != m {
 		t.Fatalf("正主删除失败: %v", got)
 	}
-	if r.Machine("web-server") != nil {
+	if r.Machine("web-01") != nil {
 		t.Fatal("RemoveMachine 后仍存在")
 	}
-	if r.RemoveMachine("web-server", "conn-1") != nil {
+	if r.RemoveMachine("web-01", "conn-1") != nil {
 		t.Fatal("重复删除应返回 nil")
 	}
 }
@@ -50,29 +50,40 @@ func TestRegistryDuplicateMachineReturnsOld(t *testing.T) {
 	m1 := regMachine("web-server", "conn-1")
 	m2 := regMachine("web-server", "conn-2")
 	r.AddMachine(m1)
-	if old, conflict := r.AddMachine(m2); old != m1 || conflict {
-		t.Fatalf("同机重登记应返回旧条目且无冲突，old = %v, conflict = %v", old, conflict)
+	if old := r.AddMachine(m2); old != m1 {
+		t.Fatalf("同机重登记应返回旧条目，old = %v", old)
 	}
-	if r.Machine("web-server") != m2 {
+	if r.Machine("web-01") != m2 {
 		t.Fatal("新条目未生效")
 	}
 }
 
-func TestRegistryMachineNameConflictKeepsExisting(t *testing.T) {
+func TestRegistrySameGroupMachinesCoexist(t *testing.T) {
 	r := NewRegistry()
-	m1 := regMachine("web-server", "conn-1")
+	m1 := regMachine("win", "conn-1") // hostname web-01，无私网 IP
 	r.AddMachine(m1)
 
-	// 另一台机器（hostname / 私网 IP 不同）冒用同名：不得替换在线的 m1。
-	other := newMachineEntry("web-server", nil, "conn-2", "10.0.0.9:7000", proto.RegisterEvent{
+	// 同一分组名的另一台机器：唯一键不同，应同时在线而不是顶替。
+	other := newMachineEntry("win", nil, "conn-2", "10.0.0.9:7000", proto.RegisterEvent{
 		Hostname: "laptop-02", OS: "windows", Arch: "amd64", AgentVersion: "0.1.0",
 		PrivateIP: "10.9.9.9",
 	})
-	if old, conflict := r.AddMachine(other); old != m1 || !conflict {
-		t.Fatalf("异机同名应判定冲突并返回现有条目，old = %v, conflict = %v", old, conflict)
+	if old := r.AddMachine(other); old != nil {
+		t.Fatalf("异机同组不应顶替，old = %v", old)
 	}
-	if r.Machine("web-server") != m1 {
-		t.Fatal("冲突时不得替换已在线条目")
+	if r.Machine("web-01") != m1 || r.Machine("laptop-02（10.9.9.9）") != other {
+		t.Fatal("两台机器应各按唯一键在线")
+	}
+	if r.Machine("win") != nil {
+		t.Fatal("分组名有歧义时不应解析到某一台机器")
+	}
+
+	// 分组名唯一（只剩一台）时，旧客户端继续按分组名路由。
+	if got := r.RemoveMachine("web-01", "conn-1"); got != m1 {
+		t.Fatalf("按唯一键删除失败: %v", got)
+	}
+	if r.Machine("win") != other {
+		t.Fatal("分组名唯一时应回退解析到该机器")
 	}
 }
 
@@ -130,7 +141,7 @@ func TestMachineSnapshot(t *testing.T) {
 	m.attach("client-aaaa")
 
 	s := m.snapshot()
-	if s.Name != "web-server" || s.Hostname != "web-01" || s.OS != "linux" ||
+	if s.Key != "web-01" || s.Name != "web-server" || s.Hostname != "web-01" || s.OS != "linux" ||
 		s.Arch != "amd64" || s.AgentVersion != "0.1.0" {
 		t.Errorf("身份字段异常: %+v", s)
 	}
@@ -165,14 +176,19 @@ func TestMachineSnapshotPongFallback(t *testing.T) {
 
 func TestRegistrySnapshotSorted(t *testing.T) {
 	r := NewRegistry()
-	r.AddMachine(regMachine("web-server", "conn-1"))
-	r.AddMachine(regMachine("alpha-node", "conn-2"))
+	mk := func(group, host, conn string) *machineEntry {
+		return newMachineEntry(group, nil, conn, "10.0.0.1:5555", proto.RegisterEvent{
+			Hostname: host, OS: "linux", Arch: "amd64", AgentVersion: "0.1.0",
+		})
+	}
+	r.AddMachine(mk("web-server", "host-web", "conn-1"))
+	r.AddMachine(mk("alpha-node", "host-alpha", "conn-2"))
 	r.AddClient(newClientEntry("client-zzzz", nil, "10.0.0.9:1"))
 	r.AddClient(newClientEntry("client-aaaa", nil, "10.0.0.9:2"))
 
 	machines, clients := r.Snapshot()
-	if len(machines) != 2 || machines[0].Name != "alpha-node" || machines[1].Name != "web-server" {
-		t.Fatalf("machines 未按名字排序: %+v", machines)
+	if len(machines) != 2 || machines[0].Key != "host-alpha" || machines[1].Key != "host-web" {
+		t.Fatalf("machines 未按唯一键排序: %+v", machines)
 	}
 	if len(clients) != 2 || clients[0].ID != "client-aaaa" || clients[1].ID != "client-zzzz" {
 		t.Fatalf("clients 未按 ID 排序: %+v", clients)

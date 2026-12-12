@@ -171,7 +171,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.attached = reg.Attached
 		a.mu.Unlock()
 		a.setState(StateConnected)
-		a.logs.Push("已连接 relay，机器名 " + a.cfg.Name)
+		a.logs.Push("已连接 relay，分组 " + a.cfg.Name)
 
 		eventDone := make(chan struct{})
 		go func() {

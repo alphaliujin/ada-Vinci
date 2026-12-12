@@ -377,7 +377,7 @@ func normalizeMachineName(name string) (string, error) {
 }
 
 // awaitRegister 等待并校验首条 register 事件（§5）。失败路径统一：发 error 事件（尽力）后关闭会话。
-// 返回实际生效的机器名：静态 token 为绑定名，动态 token 为注册上报名；client 连接返回空串。
+// 返回注册表唯一键（主机名（私网IP）），供断开清理；client 连接返回空串。
 func (s *Server) awaitRegister(sess *proto.Session, role, tokenMachine, connID, remoteAddr string, cs *connState) (string, error) {
 	timer := time.NewTimer(s.cfg.Keepalive.RegisterTimeout.Std())
 	defer timer.Stop()
@@ -428,20 +428,10 @@ func (s *Server) awaitRegister(sess *proto.Session, role, tokenMachine, connID, 
 		}
 
 		entry := newMachineEntry(machineName, sess, connID, remoteAddr, ev)
-		old, conflict := s.reg.AddMachine(entry)
-		if conflict {
-			// 同名但身份不同：另一台机器已用该名字在线。拒绝新连接并保留旧连接，
-			// 否则两台机器会无限互踢；调用方应改用唯一机器名。
-			s.sendEvent(sess, proto.ErrorEvent{Type: "error", Code: "MACHINE_NAME_CONFLICT"})
-			sess.Close()
-			s.log.Warn("机器名冲突，拒绝连接", "machine", machineName,
-				"existingHost", old.hostname, "existingRemote", old.remoteAddr,
-				"incomingHost", ev.Hostname, "incomingRemote", remoteAddr)
-			return "", fmt.Errorf("机器名 %q 已被另一台机器（%s）占用", machineName, old.identity)
-		}
-		if old != nil {
-			// 重连顶替：新连接获胜，旧连接踢下线（旧通道全部作废 → client 侧收 0x0001）
-			s.log.Info("机器重连顶替", "machine", machineName, "oldConn", old.connID)
+		if old := s.reg.AddMachine(entry); old != nil {
+			// 同一台机器（唯一键相同）重连顶替：新连接获胜，旧连接踢下线
+			// （旧通道全部作废 → client 侧收 0x0001）。同组不同机器互不影响。
+			s.log.Info("机器重连顶替", "machine", entry.key, "group", machineName, "oldConn", old.connID)
 			old.sess.Close()
 		}
 		s.notifyState()
@@ -456,7 +446,7 @@ func (s *Server) awaitRegister(sess *proto.Session, role, tokenMachine, connID, 
 				sess.Close()
 			}
 		}()
-		return machineName, nil
+		return entry.key, nil
 	}
 
 	entry := newClientEntry(buildClientID(ev.Hostname, ev.PrivateIP), sess, remoteAddr)

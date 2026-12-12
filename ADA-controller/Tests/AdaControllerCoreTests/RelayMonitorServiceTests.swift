@@ -183,6 +183,35 @@ final class RelayMonitorServiceTests: XCTestCase {
                        "发现命中时应覆盖探活结果且不重复，并采用 relay 的展示名")
     }
 
+    func testSameGroupMachinesUseDistinctRouteKeys() async throws {
+        let relay = FakeRelay(state: .connected)
+        let router = FakeRouter(statuses: [])
+        let discovery = FakeDiscovery(results: [[
+            DiscoveredMachine(name: "win", identity: "LAPTOP-A（10.0.0.1）", os: "windows",
+                              arch: "amd64", agentVersion: "1", connectedForSec: 1,
+                              key: "LAPTOP-A（10.0.0.1）"),
+            DiscoveredMachine(name: "win", identity: "LAPTOP-B（10.0.0.2）", os: "windows",
+                              arch: "amd64", agentVersion: "1", connectedForSec: 2,
+                              key: "LAPTOP-B（10.0.0.2）"),
+        ]])
+        let configuration = try makeConfiguration(machines: [])
+        let service = RelayMonitorService(configuration: configuration, relay: relay,
+                                          router: router, discovery: discovery,
+                                          refreshInterval: .seconds(60))
+        let cursor = StreamCursor(service.snapshots())
+        await service.start()
+        addTeardownBlock { await service.stop() }
+
+        let snapshot = try await firstSnapshot(where: { $0.discoveredNames.count == 2 }, cursor)
+        XCTAssertEqual(snapshot.machines.map(\.name),
+                       ["LAPTOP-A（10.0.0.1）", "LAPTOP-B（10.0.0.2）"],
+                       "同组机器应按各自唯一键分行，而不是被分组名合并")
+        XCTAssertEqual(snapshot.machines.map(\.label),
+                       ["LAPTOP-A（10.0.0.1）", "LAPTOP-B（10.0.0.2）"])
+        XCTAssertEqual(snapshot.discoveredNames,
+                       ["LAPTOP-A（10.0.0.1）", "LAPTOP-B（10.0.0.2）"])
+    }
+
     func testDiscoveryFailureRetainsPreviousListAndReportsError() async throws {
         let relay = FakeRelay(state: .connected)
         let router = FakeRouter(statuses: [])

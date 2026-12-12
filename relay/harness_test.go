@@ -130,6 +130,22 @@ func dialAgent(t *testing.T, r *testRelay, name, token string) (*proto.Session, 
 	return sess, chans
 }
 
+// dialAgentAs 连接 /agent 并以指定身份（hostname/私网 IP）注册；分组名与
+// 唯一键解耦的测试用它构造同组多机。
+func dialAgentAs(t *testing.T, r *testRelay, name, token, hostname, privateIP string) *proto.Session {
+	t.Helper()
+	sess := proto.NewSession(dialWS(t, r.wsURL+"/agent", token), proto.RoleAcceptor, nil)
+	t.Cleanup(func() { sess.Close() })
+	ev := proto.NewRegisterEvent(roleAgent, name)
+	ev.Hostname, ev.OS, ev.Arch, ev.AgentVersion = hostname, "windows", "amd64", "V0.9.0.1"
+	ev.PrivateIP = privateIP
+	sendEvent(t, sess, ev)
+	if got := waitEvent(t, sess); got["type"] != "registered" {
+		t.Fatalf("期望 registered，得到 %v", got)
+	}
+	return sess
+}
+
 // dialClient 连接 /client、注册并返回会话。
 func dialClient(t *testing.T, r *testRelay) *proto.Session {
 	t.Helper()

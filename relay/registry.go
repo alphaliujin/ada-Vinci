@@ -10,10 +10,11 @@ import (
 	"github.com/alpha/ada-vinci/internal/proto"
 )
 
-// machineEntry 一台已注册机器的在场状态。桥接直接持有条目指针（而非按名查询），
+// machineEntry 一台已注册机器的在场状态。桥接直接持有条目指针（而非按键查询），
 // 因此机器重连顶替后，旧连接的清理与旧通道的事件都作用于旧条目，互不干扰。
 type machineEntry struct {
-	name         string
+	key          string // 注册表唯一键：主机名（私网IP）；name 仅作分组
+	name         string // 分组名（agent 配置/静态 token 绑定），不要求唯一
 	hostname     string
 	identity     string // 展示标识：主机名（私网IP），私网 IP 缺失时省略括号段
 	osName       string
@@ -32,11 +33,19 @@ type machineEntry struct {
 	clients map[string]int // clientID → 该 client 到本机的活跃通道数
 }
 
+// machineKey 由机器自身的主机名与私网 IP 组成：这是路由与去重的唯一标识，
+// 与分组名（name）无关，因此同名分组的多个 agent 可以同时在线。
+func machineKey(ev proto.RegisterEvent) string {
+	return buildMachineID(ev.PrivateIP, ev.Hostname)
+}
+
 func newMachineEntry(name string, sess *proto.Session, connID, remoteAddr string, ev proto.RegisterEvent) *machineEntry {
+	identity := machineKey(ev)
 	return &machineEntry{
+		key:          identity,
 		name:         name,
 		hostname:     ev.Hostname,
-		identity:     buildMachineID(ev.PrivateIP, ev.Hostname),
+		identity:     identity,
 		osName:       ev.OS,
 		arch:         ev.Arch,
 		agentVersion: ev.AgentVersion,
@@ -97,6 +106,7 @@ func (m *machineEntry) snapshot() MachineInfo {
 	}
 	now := time.Now()
 	return MachineInfo{
+		Key:             m.key,
 		Name:            m.name,
 		Hostname:        m.hostname,
 		Identity:        m.identity,
@@ -146,6 +156,7 @@ func (c *clientEntry) snapshot() ClientInfo {
 
 // MachineInfo / ClientInfo 快照出参（JSON 即管理 API 与 SSE 的载荷格式，键名冻结）。
 type MachineInfo struct {
+	Key             string    `json:"key"`
 	Name            string    `json:"name"`
 	Hostname        string    `json:"hostname"`
 	Identity        string    `json:"identity"`
@@ -173,7 +184,8 @@ type ClientInfo struct {
 	Channels        int       `json:"channels"`
 }
 
-// Registry 内存注册表：机器名 → 机器、连接实例 ID → client。并发安全。
+// Registry 内存注册表：机器唯一键（主机名（私网IP））→ 机器、连接实例 ID → client。
+// 并发安全。
 type Registry struct {
 	mu       sync.Mutex
 	machines map[string]*machineEntry
@@ -187,45 +199,48 @@ func NewRegistry() *Registry {
 	}
 }
 
-// AddMachine 注册（或替换）机器。
-// 同名条目存在时按连接身份区分：同一台机器（hostname 与展示标识一致）视为
-// 重连顶替，返回旧条目；不同机器则拒绝注册（conflict=true，注册表保持旧条目），
-// 避免两台同名机器互相踢下线。
-func (r *Registry) AddMachine(m *machineEntry) (old *machineEntry, conflict bool) {
+// AddMachine 按机器唯一键注册（或替换）机器，返回被替换的旧条目。
+// 同键表示同一台机器重连，顶替旧连接；分组名相同的不同机器互不影响。
+func (r *Registry) AddMachine(m *machineEntry) (old *machineEntry) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	old = r.machines[m.name]
-	if old != nil && !sameMachine(old, m) {
-		return old, true
-	}
-	r.machines[m.name] = m
-	return old, false
-}
-
-// sameMachine 判断两条同名注册是否来自同一台机器：hostname 与展示标识
-// （主机名 + 私网 IP）都一致才视为重连。hostname 缺失时无法证明是同一台，
-// 宁可按冲突拒绝，也不让未知身份互相顶替。
-func sameMachine(a, b *machineEntry) bool {
-	return a.hostname != "" && a.hostname == b.hostname && a.identity == b.identity
+	old = r.machines[m.key]
+	r.machines[m.key] = m
+	return old
 }
 
 // RemoveMachine 仅当 connID 与现存条目一致才删除（归属校验：旧连接的
 // 迟到清理不得误删顶替它的新条目）；不匹配或不存在返回 nil。
-func (r *Registry) RemoveMachine(name, connID string) *machineEntry {
+func (r *Registry) RemoveMachine(key, connID string) *machineEntry {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	m := r.machines[name]
+	m := r.machines[key]
 	if m == nil || m.connID != connID {
 		return nil
 	}
-	delete(r.machines, name)
+	delete(r.machines, key)
 	return m
 }
 
-func (r *Registry) Machine(name string) *machineEntry {
+// Machine 按唯一键查机器；未命中时回退到分组名，仅当该分组下恰好一台
+// 在线机器时返回（兼容把分组名当路由名的旧客户端）。分组名有歧义时返回 nil。
+func (r *Registry) Machine(key string) *machineEntry {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.machines[name]
+	if m := r.machines[key]; m != nil {
+		return m
+	}
+	var match *machineEntry
+	for _, m := range r.machines {
+		if m.name != key {
+			continue
+		}
+		if match != nil {
+			return nil
+		}
+		match = m
+	}
+	return match
 }
 
 // AddClient 登记客户端连接；基础标识已被占用时依次追加 -2、-3… 后缀。
@@ -275,7 +290,7 @@ func (r *Registry) Snapshot() ([]MachineInfo, []ClientInfo) {
 	for _, m := range ms {
 		machines = append(machines, m.snapshot())
 	}
-	sort.Slice(machines, func(i, j int) bool { return machines[i].Name < machines[j].Name })
+	sort.Slice(machines, func(i, j int) bool { return machines[i].Key < machines[j].Key })
 
 	clients := make([]ClientInfo, 0, len(cs))
 	for _, c := range cs {

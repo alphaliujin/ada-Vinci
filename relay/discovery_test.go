@@ -10,6 +10,7 @@ import (
 
 type discoveryResp struct {
 	Machines []struct {
+		Key             string `json:"key"`
 		Name            string `json:"name"`
 		Hostname        string `json:"hostname"`
 		Identity        string `json:"identity"`
@@ -41,6 +42,9 @@ func TestDiscoveryStaticModeAuthAndPayload(t *testing.T) {
 	if len(got.Machines) != 1 || got.Machines[0].Name != testMachineName {
 		t.Fatalf("机器清单不符: %+v", got.Machines)
 	}
+	if got.Machines[0].Key != "web-01" || got.Machines[0].Identity != "web-01" {
+		t.Fatalf("唯一键/展示标识不符: %+v", got.Machines[0])
+	}
 	if got.Machines[0].Hostname != "web-01" || got.Machines[0].OS != "linux" {
 		t.Fatalf("字段不符: %+v", got.Machines[0])
 	}
@@ -56,6 +60,33 @@ func TestDiscoveryStaticModeAuthAndPayload(t *testing.T) {
 		if resp.StatusCode != http.StatusUnauthorized {
 			t.Fatalf("%s = %d, want 401", name, resp.StatusCode)
 		}
+	}
+}
+
+// TestDiscoverySameGroupMachines 同一分组的在线机器必须逐台返回，
+// 各自带唯一 key（主机名（私网IP）），控制端据此分别路由。
+func TestDiscoverySameGroupMachines(t *testing.T) {
+	r := startRelay(t, nil)
+	dialAgent(t, r, testMachineName, testMachineToken) // hostname web-01
+	dialAgentAs(t, r, testMachineName, testMachineToken, "laptop-02", "10.9.9.9")
+
+	resp, body := getDiscovery(t, r, r.adminURL, testClientToken)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("发现接口 = %d（%s）", resp.StatusCode, body)
+	}
+	got := mustParse(t, body)
+	if len(got.Machines) != 2 {
+		t.Fatalf("同组两台机器应都返回，得到 %+v", got.Machines)
+	}
+	keys := map[string]bool{}
+	for _, m := range got.Machines {
+		if m.Name != testMachineName {
+			t.Fatalf("分组名不符: %+v", m)
+		}
+		keys[m.Key] = true
+	}
+	if !keys["web-01"] || !keys["laptop-02（10.9.9.9）"] {
+		t.Fatalf("唯一键不符: %+v", got.Machines)
 	}
 }
 

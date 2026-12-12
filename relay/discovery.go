@@ -8,6 +8,7 @@ import (
 // discoveredMachineView 是给控制端令牌持有者的只读机器视图：
 // 只暴露路由名与展示所需的系统信息，不含管理面字段。
 type discoveredMachineView struct {
+	Key             string    `json:"key"`
 	Name            string    `json:"name"`
 	Hostname        string    `json:"hostname"`
 	Identity        string    `json:"identity"`
@@ -45,7 +46,7 @@ func (s *Server) handleDiscoveryMachines(w http.ResponseWriter, r *http.Request)
 	views := make([]discoveredMachineView, 0, len(machines))
 	for _, m := range machines {
 		views = append(views, discoveredMachineView{
-			Name: m.Name, Hostname: m.Hostname, Identity: m.Identity,
+			Key: m.Key, Name: m.Name, Hostname: m.Hostname, Identity: m.Identity,
 			OS: m.OS, Arch: m.Arch, AgentVersion: m.AgentVersion,
 			ConnectedAt: m.ConnectedAt, ConnectedForSec: m.ConnectedForSec,
 		})
