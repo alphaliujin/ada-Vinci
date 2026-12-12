@@ -23,6 +23,7 @@ struct NewChatSheet: View {
     /// 可选主机：relay 在前、直连在后；直连带稳定 UUID。
     private struct MachineOption: Identifiable {
         let name: String
+        let label: String
         let directID: UUID?
         var id: String { name }
         var isDirect: Bool { directID != nil }
@@ -33,7 +34,7 @@ struct NewChatSheet: View {
         return appState.machines.compactMap { status in
             guard seen.insert(status.name).inserted else { return nil }
             let direct = appState.config.directMachines.first { $0.name == status.name }
-            return MachineOption(name: status.name, directID: direct?.id)
+            return MachineOption(name: status.name, label: status.label, directID: direct?.id)
         }
     }
 
@@ -61,7 +62,7 @@ struct NewChatSheet: View {
                             ForEach(options) { option in
                                 Toggle(isOn: binding(for: option.name)) {
                                     HStack(spacing: 8) {
-                                        Text(option.name)
+                                        Text(option.label)
                                             .lineLimit(1)
                                             .truncationMode(.middle)
                                         Text(option.isDirect ? "直连" : "中继")
@@ -76,7 +77,7 @@ struct NewChatSheet: View {
                                     .contentShape(Rectangle())
                                 }
                                 .toggleStyle(.checkbox)
-                                .accessibilityLabel("绑定主机 \(option.name)")
+                                .accessibilityLabel("绑定主机 \(option.label)")
                                 .accessibilityIdentifier("pick-machine-\(option.name)")
                             }
                         }

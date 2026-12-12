@@ -177,8 +177,10 @@ final class RelayMonitorServiceTests: XCTestCase {
         addTeardownBlock { await service.stop() }
 
         let snapshot = try await firstSnapshot(where: { $0.discoveredNames == ["win-pc"] }, cursor)
-        XCTAssertEqual(snapshot.machines, [MachineStatus(name: "win-pc", state: .online, channels: 0)],
-                       "发现命中时应覆盖探活结果且不重复")
+        XCTAssertEqual(snapshot.machines,
+                       [MachineStatus(name: "win-pc", state: .online, channels: 0,
+                                      displayName: "WIN-PC")],
+                       "发现命中时应覆盖探活结果且不重复，并采用 relay 的展示名")
     }
 
     func testDiscoveryFailureRetainsPreviousListAndReportsError() async throws {

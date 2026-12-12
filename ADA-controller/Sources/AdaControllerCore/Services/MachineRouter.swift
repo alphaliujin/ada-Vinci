@@ -14,15 +14,23 @@ public enum OnlineState: String, Sendable {
 }
 
 public struct MachineStatus: Sendable, Equatable {
+    /// relay 路由名/绑定键（重连、会话绑定用它），不一定适合直接展示。
     public var name: String
+    /// 展示名：与 relay 仪表盘一致（identity，如「主机名（私网IP）」）；
+    /// nil 表示没有更友好的名字，直接展示 name。
+    public var displayName: String?
     public var state: OnlineState
     public var channels: Int
 
-    public init(name: String, state: OnlineState, channels: Int) {
+    public init(name: String, state: OnlineState, channels: Int,
+                displayName: String? = nil) {
         self.name = name
+        self.displayName = displayName
         self.state = state
         self.channels = channels
     }
+
+    public var label: String { displayName ?? name }
 }
 
 public protocol MachineRouting: Sendable {

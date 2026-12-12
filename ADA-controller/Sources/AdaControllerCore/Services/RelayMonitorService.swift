@@ -200,15 +200,28 @@ public actor RelayMonitorService {
 
         var out: [MachineStatus] = []
         for name in configured {
-            if discovered[name] != nil {
-                out.append(MachineStatus(name: name, state: .online, channels: 0))
+            if let match = discovered[name] {
+                out.append(MachineStatus(name: name, state: .online, channels: 0,
+                                         displayName: Self.displayName(for: match, routeName: name)))
             } else {
                 out.append(statusByName[name] ?? MachineStatus(name: name, state: .unknown, channels: 0))
             }
         }
         let extra = lastDiscovered.map(\.name).filter { !configured.contains($0) }.sorted()
-        out += extra.map { MachineStatus(name: $0, state: .online, channels: 0) }
+        out += extra.map { name in
+            MachineStatus(name: name, state: .online, channels: 0,
+                          displayName: Self.displayName(for: discovered[name], routeName: name))
+        }
         return out
+    }
+
+    /// 展示名与 relay 仪表盘（`identity || name`）一致：identity 为空或与
+    /// 路由名相同时不额外覆盖。
+    private static func displayName(for machine: DiscoveredMachine?,
+                                    routeName: String) -> String? {
+        guard let identity = machine?.identity,
+              !identity.isEmpty, identity != routeName else { return nil }
+        return identity
     }
 
     /// 汇总 relay 状态、机器状态与累计流量，向快照流投递一条新快照。

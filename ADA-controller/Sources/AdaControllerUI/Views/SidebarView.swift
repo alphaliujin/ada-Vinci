@@ -200,7 +200,7 @@ struct SidebarView: View {
     private func machineRow(_ row: MachineStatus) -> some View {
         HStack(spacing: 8) {
             StatusDot(color: row.state.tint, label: row.state.displayName)
-            Text(row.name)
+            Text(row.label)
                 .lineLimit(1)
             if appState.isDirectMachine(row.name) {
                 Text("直连")
@@ -229,13 +229,13 @@ struct SidebarView: View {
             }
             .buttonStyle(.borderless)
             .font(.caption2)
-            .help("重新连接 \(row.name)")
+            .help("重新连接 \(row.label)")
             .accessibilityIdentifier("machine-reconnect-\(row.name)")
             Text(row.state.displayName)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
-        .help("\(row.name)：\(row.state.displayName)（右键可重连或删除）")
+        .help("\(row.label)：\(row.state.displayName)（右键可重连或删除）")
         .contextMenu {
             Button("重新连接") {
                 appState.reconnectMachine(named: row.name)
@@ -248,7 +248,7 @@ struct SidebarView: View {
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("机器 \(row.name)，\(row.state.displayName)")
+        .accessibilityLabel("机器 \(row.label)，\(row.state.displayName)")
         .accessibilityIdentifier("machine-row-\(row.name)")
     }
 

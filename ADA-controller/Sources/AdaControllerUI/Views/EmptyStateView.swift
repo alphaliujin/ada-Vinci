@@ -15,7 +15,7 @@ struct EmptyStateView: View {
     /// 示例随可用机器切换：没有配置机器时展示本机任务，避免引导用户
     /// 在本机会话里发起无法执行的远端操作。
     private var examples: [String] {
-        if let firstMachine = machineStatuses.first?.name {
+        if let firstMachine = machineStatuses.first?.label {
             return [
                 "列出 \(firstMachine) 的进程",
                 "读取远端日志",
@@ -73,14 +73,14 @@ struct EmptyStateView: View {
                     ForEach(machineStatuses, id: \.name) { status in
                         HStack(spacing: 6) {
                             StatusDot(color: status.state.tint, label: status.state.displayName)
-                            Text(status.name)
+                            Text(status.label)
                                 .font(.callout)
                             Text(status.state.displayName)
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
                         .accessibilityElement(children: .combine)
-                        .accessibilityLabel("机器 \(status.name)，\(status.state.displayName)")
+                        .accessibilityLabel("机器 \(status.label)，\(status.state.displayName)")
                     }
                 }
             } else {
