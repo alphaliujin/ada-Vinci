@@ -128,6 +128,7 @@ func (m *machineEntry) snapshot() MachineInfo {
 // clientEntry 一条已注册 client 连接的在场状态。
 type clientEntry struct {
 	id          string
+	clientType  string // 展示类型：controller | helper（可选，仅仪表盘展示）
 	sess        *proto.Session
 	remoteAddr  string
 	connectedAt time.Time
@@ -145,6 +146,7 @@ func (c *clientEntry) snapshot() ClientInfo {
 	now := time.Now()
 	return ClientInfo{
 		ID:              c.id,
+		ClientType:      c.clientType,
 		RemoteAddr:      c.remoteAddr,
 		ConnectedAt:     c.connectedAt,
 		ConnectedForSec: int64(now.Sub(c.connectedAt).Seconds()),
@@ -176,6 +178,7 @@ type MachineInfo struct {
 
 type ClientInfo struct {
 	ID              string    `json:"id"`
+	ClientType      string    `json:"clientType"` // controller | helper；旧客户端为空
 	RemoteAddr      string    `json:"remoteAddr"`
 	ConnectedAt     time.Time `json:"connectedAt"`
 	ConnectedForSec int64     `json:"connectedForSec"`

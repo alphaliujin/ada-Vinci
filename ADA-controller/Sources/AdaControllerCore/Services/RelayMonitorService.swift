@@ -83,6 +83,7 @@ public actor RelayMonitorService {
             }
             resolvedRelay = RelayConnection(relayURL: configuration.relayURL,
                                             token: configuration.token,
+                                            clientType: "controller",
                                             dialer: dialer)
         }
         self.relay = resolvedRelay

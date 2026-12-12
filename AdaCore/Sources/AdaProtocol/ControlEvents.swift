@@ -14,6 +14,8 @@ public struct RegisterEvent: Codable, Sendable {
     public var arch: String?
     public var agentVersion: String?
     public var privateIP: String?
+    /// client 连接的展示类型："controller" | "helper"（仅用于仪表盘区分，不参与鉴权/路由）。
+    public var clientType: String? = nil
 
     public init(role: String, machineName: String) {
         self.role = role

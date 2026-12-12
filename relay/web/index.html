@@ -271,7 +271,7 @@ label { display: flex; flex-direction: column; gap: 4px; font-size: 14px; color:
           <label>账号 <input id="mailUser" placeholder="relay@example.com" autocomplete="username"></label>
         </div>
         <div class="row">
-          <label>密码 <input id="mailPass" type="password" placeholder="未设置" autocomplete="new-password"></label>
+          <label>发件密码 <input id="mailPass" type="password" placeholder="未设置" autocomplete="new-password"></label>
         </div>
         <div class="row">
           <label>发件邮箱 <input id="mailFrom" type="email" placeholder="relay@example.com"></label>
@@ -361,13 +361,21 @@ function renderMachines(ms) {
   }
 }
 
+function clientTypeLabel(t) {
+  if (t === "controller") return "控制端";
+  if (t === "helper") return "会话助手";
+  if (t === "local") return "本地服务";
+  return t ? esc(t) : "—";
+}
+
 function renderClients(cs) {
   $("statClients").textContent = cs.length;
   if (!cs.length) { $("clients").innerHTML = '<div class="empty">无控制端在线</div>'; return; }
-  let h = "<table><tr><th>ID</th><th>地址</th><th>已连</th><th>出/入</th><th>通道</th></tr>";
+  let h = "<table><tr><th>ID</th><th>类型</th><th>地址</th><th>已连</th><th>出/入</th><th>通道</th></tr>";
   for (const c of cs) {
     h += "<tr>"
       + "<td>" + esc(c.id) + "</td>"
+      + "<td>" + clientTypeLabel(c.clientType) + "</td>"
       + "<td>" + esc(c.remoteAddr) + "</td>"
       + "<td>" + secs(c.connectedForSec) + "</td>"
       + "<td>" + fmtBytes(c.bytesOut) + " / " + fmtBytes(c.bytesIn) + "</td>"

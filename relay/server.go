@@ -450,6 +450,7 @@ func (s *Server) awaitRegister(sess *proto.Session, role, tokenMachine, connID, 
 	}
 
 	entry := newClientEntry(buildClientID(ev.Hostname, ev.PrivateIP), sess, remoteAddr)
+	entry.clientType = strings.TrimSpace(ev.ClientType)
 	s.reg.AddClient(entry)
 	cs.entry = entry
 	s.notifyState()

@@ -28,6 +28,7 @@ final class ControlEventsTests: XCTestCase {
         XCTAssertNil(obj["machineName"])
         XCTAssertNil(obj["hostname"])
         XCTAssertNil(obj["privateIP"])
+        XCTAssertNil(obj["clientType"])
     }
 
     func testClientRegisterCarriesPrivateIP() throws {
@@ -35,6 +36,17 @@ final class ControlEventsTests: XCTestCase {
         ev.privateIP = "192.168.1.23"
         let obj = try JSONSerialization.jsonObject(with: encoder.encode(ev)) as! [String: Any]
         XCTAssertEqual(obj["privateIP"] as? String, "192.168.1.23")
+    }
+
+    func testClientRegisterCarriesClientType() throws {
+        var ev = RegisterEvent(role: "client", machineName: "")
+        ev.clientType = "helper"
+        let obj = try JSONSerialization.jsonObject(with: encoder.encode(ev)) as! [String: Any]
+        XCTAssertEqual(obj["clientType"] as? String, "helper")
+
+        let untyped = RegisterEvent(role: "client", machineName: "")
+        let plain = try JSONSerialization.jsonObject(with: encoder.encode(untyped)) as! [String: Any]
+        XCTAssertNil(plain["clientType"], "未设置类型时不应出现在线上格式")
     }
 
     func testRegisteredAndAttachDecode() throws {

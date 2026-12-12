@@ -67,6 +67,7 @@ func TestClientRegisterIdentity(t *testing.T) {
 	ev := proto.NewRegisterEvent(roleClient, "")
 	ev.Hostname = "alpha-macbook.local"
 	ev.PrivateIP = "192.168.1.23"
+	ev.ClientType = "helper"
 	sendEvent(t, sess, ev)
 	if got := waitEvent(t, sess); got["type"] != "registered" {
 		t.Fatalf("期望 registered，得到 %v", got)
@@ -75,6 +76,9 @@ func TestClientRegisterIdentity(t *testing.T) {
 	want := "alpha-macbook.local（192.168.1.23）"
 	if len(clients) != 1 || clients[0].ID != want {
 		t.Fatalf("clients = %+v, want ID %q", clients, want)
+	}
+	if clients[0].ClientType != "helper" {
+		t.Fatalf("ClientType = %q, want helper", clients[0].ClientType)
 	}
 }
 

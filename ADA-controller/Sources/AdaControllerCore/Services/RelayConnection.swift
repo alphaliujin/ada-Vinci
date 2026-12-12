@@ -43,6 +43,7 @@ public enum RelayConnectionError: Error, Equatable {
 public actor RelayConnection: RelayControlling {
     private let relayURL: URL
     private let token: String
+    private let clientType: String?
     private let dialer: Handshake.Dialer?
     private let statusProbe: Handshake.StatusProbe?
     private let privateIPProvider: @Sendable () -> String?
@@ -63,6 +64,7 @@ public actor RelayConnection: RelayControlling {
     private var generation = 0
 
     public init(relayURL: URL, token: String,
+                clientType: String? = nil,
                 dialer: Handshake.Dialer? = nil,
                 statusProbe: Handshake.StatusProbe? = nil,
                 privateIPProvider: @Sendable @escaping () -> String? = { LocalNetwork.primaryPrivateIPv4() },
@@ -74,6 +76,7 @@ public actor RelayConnection: RelayControlling {
                 backoffJitter: Double = 0.2) {
         self.relayURL = relayURL
         self.token = token
+        self.clientType = clientType
         self.dialer = dialer
         self.statusProbe = statusProbe
         self.privateIPProvider = privateIPProvider
@@ -108,7 +111,8 @@ public actor RelayConnection: RelayControlling {
                 let client = try await Client.connect(
                     relayURL: relayURL, token: token,
                     dialer: dialer, statusProbe: statusProbe,
-                    privateIP: privateIPProvider(), timeout: registerTimeout)
+                    privateIP: privateIPProvider(), clientType: clientType,
+                    timeout: registerTimeout)
                 // stop() 可能发生在 connect 等待期间：此时不再发布这条连接，
                 // 否则会留下一个无人关闭的会话并让 run 永久等待其关闭。
                 if stopped {
