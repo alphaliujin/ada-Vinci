@@ -428,7 +428,18 @@ func (s *Server) awaitRegister(sess *proto.Session, role, tokenMachine, connID, 
 		}
 
 		entry := newMachineEntry(machineName, sess, connID, remoteAddr, ev)
-		if old := s.reg.AddMachine(entry); old != nil {
+		old, conflict := s.reg.AddMachine(entry)
+		if conflict {
+			// 同名但身份不同：另一台机器已用该名字在线。拒绝新连接并保留旧连接，
+			// 否则两台机器会无限互踢；调用方应改用唯一机器名。
+			s.sendEvent(sess, proto.ErrorEvent{Type: "error", Code: "MACHINE_NAME_CONFLICT"})
+			sess.Close()
+			s.log.Warn("机器名冲突，拒绝连接", "machine", machineName,
+				"existingHost", old.hostname, "existingRemote", old.remoteAddr,
+				"incomingHost", ev.Hostname, "incomingRemote", remoteAddr)
+			return "", fmt.Errorf("机器名 %q 已被另一台机器（%s）占用", machineName, old.identity)
+		}
+		if old != nil {
 			// 重连顶替：新连接获胜，旧连接踢下线（旧通道全部作废 → client 侧收 0x0001）
 			s.log.Info("机器重连顶替", "machine", machineName, "oldConn", old.connID)
 			old.sess.Close()

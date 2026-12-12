@@ -19,8 +19,8 @@ func regMachine(name, connID string) *machineEntry {
 func TestRegistryMachineAddRemoveOwnership(t *testing.T) {
 	r := NewRegistry()
 	m := regMachine("web-server", "conn-1")
-	if old := r.AddMachine(m); old != nil {
-		t.Fatalf("首次注册应无旧条目，old = %v", old)
+	if old, conflict := r.AddMachine(m); old != nil || conflict {
+		t.Fatalf("首次注册应无旧条目且无冲突，old = %v, conflict = %v", old, conflict)
 	}
 	if r.Machine("web-server") != m {
 		t.Fatal("Machine 未命中")
@@ -50,11 +50,29 @@ func TestRegistryDuplicateMachineReturnsOld(t *testing.T) {
 	m1 := regMachine("web-server", "conn-1")
 	m2 := regMachine("web-server", "conn-2")
 	r.AddMachine(m1)
-	if old := r.AddMachine(m2); old != m1 {
-		t.Fatalf("重登记应返回旧条目，old = %v", old)
+	if old, conflict := r.AddMachine(m2); old != m1 || conflict {
+		t.Fatalf("同机重登记应返回旧条目且无冲突，old = %v, conflict = %v", old, conflict)
 	}
 	if r.Machine("web-server") != m2 {
 		t.Fatal("新条目未生效")
+	}
+}
+
+func TestRegistryMachineNameConflictKeepsExisting(t *testing.T) {
+	r := NewRegistry()
+	m1 := regMachine("web-server", "conn-1")
+	r.AddMachine(m1)
+
+	// 另一台机器（hostname / 私网 IP 不同）冒用同名：不得替换在线的 m1。
+	other := newMachineEntry("web-server", nil, "conn-2", "10.0.0.9:7000", proto.RegisterEvent{
+		Hostname: "laptop-02", OS: "windows", Arch: "amd64", AgentVersion: "0.1.0",
+		PrivateIP: "10.9.9.9",
+	})
+	if old, conflict := r.AddMachine(other); old != m1 || !conflict {
+		t.Fatalf("异机同名应判定冲突并返回现有条目，old = %v, conflict = %v", old, conflict)
+	}
+	if r.Machine("web-server") != m1 {
+		t.Fatal("冲突时不得替换已在线条目")
 	}
 }
 

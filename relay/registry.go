@@ -187,14 +187,26 @@ func NewRegistry() *Registry {
 	}
 }
 
-// AddMachine 注册（或替换）机器，返回被替换的旧条目。
-// 重连顶替：调用方负责关闭旧会话（旧通道随之全部作废）。
-func (r *Registry) AddMachine(m *machineEntry) (old *machineEntry) {
+// AddMachine 注册（或替换）机器。
+// 同名条目存在时按连接身份区分：同一台机器（hostname 与展示标识一致）视为
+// 重连顶替，返回旧条目；不同机器则拒绝注册（conflict=true，注册表保持旧条目），
+// 避免两台同名机器互相踢下线。
+func (r *Registry) AddMachine(m *machineEntry) (old *machineEntry, conflict bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	old = r.machines[m.name]
+	if old != nil && !sameMachine(old, m) {
+		return old, true
+	}
 	r.machines[m.name] = m
-	return old
+	return old, false
+}
+
+// sameMachine 判断两条同名注册是否来自同一台机器：hostname 与展示标识
+// （主机名 + 私网 IP）都一致才视为重连。hostname 缺失时无法证明是同一台，
+// 宁可按冲突拒绝，也不让未知身份互相顶替。
+func sameMachine(a, b *machineEntry) bool {
+	return a.hostname != "" && a.hostname == b.hostname && a.identity == b.identity
 }
 
 // RemoveMachine 仅当 connID 与现存条目一致才删除（归属校验：旧连接的

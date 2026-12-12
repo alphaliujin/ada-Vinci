@@ -199,6 +199,37 @@ func TestDuplicateAgentReplaces(t *testing.T) {
 	}
 }
 
+// TestDuplicateAgentNameFromDifferentMachineRejected 两台不同机器使用同一
+// 机器名时，relay 必须拒绝新连接并保留在线旧连接，而不是让双方无限互踢。
+func TestDuplicateAgentNameFromDifferentMachineRejected(t *testing.T) {
+	r := startRelay(t, nil)
+	sessA, _ := dialAgent(t, r, testMachineName, testMachineToken)
+
+	sessB := dialRaw(t, r, "/agent", testMachineToken, proto.RoleAcceptor)
+	ev := proto.NewRegisterEvent(roleAgent, testMachineName)
+	ev.Hostname, ev.OS, ev.Arch, ev.AgentVersion = "other-host", "windows", "amd64", "V0.9.0.1"
+	ev.PrivateIP = "10.9.9.9"
+	sendEvent(t, sessB, ev)
+
+	got := waitEvent(t, sessB)
+	if got["type"] != "error" || got["code"] != "MACHINE_NAME_CONFLICT" {
+		t.Fatalf("期望 MACHINE_NAME_CONFLICT，得到 %v", got)
+	}
+	select {
+	case <-sessB.Done():
+	case <-time.After(testTimeout):
+		t.Fatal("冲突连接应被断开")
+	}
+	select {
+	case <-sessA.Done():
+		t.Fatal("在线机器不应被异机同名连接踢下线")
+	default:
+	}
+	if m := r.srv.reg.Machine(testMachineName); m == nil || m.hostname != "web-01" {
+		t.Fatalf("冲突后注册表应保留在线机器，得到 %+v", m)
+	}
+}
+
 func TestConnLimit(t *testing.T) {
 	r := startRelay(t, func(c *Config) {
 		c.Limits.MaxConnections = 1
