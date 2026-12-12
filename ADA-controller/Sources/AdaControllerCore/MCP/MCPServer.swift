@@ -102,6 +102,9 @@ public actor MCPServer {
             await handleDirect(req)
         }
         readerFinished = true
+        // 客户端已断开：排队但尚未派发的调用直接丢弃。结果已无处投递，
+        // 继续执行只会在连接死亡后触发远端副作用（尤其 relay exec）。
+        requests.removeAll()
         // 读端结束＝客户端已断开：在途调用的响应无处投递。对齐 AgentMac
         // MCPServer 的 EOF 语义——取消所有在途 task，不让它们在连接死亡后
         // 继续占用会话。远端执行必须经 router.cancel(token) 才会真正终止

@@ -120,6 +120,9 @@ public struct ConfigStore: Sendable {
     // MARK: - 私有实现
 
     private static let relaySchemes: Set<String> = ["http", "https", "ws", "wss"]
+    /// 明文传输协议：仅允许指向本机回环，避免 client token 明文过网。
+    private static let cleartextRelaySchemes: Set<String> = ["http", "ws"]
+    private static let loopbackHosts: Set<String> = ["localhost", "127.0.0.1", "::1"]
     private static let allowedEfforts: Set<String> = ["low", "medium", "high", "xhigh", "max"]
 
     /// 拒绝组/其他用户可访问的配置文件（mode & 0o077 != 0）。
@@ -139,7 +142,8 @@ public struct ConfigStore: Sendable {
         }
     }
 
-    /// relayURL 必须是 http/https/ws/wss 且包含非空主机名。
+    /// relayURL 必须是 http/https/ws/wss 且包含非空主机名；
+    /// 明文 http/ws 仅允许本机回环地址。
     private static func validateRelayURL(_ relayURL: String) throws {
         let trimmed = relayURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed),
@@ -153,6 +157,22 @@ public struct ConfigStore: Sendable {
             throw ConfigError.invalid(
                 "relayURL 缺少主机名：「\(relayURL)」。示例：wss://relay.example.com")
         }
+        // Bearer client token 会随请求发出：非回环地址禁用明文协议。
+        if cleartextRelaySchemes.contains(scheme), !isLoopbackHost(host) {
+            throw ConfigError.invalid(
+                "relayURL 使用明文 \(scheme):// 时只允许本机回环地址"
+                + "（localhost、127.0.0.1、::1）：远程 relay 请改用 wss:// 或 https://，"
+                + "以免 client token 明文过网。当前主机：\(host)")
+        }
+    }
+
+    /// 主机名是否为本机回环地址；兼容 URL.host 对 IPv6 返回的方括号形式。
+    public static func isLoopbackHost(_ host: String) -> Bool {
+        var value = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if value.hasPrefix("["), value.hasSuffix("]") {
+            value = String(value.dropFirst().dropLast())
+        }
+        return loopbackHosts.contains(value)
     }
 
     /// 机器名去除首尾空白后必须非空且不重复（按去空白后的值比较）。

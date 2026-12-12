@@ -350,18 +350,22 @@ Developer ID 签名 + 公证。
   供随包 helper 连接 relay 使用，绝不进入日志、界面明文或 `config.json`。
 - **文件权限收紧**：应用数据目录 0700；`config.json`、会话转录、MCP/helper 配置
   均为 0600。`config.json` 若被放宽权限，加载会拒绝并提示 `chmod 600`。
+- **中继传输**：relayURL 使用明文 `ws://`/`http://` 时只允许本机回环地址
+  （localhost、127.0.0.1、::1）；远程 relay 必须使用 `wss://`/`https://`，
+  避免 client token 明文过网。
 - **直连审批通道**：会话级 Unix socket 位于 `/tmp`、权限 0600；服务端在 accept 后
   校验对端代码签名，只接受与本进程同一 Team ID 的随包 helper。无签名/ad-hoc
   开发构建没有 Team ID，此时退回 socket 文件权限边界，请仅在受控环境使用。
 - **日志全局掩码**：日志、导出与 `logs.ndjson` 在入缓冲前经 `SecretMasker` 掩码，
-  密钥不会以明文出现；helper 的错误消息与日志也从不包含 token。
+  密钥不会以明文出现；helper 的错误消息与日志也从不包含 token。`logs.ndjson`
+  达到 10 MiB 后轮转为 `logs.ndjson.1`（保留一份备份），不会无限增长。
 - **fail closed 的权限**：权限询问超时（60 秒）、会话结束、请求撤回、未知
   control 消息一律按拒绝处理；控制通道的异常不会放行工具，也不会中断进程。
-- **固定的 bypassPermissions 模式**：控制端始终以 `--permission-mode
-  bypassPermissions` 启动 Claude CLI；本机工具全部自动放行，直连机器的工具调用
-  仍由 App 的审批通道逐次批准。用户级 `~/.claude/settings.json` 的
-  `permissions.defaultMode` 也被设为 `bypassPermissions`，使终端里的 Claude CLI
-  使用同一模式。请仅在受控环境中使用。
+- **权限模式**：控制端默认以 `--permission-mode bypassPermissions` 启动 Claude CLI，
+  本机工具全部自动放行；高级设置开启「远程工具调用需逐次确认」后改用 `manual`，
+  `mcp__ada__*` 远程工具经 stdio 控制通道逐次批准。用户级
+  `~/.claude/settings.json` 的 `permissions.defaultMode` 也被设为
+  `bypassPermissions`，使终端里的 Claude CLI 使用同一模式。请仅在受控环境中使用。
 - **继承 `~/.claude` 的披露**：默认开启「继承用户 Claude 配置」。此时用户
   `settings` 中已 allow 的工具规则与 hooks **会直接生效，不经过应用的权限 sheet**。
   需要完全由应用把关时，关闭「继承用户配置」进入隔离模式（不加载用户级插件、

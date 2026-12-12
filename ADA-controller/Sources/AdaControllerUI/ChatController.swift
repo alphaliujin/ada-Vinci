@@ -9,7 +9,7 @@
 // - 维护发布给 SwiftUI 的状态：messages / streamingText / streamingThinking /
 //   toolProgress / state / rawEvents / focusMachine / model / actionableError /
 //   actionNotice；
-// - 会话持久化：begin 载入历史消息，事件推进后按 0.5 秒防抖写入 TranscriptStore，
+// - 会话持久化：begin 载入历史消息，事件推进后按 0.5 秒节流写入 TranscriptStore，
 //   shutdown 时立即写入；写入成功后通过 onSessionUpdate 通知 AppState 刷新侧栏；
 // - 认证失败（result 文本包含 "Not logged in"）转为可操作的 actionableError。
 //
@@ -80,7 +80,7 @@ public final class ChatController: ObservableObject {
 
     /// 事件归约器；messages 是它的追加投影（历史消息在 begin 时已单独载入）。
     private var reducer = ChatEventReducer()
-    /// 0.5 秒防抖保存任务；每次事件推进时取消并重建。
+    /// 0.5 秒节流保存任务；在途期间不再重建，保证长轮次也按期落盘。
     private var saveTask: Task<Void, Never>?
     /// 会话代际：每次 begin 递增，旧会话的迟到事件据此丢弃。
     private var generation = 0
@@ -700,13 +700,16 @@ public final class ChatController: ObservableObject {
         }
     }
 
-    /// 0.5 秒防抖保存：连续事件只触发最后一次落盘，避免高频写盘。
+    /// 0.5 秒节流保存：在途期间不重建任务，事件持续推进时也至少每 0.5 秒
+    /// 落盘一次。若沿用「每个事件都重置计时器」的防抖，连续 token 会让保存
+    /// 永远等不到静默期，崩溃/强退时整轮已显示内容都会丢失。
     private func schedulePersist() {
-        saveTask?.cancel()
+        guard saveTask == nil else { return }
         saveTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled, let self else { return }
             self.persistNow()
+            self.saveTask = nil
         }
     }
 
@@ -752,6 +755,9 @@ public final class ChatController: ObservableObject {
             streamingText = reducer.streamingText
             streamingThinking = reducer.streamingThinking
             toolProgress = reducer.toolProgress
+            // 助手文本、思考与工具调用同样属于用户可见进展：定期落盘，
+            // 长轮次中崩溃/强退最多丢一个节流窗口，而不是整轮。
+            schedulePersist()
 
             if case .apiError(let reason) = businessEvent {
                 actionableError = "模型 API 连接失败：\(reason)。"

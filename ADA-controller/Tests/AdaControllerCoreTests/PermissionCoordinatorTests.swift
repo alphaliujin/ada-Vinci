@@ -195,6 +195,22 @@ final class PermissionCoordinatorTests: XCTestCase {
     }
 
     /// cancelAll 把活动与排队中的请求全部以「权限请求已撤回」拒绝，不留悬挂的 ask。
+    /// CLI 的 control_cancel_request 先于询问任务到达：ask 应直接返回拒绝，
+    /// 不发布权限 sheet；撤回记录被消费后同 id 才会重新按正常请求处理。
+    func testCancelBeforeAskSuppressesPublishing() async throws {
+        let coordinator = PermissionCoordinator(timeout: 5)
+        await coordinator.cancel("req-early")
+
+        let request = makeRequest(id: "req-early")
+        let decision = try await withTimeout {
+            await coordinator.ask(request)
+        }
+        XCTAssertEqual(decision,
+                       PermissionDecision(choice: .deny, message: "权限请求已撤回"))
+        let pending = await coordinator.pending()
+        XCTAssertNil(pending, "已撤回的请求不得发布到 UI")
+    }
+
     func testCancelAllDeniesQueuedAndActive() async throws {
         let coordinator = PermissionCoordinator(timeout: 5)
 

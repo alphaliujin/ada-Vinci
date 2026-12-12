@@ -146,8 +146,10 @@ final class ProcessRunnerTests: XCTestCase {
                                               ofItemAtPath: script.path)
 
         do {
-            _ = try await withTimeout(.seconds(5)) {
-                try await self.runner.run(executable: script, timeout: 0.5)
+            // 2s 超时：给 /bin/sh 启动、fork 孙进程与写两个 PID 文件留出余量；
+            // 用例验证的是超时后整棵树被杀，而不是 0.5s 内的启动性能。
+            _ = try await withTimeout(.seconds(10)) {
+                try await self.runner.run(executable: script, timeout: 2.0)
             }
             XCTFail("应超时")
         } catch {

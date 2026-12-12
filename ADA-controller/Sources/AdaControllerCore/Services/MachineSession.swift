@@ -249,6 +249,10 @@ public actor MachineSession {
             do {
                 guard let chunk = try await channel.read() else { throw MachineSessionError.closed }
                 buffer.append(chunk)
+                if buffer.count > NDJSONLimits.maxLineBytes {
+                    throw MachineSessionError.protocolError(
+                        "对端单行超过 \(NDJSONLimits.maxLineBytes / (1 << 20)) MiB，已关闭会话")
+                }
             } catch let close as CloseError {
                 if close.reason == .unknownMachine { throw MachineSessionError.unknownMachine }
                 throw MachineSessionError.closed

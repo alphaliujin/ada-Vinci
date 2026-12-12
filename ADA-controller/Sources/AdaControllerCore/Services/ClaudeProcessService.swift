@@ -115,6 +115,10 @@ public actor ClaudeProcessService {
     private var stderrContinuation: AsyncStream<Data>.Continuation?
     /// 消费流的 pump 任务；teardown 时取消。
     private var pumpTasks: [Task<Void, Never>] = []
+    /// 本次会话应完成的 pump 数（stdout/stderr）与已完成数。
+    /// stop 在拆传输前有界等待它排空，避免丢掉管道中尚未消费的末尾事件。
+    private var expectedPumpCount = 0
+    private var finishedPumpCount = 0
     /// 仍在询问用户、尚未回执的权限请求 id（termination 时全部撤回）。
     private var pendingPermissionIDs: Set<String> = []
     /// 权限请求 id → 处理任务，供记账与去重。
@@ -260,14 +264,22 @@ public actor ClaudeProcessService {
         onEvent(.stateChanged(.running))
 
         // 8. pump：行为与顺序由单一任务保证（stdout 行按到达顺序逐条处理）。
+        expectedPumpCount = 2
+        finishedPumpCount = 0
         let stdoutPump = Task { [weak self] in
             var splitter = LineSplitter()
             for await chunk in stdoutStream {
                 for line in splitter.append(chunk) {
                     await self?.handleStdoutLine(line, generation: generation)
                 }
+                if splitter.overflowed { break }
             }
-            await self?.handleStdoutEOF(generation: generation)
+            if splitter.overflowed {
+                await self?.failForOversizedLine(stream: "stdout", generation: generation)
+            } else {
+                await self?.handleStdoutEOF(generation: generation)
+            }
+            await self?.pumpFinished(generation: generation)
         }
         let stderrPump = Task { [weak self] in
             var splitter = LineSplitter()
@@ -275,7 +287,12 @@ public actor ClaudeProcessService {
                 for line in splitter.append(chunk) {
                     await self?.emitStderrLine(line, generation: generation)
                 }
+                if splitter.overflowed { break }
             }
+            if splitter.overflowed {
+                await self?.failForOversizedLine(stream: "stderr", generation: generation)
+            }
+            await self?.pumpFinished(generation: generation)
         }
         pumpTasks = [stdoutPump, stderrPump]
         return generation
@@ -338,6 +355,7 @@ public actor ClaudeProcessService {
             await writer.close()
         }
         if await pollUntilExited(process, seconds: 5) {
+            await waitForPumpsToDrain(generation: generation)
             await finishStopped(exitCode: safeExitCode(of: process), generation: generation)
             await teardownTransport(generation: generation)
             return
@@ -348,6 +366,7 @@ public actor ClaudeProcessService {
             process.terminate()
         }
         if await pollUntilExited(process, seconds: 1) {
+            await waitForPumpsToDrain(generation: generation)
             await finishStopped(exitCode: safeExitCode(of: process), generation: generation)
             await teardownTransport(generation: generation)
             return
@@ -359,6 +378,7 @@ public actor ClaudeProcessService {
             kill(pid, SIGKILL)
         }
         _ = await pollUntilExited(process, seconds: 1)
+        await waitForPumpsToDrain(generation: generation)
         await finishStopped(exitCode: safeExitCode(of: process), generation: generation)
         await teardownTransport(generation: generation)
     }
@@ -429,6 +449,60 @@ public actor ClaudeProcessService {
         // 此时不能再清理属于新会话的流。
         guard generation == sessionGeneration else { return }
         cleanupStreams()
+    }
+
+    /// 标记一条 pump 已消费完流（或已因超限/取消退出）。
+    private func pumpFinished(generation: Int) {
+        guard generation == sessionGeneration else { return }
+        finishedPumpCount += 1
+    }
+
+    /// 有界等待 stdout/stderr pump 排空：进程退出时管道里可能还有最后一轮
+    /// assistant/result 行。超时后由 teardown 取消，绝不无限挂起。
+    private func waitForPumpsToDrain(generation: Int,
+                                     timeout: Duration = .seconds(1)) async {
+        guard generation == sessionGeneration else { return }
+        let expected = expectedPumpCount
+        guard expected > 0 else { return }
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        while finishedPumpCount < expected, ContinuousClock.now < deadline {
+            if Task.isCancelled { return }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// 流中出现超过 NDJSONLimits.maxLineBytes 的单行：协议已不可恢复。
+    /// 以 failed 收尾并终止进程，避免拖着无法解析的会话继续运行。
+    private func failForOversizedLine(stream: String, generation: Int) async {
+        guard generation == sessionGeneration, currentState == .running else { return }
+        // 直接进入终态 failed，不再补发 stopped（进程尚未自然退出）。
+        stoppedEmitted = true
+        let message = "CLI \(stream) 单行超过 "
+            + "\(NDJSONLimits.maxLineBytes / (1 << 20)) MiB，已终止会话"
+        currentState = .failed(message)
+        emit(.stateChanged(.failed(message)))
+
+        let pendingIDs = Array(pendingPermissionIDs)
+        pendingPermissionIDs.removeAll()
+        permissionTasks.removeAll()
+        let writer = stdinWriter
+        stdinWriter = nil
+        for requestID in pendingIDs {
+            await prompting.cancel(requestID)
+        }
+
+        if let process, process.isRunning {
+            process.terminate()
+            let exited = await pollUntilExited(process, seconds: 1)
+            if !exited, process.isRunning, process.processIdentifier > 0 {
+                kill(process.processIdentifier, SIGKILL)
+                _ = await pollUntilExited(process, seconds: 1)
+            }
+        }
+        if let writer {
+            await writer.close()
+        }
+        await teardownTransport(generation: generation)
     }
 
     /// stderr 一行：UTF-8 容错解码后上报。

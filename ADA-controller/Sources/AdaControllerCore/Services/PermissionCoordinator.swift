@@ -78,6 +78,11 @@ public actor PermissionCoordinator: PermissionPrompting {
     private var subscribers: [UUID: AsyncStream<PermissionRequest?>.Continuation] = [:]
     /// 活动请求的超时任务；请求解决 / 撤回时移除并取消。
     private var timeoutTasks: [String: Task<Void, Never>] = [:]
+    /// 已撤回但尚未开始 ask 的请求 id（CLI 的 control_cancel_request 可能
+    /// 先于权限询问的处理任务到达）。ask 注册时先消费这里，直接以拒绝返回，
+    /// 不发布到 UI；有界 FIFO，丢弃最旧记录只会让迟到请求重新弹出一次。
+    private var withdrawnBeforeAsk: [String] = []
+    private let maxWithdrawnBeforeAsk = 64
 
     /// 创建协调器；timeout 为单个权限询问的等待时长（秒，默认 60）。
     public init(timeout: TimeInterval = 60) {
@@ -93,6 +98,10 @@ public actor PermissionCoordinator: PermissionPrompting {
     /// - 否则进入队列：空闲时立即成为活动请求并发布，忙时等前一个解决后按 FIFO 发布；
     /// - 返回决定与 resolve 时的选择一致（拒绝携带固定文案）。
     public func ask(_ request: PermissionRequest) async -> PermissionDecision {
+        if let index = withdrawnBeforeAsk.firstIndex(of: request.id) {
+            withdrawnBeforeAsk.remove(at: index)
+            return PermissionDecision(choice: .deny, message: "权限请求已撤回")
+        }
         if sessionAllowedTools.contains(request.toolName) {
             return PermissionDecision(choice: .allowSession)
         }
@@ -111,10 +120,15 @@ public actor PermissionCoordinator: PermissionPrompting {
     }
 
     /// 撤回指定请求：恢复其 ask 为拒绝（「权限请求已撤回」），
-    /// 若是活动请求则清空并发布下一个。找不到时是安全空操作
-    /// （CLI 的撤回可能晚于超时或用户决定）。
+    /// 若是活动请求则清空并发布下一个。尚未开始 ask 的先记下 id，
+    /// 等询问到达时直接拒绝，避免已取消的请求仍弹出权限 sheet。
     public func cancel(_ requestID: String) async {
-        _ = removeRequest(requestID: requestID, message: "权限请求已撤回")
+        if removeRequest(requestID: requestID, message: "权限请求已撤回") { return }
+        guard !withdrawnBeforeAsk.contains(requestID) else { return }
+        withdrawnBeforeAsk.append(requestID)
+        if withdrawnBeforeAsk.count > maxWithdrawnBeforeAsk {
+            withdrawnBeforeAsk.removeFirst()
+        }
     }
 
     // MARK: - UI 交互

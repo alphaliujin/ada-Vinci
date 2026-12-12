@@ -240,6 +240,36 @@ final class ClaudeProcessServiceTests: XCTestCase {
         XCTAssertEqual(stoppedCount(recorder), 1, "stopped 状态只应发出一次")
     }
 
+    /// stop 关闭 stdin 后，脚本输出的最后一轮 assistant/result 必须被 pump
+    /// 消费完再拆传输，不能丢在管道里。
+    func testStopDrainsTailEventsBeforeTeardown() async throws {
+        let script = try makeScript("""
+        echo '{"type":"system","subtype":"init","session_id":"sess-tail"}'
+        IFS= read -r line
+        echo '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"tail"}]}}'
+        echo '{"type":"result","subtype":"success","result":"done","session_id":"sess-tail"}'
+        """)
+        let recorder = EventRecorder()
+        let service = ClaudeProcessService(prompting: FakePrompter())
+        await service.start(makeSpec(script: script), onEvent: { recorder.record($0) })
+
+        let running = await waitForEvent(recorder) { event in
+            if case .stateChanged(.running) = event { return true }
+            return false
+        }
+        XCTAssertNotNil(running, "启动成功后应发出 running 状态")
+
+        try await withTimeout(.seconds(5)) { await service.stop() }
+
+        XCTAssertTrue(recorder.events.contains(.item(.event(.assistantText("tail")))),
+                      "停止时管道中的最后一条 assistant 文本不得丢失")
+        let result = recorder.events.contains { event in
+            guard case .item(.event(.result(_, let summary, _, _, _))) = event else { return false }
+            return summary == "done"
+        }
+        XCTAssertTrue(result, "停止时管道中的 result 事件不得丢失")
+    }
+
     /// 子进程中途退出（exit 7）：stopped 恰好一次，之后 send/stop 安全。
     func testChildExitMidTurnEmitsStoppedOnceAndHandlersSurvive() async throws {
         let script = try makeScript("""
@@ -480,6 +510,18 @@ final class ClaudeProcessServiceTests: XCTestCase {
         XCTAssertEqual(state, .running, "旧 token 的 stop 不得停掉新会话")
 
         try await withTimeout(.seconds(5)) { await service.stop() }
+    }
+
+    /// 单行超过上限时丢弃缓冲并标记 overflowed，调用方据此终止会话，
+    /// 无换行字节流不能撑爆内存。
+    func testLineSplitterCapsUnterminatedLine() {
+        var splitter = LineSplitter(maxLineBytes: 8)
+        XCTAssertEqual(splitter.append(Data("12345678".utf8)), [])
+        XCTAssertFalse(splitter.overflowed)
+        XCTAssertEqual(splitter.append(Data("9".utf8)), [])
+        XCTAssertTrue(splitter.overflowed)
+        XCTAssertEqual(splitter.append(Data("\nnext\n".utf8)), [],
+                       "超限后不再接收数据")
     }
 
     /// 跨块切行：残余留在内部，完整行按序返回。

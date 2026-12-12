@@ -7,7 +7,8 @@
 // - 所有文本在入缓冲前经 SecretMasker 全局掩码：日志、导出数据与文件里
 //   永远不会出现原始密钥（设计文档 §6.8 安全约定）；
 // - 可选 fileURL：每追加一条日志，向文件追加一行掩码后的 NDJSON
-//   （LogEntry 的 ISO8601 JSON 编码 + 换行），便于事后排查；
+//   （LogEntry 的 ISO8601 JSON 编码 + 换行），便于事后排查；文件超过
+//   maxFileBytes 时轮转为 `<name>.1`（只保留一份旧文件），不会无限增长；
 // - 文件日志是尽力而为：目录 0700、文件 0600，任何文件错误都被静默吞掉，
 //   日志系统本身绝不能崩溃、抛错或阻塞主流程。
 //
@@ -61,6 +62,8 @@ public actor LogStore {
     private let capacity: Int
     /// 可选的 NDJSON 文件日志位置；nil 表示只保留内存日志。
     private let fileURL: URL?
+    /// 单个文件的大小上限（字节）；达到后在下次追加前轮转。
+    private let maxFileBytes: Int
     /// 内存环形缓冲，最旧在前、最新在后。
     private var entries: [LogEntry] = []
 
@@ -68,9 +71,14 @@ public actor LogStore {
     /// - Parameters:
     ///   - capacity: 内存中保留的最大条数；≤ 0 按 1 处理。
     ///   - fileURL: 可选的日志文件路径（父目录不存在时在首次写入时创建）。
-    public init(capacity: Int = 1000, fileURL: URL? = nil) {
+    ///   - maxFileBytes: 单个日志文件的大小上限（字节，默认 10 MiB）；
+    ///     达到上限后在下次追加前轮转为 `<name>.1`（覆盖旧备份）。
+    public init(capacity: Int = 1000,
+                fileURL: URL? = nil,
+                maxFileBytes: Int = 10 << 20) {
         self.capacity = max(1, capacity)
         self.fileURL = fileURL
+        self.maxFileBytes = max(1, maxFileBytes)
     }
 
     /// 追加一条日志。
@@ -135,6 +143,16 @@ public actor LogStore {
             encoder.dateEncodingStrategy = .iso8601
             var line = try encoder.encode(entry)
             line.append(0x0A) // '\n'：保证 NDJSON 一行一条。
+
+            // 达到大小上限：当前文件轮转为 <name>.1（覆盖旧备份），
+            // 新文件从空开始，长期运行也不会占满磁盘。
+            if let attributes = try? fileManager.attributesOfItem(atPath: fileURL.path),
+               let size = attributes[.size] as? NSNumber,
+               size.intValue >= maxFileBytes {
+                let backup = fileURL.appendingPathExtension("1")
+                try? fileManager.removeItem(at: backup)
+                try? fileManager.moveItem(at: fileURL, to: backup)
+            }
 
             // 首次写入时以 0600 创建文件；已存在则直接追加。
             if !fileManager.fileExists(atPath: fileURL.path) {

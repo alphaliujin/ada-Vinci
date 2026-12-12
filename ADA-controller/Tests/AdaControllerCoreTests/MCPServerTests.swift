@@ -169,14 +169,19 @@ actor LineSink {
 final class MCPServerTests: XCTestCase {
     func testInitializeListCallAndMachineStripping() async throws {
         let router = MCPFakeRouter()
-        let source = LineSource([
+        let source = GatedLineSource([
             #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
             #"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
             #"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"exec","arguments":{"machine":"m","command":"echo"}}}"#,
         ])
         let sink = LineSink()
         let server = MCPServer(router: router) { data in await sink.add(data) }
-        await server.run { await source.next() }
+        async let finished = server.run { await source.next() }
+
+        let gotAll = await sink.waitUntil(count: 3)
+        XCTAssertTrue(gotAll, "initialize、tools/list 与 tools/call 都应收到响应")
+        await source.finish()
+        await finished
 
         let lines = await sink.objects
         XCTAssertEqual(lines.count, 3)
@@ -211,14 +216,19 @@ final class MCPServerTests: XCTestCase {
     /// 绑定列表内的机器照常执行：允许列表只做过滤，不改变合法调用的路由。
     func testAllowedMachineCallIsRouted() async throws {
         let router = MCPFakeRouter()
-        let source = LineSource([
+        let source = GatedLineSource([
             #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"exec","arguments":{"machine":"m1","command":"echo"}}}"#,
         ])
         let sink = LineSink()
         let server = MCPServer(router: router, allowedMachines: ["m1", "m2"]) { data in
             await sink.add(data)
         }
-        await server.run { await source.next() }
+        async let finished = server.run { await source.next() }
+
+        let gotResult = await sink.waitUntil(count: 1)
+        XCTAssertTrue(gotResult, "合法调用应收到响应")
+        await source.finish()
+        await finished
 
         XCTAssertEqual(router.lastMachine, "m1")
         XCTAssertEqual(router.machinesCalled, ["m1": 1])
@@ -236,14 +246,19 @@ final class MCPServerTests: XCTestCase {
             "exitCode": 2, "truncated": true,
             "stdout": "hello\n", "stderr": "warn\n",
         ])
-        let source = LineSource([
+        let source = GatedLineSource([
             #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"exec","arguments":{"machine":"m1","command":"false"}}}"#,
         ])
         let sink = LineSink()
         let server = MCPServer(router: router, allowedMachines: ["m1"]) { data in
             await sink.add(data)
         }
-        await server.run { await source.next() }
+        async let finished = server.run { await source.next() }
+
+        let gotResult = await sink.waitUntil(count: 1)
+        XCTAssertTrue(gotResult, "直连 exec 应收到响应")
+        await source.finish()
+        await finished
 
         let lines = await sink.objects
         let result = try XCTUnwrap(lines[0]["result"] as? [String: Any])
@@ -302,12 +317,17 @@ final class MCPServerTests: XCTestCase {
     func testToolErrorBecomesIsErrorContent() async throws {
         let router = MCPFakeRouter()
         router.error = MachineSessionError.unknownMachine
-        let source = LineSource([
+        let source = GatedLineSource([
             #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"exec","arguments":{"machine":"m","command":"x"}}}"#,
         ])
         let sink = LineSink()
         let server = MCPServer(router: router) { data in await sink.add(data) }
-        await server.run { await source.next() }
+        async let finished = server.run { await source.next() }
+
+        let gotResult = await sink.waitUntil(count: 1)
+        XCTAssertTrue(gotResult, "工具失败也应回 isError 响应")
+        await source.finish()
+        await finished
         let result = (await sink.objects)[0]["result"] as? [String: Any]
         XCTAssertEqual(result?["isError"] as? Bool, true)
     }
@@ -433,6 +453,35 @@ final class MCPServerTests: XCTestCase {
         XCTAssertEqual(((lines[1]["result"] as? [String: Any])?["isError"]) as? Bool, false)
     }
 
+    /// EOF 语义：排队但尚未派发的调用必须丢弃，不能在客户端断开后执行远端命令。
+    func testEOFDropsQueuedCallsWithoutDispatching() async throws {
+        let router = MCPFakeRouter()
+        router.holdCalls()
+        let source = GatedLineSource((1...5).map { id in
+            #"{"jsonrpc":"2.0","id":\#(id),"method":"tools/call","params":{"name":"exec","arguments":{"machine":"m\#(id)","command":"x"}}}"#
+        })
+        let sink = LineSink()
+        let server = MCPServer(router: router) { data in await sink.add(data) }
+        async let finished = server.run { await source.next() }
+
+        // 4 个并发槽被占满：m1...m4 已进入 router，m5 仍在待办队列。
+        let fourStarted = await waitUntil(timeout: .seconds(3)) {
+            router.machinesCalled.count == 4
+        }
+        XCTAssertTrue(fourStarted, "应有 4 个调用占满并发槽")
+
+        await source.finish()
+        let cancelled = await waitUntil(timeout: .seconds(3)) {
+            router.cancelledMachines.count == 4
+        }
+        XCTAssertTrue(cancelled, "EOF 应取消全部在途调用")
+        router.releaseCalls()
+        await finished
+
+        XCTAssertNil(router.machinesCalled["m5"], "EOF 后不得派发排队中的调用")
+        XCTAssertEqual(router.machinesCalled.values.reduce(0, +), 4)
+    }
+
     /// 待办上限 64：闸住全部调用后灌 70 条 tools/call——恰好 64 条被接受
     /// （最多 4 在途 + 其余排队），6 条立即收到 -32603；读循环不断连，
     /// 闸门期间 ping 正常响应（直答请求内联处理、不计入待办上限）。
@@ -444,7 +493,7 @@ final class MCPServerTests: XCTestCase {
             #"{"jsonrpc":"2.0","id":\#(id),"method":"tools/call","params":{"name":"exec","arguments":{"machine":"m","command":"x"}}}"#
         }
         lines.append(#"{"jsonrpc":"2.0","id":999,"method":"ping"}"#)
-        let source = LineSource(lines)
+        let source = GatedLineSource(lines)
         let sink = LineSink()
         let server = MCPServer(router: router) { data in await sink.add(data) }
         async let finished = server.run { await source.next() }
@@ -465,6 +514,7 @@ final class MCPServerTests: XCTestCase {
 
         router.releaseCalls()
         let allDone = await sink.waitUntil(count: 71, timeout: .seconds(5))
+        await source.finish()
         await finished
         XCTAssertTrue(allDone, "释放闸门后 64 条结果应全部送达")
         let objects = await sink.objects

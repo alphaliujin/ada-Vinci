@@ -133,12 +133,18 @@ struct SettingsDraft: Equatable {
     var validation: SettingsValidation {
         var result = SettingsValidation()
 
-        // relay：ws/wss 且带主机名（与 ConfigStore 的宽松规则相比更严格）。
+        // relay：ws/wss 且带主机名（与 ConfigStore 的宽松规则相比更严格）；
+        // 明文 ws 只允许本机回环，远程 relay 必须 wss，避免 token 明文过网。
         if let url = URL(string: trimmedRelayURL),
            let scheme = url.scheme?.lowercased(),
            scheme == "ws" || scheme == "wss",
            let host = url.host, !host.isEmpty {
-            result.relayError = nil
+            if scheme == "ws", !ConfigStore.isLoopbackHost(host) {
+                result.relayError = "远程中继必须使用 wss://；ws:// 仅允许本机回环地址"
+                    + "（localhost、127.0.0.1、::1），以免 client token 明文传输"
+            } else {
+                result.relayError = nil
+            }
         } else {
             result.relayError = "中继地址必须是 ws:// 或 wss:// 开头且包含主机名，"
                 + "例如 wss://relay.example.com"
@@ -303,6 +309,9 @@ public struct SettingsView: View {
     @State private var saveError: String?
     /// 是否显示「已保存」；任何后续编辑都会让它失效。
     @State private var saveConfirmation = false
+    /// 最近一次保存后的草稿快照：commitAfterSave 会规范化草稿并触发
+    /// onChange，只有与快照不同的后续编辑才应清除「已保存」提示。
+    @State private var savedDraftSnapshot: SettingsDraft?
 
     public init() {
         _draft = State(initialValue: SettingsDraft(config: AppConfig(),
@@ -331,9 +340,12 @@ public struct SettingsView: View {
         }
         .frame(minWidth: 620, minHeight: 460)
         .onAppear { loadIfNeeded() }
-        .onChange(of: draft) { _, _ in
-            // 任何编辑都会让「已保存」提示失效；保存错误保留到下次保存尝试。
-            if saveConfirmation { saveConfirmation = false }
+        .onChange(of: draft) { _, newValue in
+            // 保存成功后的规范化会更新草稿（含私有基线），不应清掉提示；
+            // 只有用户再次编辑（与保存时快照不同）才让它失效。
+            if saveConfirmation, newValue != savedDraftSnapshot {
+                saveConfirmation = false
+            }
         }
     }
 
@@ -431,6 +443,7 @@ public struct SettingsView: View {
             saveConfirmation = false
         } else {
             draft.commitAfterSave(tokenSaved: token != nil, savedConfig: config)
+            savedDraftSnapshot = draft
             saveConfirmation = true
         }
     }

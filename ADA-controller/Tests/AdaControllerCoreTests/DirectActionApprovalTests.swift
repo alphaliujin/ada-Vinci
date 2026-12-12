@@ -110,6 +110,35 @@ final class DirectActionApprovalTests: XCTestCase {
         XCTAssertEqual(count, 1, "一次批准恰好执行一次")
     }
 
+    /// cancel 先于 submit 到达（helper 走独立连接）：记录撤回，申请到达时
+    /// 直接拒绝且不发布审批；只读直通也不能绕过撤回。
+    func testWithdrawBeforeSubmitDeniesWithoutPublishing() async throws {
+        let fixture = makeFixture()
+        await fixture.gate.beginSession(fixture.sessionID)
+        let requestID = UUID()
+        await fixture.gate.withdraw(requestID: requestID)
+
+        let readOnly = await fixture.gate.authorizeReadOnly(
+            sessionID: fixture.sessionID,
+            machineID: fixture.machineID,
+            machineName: fixture.machineName,
+            tool: "file_read",
+            arguments: Data("{}".utf8),
+            requestID: requestID)
+        XCTAssertNil(readOnly, "已撤回的请求不得被只读直通放行")
+
+        let outcome = await fixture.gate.submit(
+            sessionID: fixture.sessionID,
+            machineID: fixture.machineID,
+            machineName: fixture.machineName,
+            tool: "exec",
+            arguments: Data("{}".utf8),
+            requestID: requestID)
+        XCTAssertEqual(outcome, .denied("调用已取消"))
+        let pending = await fixture.gate.currentRequest()
+        XCTAssertNil(pending, "已撤回的申请不得再发布审批")
+    }
+
     func testChangedArgumentsNeedNewApproval() async throws {
         let fixture = makeFixture()
         await fixture.gate.beginSession(fixture.sessionID)

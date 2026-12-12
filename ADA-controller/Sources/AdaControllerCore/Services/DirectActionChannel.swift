@@ -260,7 +260,7 @@ public actor DirectActionServer {
             guard let parsed = try? JSONSerialization.jsonObject(with: line),
                   let object = parsed as? [String: Any] else { continue }
             if let cancel = object["cancel"] as? String, let id = UUID(uuidString: cancel) {
-                _ = await approval.deny(requestID: id, reason: "调用已取消")
+                await approval.withdraw(requestID: id)
                 executing[id]?.cancel()
                 continue
             }
@@ -560,6 +560,8 @@ private enum SocketLineIO {
             }
             if count <= 0 { return nil }
             buffer.append(contentsOf: chunk[0..<count])
+            // 无换行字节流不得让缓冲无限增长：超限即按连接已关闭处理。
+            if buffer.count > NDJSONLimits.maxLineBytes { return nil }
             if let newline = buffer.firstIndex(of: 0x0a) {
                 return Data(buffer[..<newline])
             }

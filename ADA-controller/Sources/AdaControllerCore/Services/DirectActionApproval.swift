@@ -76,6 +76,11 @@ public actor DirectActionApproval {
     private var continuations: [UUID: CheckedContinuation<Outcome, Never>] = [:]
     private var order: [UUID] = []
     private var timeoutTasks: [UUID: Task<Void, Never>] = [:]
+    /// 已撤回但尚未 submit 的请求 id（cancel 先于申请到达）。
+    /// 有界 FIFO：id 由 helper 每次新生成，丢失最旧记录只会让迟到申请重新
+    /// 弹审批，不会误放行；不记录则会在用户取消后仍弹出审批并执行。
+    private var withdrawn: [UUID] = []
+    private let maxWithdrawn = 256
     private var updatesContinuation: AsyncStream<DirectActionRequest?>.Continuation?
 
     public init(timeout: Duration = .seconds(60)) {
@@ -111,6 +116,12 @@ public actor DirectActionApproval {
         guard activeSessionID == sessionID else {
             return .denied("会话已切换或结束，拒绝执行")
         }
+        // cancel 可能先于本申请到达（helper 走独立连接）；已撤回的申请不得
+        // 再创建审批，否则用户取消后仍会弹窗并在批准后执行。
+        if let index = withdrawn.firstIndex(of: requestID) {
+            withdrawn.remove(at: index)
+            return .denied("调用已取消")
+        }
         // 重复 ID 不得替换已展示的待审批请求（否则可用同一 ID 偷换参数）。
         guard pending[requestID] == nil else {
             return .denied("重复的请求 ID，拒绝执行")
@@ -135,14 +146,17 @@ public actor DirectActionApproval {
     // MARK: - App 侧（只回传请求 ID）
 
     /// 只读工具的直接授权：不创建待审批请求，也不发布到 UI。
-    /// 非只读工具或会话不匹配时返回 nil，调用方应回退到 submit 审批。
+    /// 非只读工具、会话不匹配或该请求已被撤回时返回 nil，调用方应回退到
+    /// submit 审批（submit 会消费撤回记录并拒绝）。
     public func authorizeReadOnly(sessionID: UUID,
                                   machineID: UUID,
                                   machineName: String,
                                   tool: String,
                                   arguments: Data,
                                   requestID: UUID = UUID()) -> ApprovedDirectAction? {
-        guard activeSessionID == sessionID, Self.readOnlyTools.contains(tool) else {
+        guard activeSessionID == sessionID,
+              Self.readOnlyTools.contains(tool),
+              !withdrawn.contains(requestID) else {
             return nil
         }
         let request = DirectActionRequest(id: requestID, sessionID: sessionID,
@@ -179,6 +193,20 @@ public actor DirectActionApproval {
         guard pending[requestID] != nil else { return false }
         finish(requestID, outcome: .denied(reason))
         return true
+    }
+
+    /// 撤回一次申请：未决请求立即以拒绝收尾；尚未 submit 的先记下 id，
+    /// 等申请到达时直接拒绝（helper 的 cancel 走独立连接，可能先于申请）。
+    public func withdraw(requestID: UUID) {
+        if pending[requestID] != nil {
+            finish(requestID, outcome: .denied("调用已取消"))
+            return
+        }
+        guard !withdrawn.contains(requestID) else { return }
+        withdrawn.append(requestID)
+        if withdrawn.count > maxWithdrawn {
+            withdrawn.removeFirst()
+        }
     }
 
     /// 拒绝全部未决请求（会话切换/结束/删除机器）。

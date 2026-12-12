@@ -115,7 +115,7 @@ final class DirectConnectUITests: XCTestCase {
     func testStaleSettingsSavePreservesDirectHosts() throws {
         launch(mode: "success")
         // 先打开设置窗口，形成「旧草稿」。
-        app.typeKey(",", modifierFlags: .command)
+        openSettingsViaMenu()
         let saveButton = app.buttons["settings-save-button"]
         XCTAssertTrue(saveButton.waitForExistence(timeout: 5), "设置窗口应出现")
 
@@ -127,8 +127,12 @@ final class DirectConnectUITests: XCTestCase {
         app.buttons["direct-submit-button"].click()
         XCTAssertTrue(element("machine-row-ui-test-host").waitForExistence(timeout: 10))
 
-        // 用打开设置时形成的草稿保存：再次按 ⌘, 把设置窗口置前（主窗口可能遮挡它）。
-        app.typeKey(",", modifierFlags: .command)
+        // 用打开设置时形成的草稿保存：再次打开设置把窗口置前（主窗口可能遮挡它）。
+        openSettingsViaMenu()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5), "应用应在前台")
+        XCTAssertTrue(saveButton.waitForExistence(timeout: 5))
+        // 菜单展开/收起的动画期间点击可能被菜单吞掉；等窗口真正可交互再点。
+        Thread.sleep(forTimeInterval: 0.5)
         XCTAssertTrue(waitUntilHittable(saveButton, timeout: 10), "保存按钮应可点击")
         saveButton.click()
         XCTAssertTrue(app.staticTexts["settings-saved-label"].waitForExistence(timeout: 10),
@@ -141,6 +145,28 @@ final class DirectConnectUITests: XCTestCase {
     }
 
     // MARK: - 支撑
+
+    /// 通过应用菜单「设置…」打开设置窗口。
+    /// 直接发送 ⌘, 在部分环境会被系统「键盘」设置抢走并拉起 System Settings，
+    /// 遮挡应用窗口导致后续点击落空；菜单项属于应用自身，不受此影响。
+    private func openSettingsViaMenu() {
+        let appMenu = app.menuBars.menuBarItems["ADA-controller"]
+        XCTAssertTrue(appMenu.waitForExistence(timeout: 5), "应用菜单应存在")
+        appMenu.click()
+        let items = app.menuItems.matching(identifier: "设置…")
+        XCTAssertTrue(items.firstMatch.waitForExistence(timeout: 5), "菜单应包含「设置…」")
+        // 菜单中可能同时存在应用项与系统注入的同名项：只点可用的那一项。
+        var clicked = false
+        for index in 0..<items.count {
+            let item = items.element(boundBy: index)
+            if item.exists, item.isEnabled, item.isHittable {
+                item.click()
+                clicked = true
+                break
+            }
+        }
+        XCTAssertTrue(clicked, "应能点击应用的「设置…」菜单项")
+    }
 
     private func launch(mode: String) {
         app.launchEnvironment["ADA_CONTROLLER_UITEST_SSH"] = mode

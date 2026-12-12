@@ -181,7 +181,9 @@ final class ConfigStoreTests: XCTestCase {
 
     func testInvalidRelayURLRejected() throws {
         try withTempSupport { _ in
-            for badURL in ["ftp://relay.example", "wss://", "", "relay.example", "   "] {
+            for badURL in ["ftp://relay.example", "wss://", "", "relay.example", "   ",
+                           "ws://relay.example", "http://relay.example",
+                           "ws://192.168.1.5:8080"] {
                 XCTAssertThrowsError(try ConfigStore.validate(AppConfig(relayURL: badURL))) { error in
                     guard let configError = error as? ConfigError,
                           case .invalid(let message) = configError else {
@@ -192,8 +194,10 @@ final class ConfigStoreTests: XCTestCase {
                 }
             }
 
+            // 明文 ws/http 仅回环地址可用；远程地址必须 wss/https。
             for goodURL in ["wss://relay.example", "https://relay.example:8443/path",
-                            "ws://127.0.0.1:8080", "http://relay.example"] {
+                            "ws://127.0.0.1:8080", "http://127.0.0.1:8080",
+                            "ws://localhost:3000", "ws://[::1]:8080"] {
                 XCTAssertNoThrow(try ConfigStore.validate(AppConfig(relayURL: goodURL)),
                                  "relayURL「\(goodURL)」应通过校验")
             }
@@ -203,6 +207,15 @@ final class ConfigStoreTests: XCTestCase {
             XCTAssertThrowsError(try store.save(AppConfig(relayURL: "ftp://relay.example")))
             XCTAssertFalse(FileManager.default.fileExists(atPath: AppPaths.configURL.path))
         }
+    }
+
+    func testLoopbackHostClassification() {
+        XCTAssertTrue(ConfigStore.isLoopbackHost("localhost"))
+        XCTAssertTrue(ConfigStore.isLoopbackHost("LOCALHOST"))
+        XCTAssertTrue(ConfigStore.isLoopbackHost("127.0.0.1"))
+        XCTAssertTrue(ConfigStore.isLoopbackHost("[::1]"))
+        XCTAssertFalse(ConfigStore.isLoopbackHost("relay.example"))
+        XCTAssertFalse(ConfigStore.isLoopbackHost("128.0.0.1"))
     }
 
     func testDuplicateOrEmptyMachinesRejected() throws {

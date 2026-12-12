@@ -170,6 +170,34 @@ final class LogStoreTests: XCTestCase {
         XCTAssertTrue(second.text.contains(SecretMasker.placeholder))
     }
 
+    func testFileLogRotatesWhenReachingSizeLimit() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let logURL = root.appendingPathComponent("logs.ndjson")
+        let store = LogStore(capacity: 100, fileURL: logURL, maxFileBytes: 600)
+
+        for index in 1...12 {
+            await store.append(level: .debug, source: "test",
+                               text: "第\(index)条：" + String(repeating: "x", count: 80))
+        }
+
+        let backup = logURL.appendingPathExtension("1")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: backup.path),
+                      "超过上限后应生成 .1 备份")
+        let attributes = try FileManager.default.attributesOfItem(atPath: logURL.path)
+        let currentSize = try XCTUnwrap(attributes[.size] as? NSNumber).intValue
+        XCTAssertLessThan(currentSize, 600 + 1024, "当前日志应保持在上限附近")
+
+        // 轮转后的新文件仍是合法 NDJSON，最后一条最新日志在末尾。
+        let content = try String(contentsOf: logURL, encoding: .utf8)
+        let lastLine = try XCTUnwrap(content.split(separator: "\n").last)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let entry = try decoder.decode(LogEntry.self, from: Data(lastLine.utf8))
+        XCTAssertEqual(entry.level, .debug)
+        XCTAssertTrue(entry.text.hasPrefix("第12条"))
+    }
+
     func testFileErrorsAreSwallowedAndMemoryBufferStillWorks() async throws {
         let root = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: root) }
