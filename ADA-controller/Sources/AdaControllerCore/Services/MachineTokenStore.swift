@@ -36,13 +36,26 @@ public enum MachineTokenStoreError: Error, Equatable, LocalizedError {
 
 /// 导入列表的 Keychain JSON 编解码、校验与哈希派生。
 public enum MachineTokenStore {
+    public static let maxTokens = MachineTokenScope.maxTokens
+
     public static func load(from store: any SecretStoring) throws -> [ImportedMachineToken] {
+        let items = try decode(from: store)
+        guard items.count <= maxTokens else { throw MachineTokenStoreError.limit }
+        return items
+    }
+
+    /// 读取超过上限的列表用于逐项移除；条目本身仍须合法且不重复。
+    /// 只供恢复路径使用，绝不用于派生哈希或启动监控。
+    public static func loadForRepair(from store: any SecretStoring) throws -> [ImportedMachineToken] {
+        try decode(from: store)
+    }
+
+    private static func decode(from store: any SecretStoring) throws -> [ImportedMachineToken] {
         guard let raw = try store.get(account: SecretAccounts.machineTokens) else { return [] }
         guard let data = raw.data(using: .utf8),
               let items = try? JSONDecoder().decode([ImportedMachineToken].self, from: data) else {
             throw MachineTokenStoreError.corrupt
         }
-        guard items.count <= MachineTokenScope.maxTokens else { throw MachineTokenStoreError.limit }
         for item in items where !MachineTokenScope.isValidToken(item.token) {
             throw MachineTokenStoreError.corrupt
         }
@@ -70,7 +83,7 @@ public enum MachineTokenStore {
         guard !items.contains(where: { MachineTokenScope.hash($0.token) == digest }) else {
             throw MachineTokenStoreError.duplicate
         }
-        guard items.count < MachineTokenScope.maxTokens else {
+        guard items.count < maxTokens else {
             throw MachineTokenStoreError.limit
         }
         let trimmedLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)

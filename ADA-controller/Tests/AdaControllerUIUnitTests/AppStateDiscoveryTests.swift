@@ -118,6 +118,40 @@ final class AppStateDiscoveryTests: XCTestCase {
         await other.shutdown()
     }
 
+    func testOverLimitMachineTokensRemainRemovableWithoutOverwrite() async throws {
+        let store = InMemorySecretStore()
+        let items = (0..<257).map {
+            ImportedMachineToken(id: UUID(), label: "token-\($0)",
+                                 token: String(format: "A-%016x", $0))
+        }
+        try MachineTokenStore.save(items, to: store)
+        let configStore = ConfigStore(url: tempDir.appendingPathComponent("overlimit.json"))
+        try configStore.save(AppConfig())
+        let other = AppState(
+            configStore: configStore,
+            secretStore: store,
+            transcriptStore: TranscriptStore(
+                directory: tempDir.appendingPathComponent("overlimit-sessions")),
+            logStore: LogStore(capacity: 10,
+                               fileURL: tempDir.appendingPathComponent("overlimit-logs.ndjson")))
+        other.start()
+
+        XCTAssertNotNil(other.machineTokenError)
+        XCTAssertEqual(other.machineTokens.count, 257, "超限列表仍应展示以便逐项移除")
+        XCTAssertNil(other.snapshot, "超限时不应启动监控")
+
+        // 超限状态下导入不得覆盖旧列表（否则会静默丢失全部既有授权）。
+        XCTAssertNotNil(other.importMachineToken("A-new-token-0123456789", label: "new"))
+        XCTAssertEqual(try MachineTokenStore.loadForRepair(from: store).count, 257)
+
+        let id = try XCTUnwrap(other.machineTokens.first?.id)
+        XCTAssertNil(other.removeMachineToken(id: id))
+        XCTAssertNil(other.machineTokenError, "移除到上限内后应清除错误")
+        XCTAssertEqual(other.machineTokens.count, 256)
+        XCTAssertEqual(try MachineTokenStore.load(from: store).count, 256)
+        await other.shutdown()
+    }
+
     func testImportFromAdaLocalMigratesValidMachineTokens() throws {
         // 已有 token 与文件内重复项都应被去重；非法项被跳过，而不是让整次导入失败。
         let existing = "A-existing-token-0123456789"

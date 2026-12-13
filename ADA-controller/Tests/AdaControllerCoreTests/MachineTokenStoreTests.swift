@@ -17,6 +17,20 @@ final class MachineTokenStoreTests: XCTestCase {
         XCTAssertEqual(try MachineTokenStore.load(from: store), [])
     }
 
+    func testLoadForRepairReturnsOverLimitItems() throws {
+        let store = InMemorySecretStore()
+        let items = validTokens(257).map {
+            ImportedMachineToken(id: UUID(), label: "token", token: $0)
+        }
+        try MachineTokenStore.save(items, to: store)
+
+        XCTAssertThrowsError(try MachineTokenStore.load(from: store)) { error in
+            XCTAssertEqual(error as? MachineTokenStoreError, .limit)
+        }
+        XCTAssertEqual(try MachineTokenStore.loadForRepair(from: store).count, 257,
+                       "超限列表应可读出用于逐项移除，而不是只能整体覆盖")
+    }
+
     func testSaveLoadRoundTrip() throws {
         let store = InMemorySecretStore()
         let items = [ImportedMachineToken(id: UUID(), label: "办公室", token: tokenA)]

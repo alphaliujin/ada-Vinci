@@ -231,16 +231,30 @@ public final class AppState: ObservableObject {
     }
 
     /// 从钥匙串读取被控端 token 导入列表；损坏/超限时展示错误并跳过监控。
+    /// 超限列表仍读入内存用于逐项移除，避免只能靠覆盖写入丢光全部旧 token。
     private func loadMachineTokens() {
         do {
             machineTokenRecords = try MachineTokenStore.load(from: secretStore)
             machineTokenError = nil
+        } catch MachineTokenStoreError.limit {
+            do {
+                machineTokenRecords = try MachineTokenStore.loadForRepair(from: secretStore)
+                machineTokenError = "读取被控端 token 失败："
+                    + MachineTokenStoreError.limit.localizedDescription
+                log(.error, "钥匙串", machineTokenError ?? "读取被控端 token 失败")
+            } catch {
+                applyMachineTokenLoadFailure(error)
+            }
         } catch {
-            machineTokenRecords = []
-            machineTokenError = "读取被控端 token 失败：\(error.localizedDescription)"
-            log(.error, "钥匙串", machineTokenError ?? "读取被控端 token 失败")
+            applyMachineTokenLoadFailure(error)
         }
         syncMachineTokenSummaries()
+    }
+
+    private func applyMachineTokenLoadFailure(_ error: Error) {
+        machineTokenRecords = []
+        machineTokenError = "读取被控端 token 失败：\(error.localizedDescription)"
+        log(.error, "钥匙串", machineTokenError ?? "读取被控端 token 失败")
     }
 
     private func syncMachineTokenSummaries() {
@@ -273,6 +287,14 @@ public final class AppState: ObservableObject {
         do {
             try MachineTokenStore.save(updated, to: secretStore)
             machineTokenRecords = updated
+            if updated.count > MachineTokenStore.maxTokens {
+                machineTokenError = "读取被控端 token 失败："
+                    + MachineTokenStoreError.limit.localizedDescription
+                syncMachineTokenSummaries()
+                log(.info, "机器",
+                    "已移除被控端 token（剩余 \(updated.count) 个，仍超过上限）")
+                return nil
+            }
             machineTokenError = nil
             syncMachineTokenSummaries()
             restartMonitorAfterMachineTokenChange()
