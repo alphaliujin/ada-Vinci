@@ -270,6 +270,14 @@ public final class ChatController: ObservableObject {
                     }
                 }
             } else {
+                let machineTokenHashes: [String]
+                do {
+                    machineTokenHashes = MachineTokenStore.hashes(
+                        try MachineTokenStore.load(from: secretStore))
+                } catch {
+                    fail("读取被控端 token 失败：\(error.localizedDescription)")
+                    return
+                }
                 await stopDirectApproval()
                 if !sessionBinding.directIDs.isEmpty {
                     let approval = DirectActionApproval()
@@ -300,6 +308,7 @@ public final class ChatController: ObservableObject {
                     relayURL: config.relayURL,
                     clientToken: clientToken,
                     machines: sessionBinding.relayNames,
+                    machineTokenHashes: machineTokenHashes,
                     directMachines: helperDirectMachines,
                     approvalSocket: sessionBinding.directIDs.isEmpty ? nil : approvalSocketPath)
                 try MCPConfigBuilder.writeMCPConfig(to: mcpConfigURL,

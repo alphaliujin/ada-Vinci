@@ -1143,12 +1143,13 @@ public final class AppState: ObservableObject {
 
     // MARK: - 兼容导入
 
-    /// 从 AdaLocal 的 config.json 导入 relay 地址、机器清单与 client token。
+    /// 从 AdaLocal 的 config.json 导入 relay 地址、机器清单、client token
+    /// 与被控端 token（后者迁移到 Keychain，失败则整体回滚）。
     /// - Returns: 面向用户的结果文案（成功或失败原因，均不含 token 值）。
     @discardableResult
-    public func importFromAdaLocal() -> String {
+    public func importFromAdaLocal(url: URL = ConfigImporter.defaultAdaLocalURL) -> String {
         do {
-            let imported = try ConfigImporter.fromAdaLocal()
+            let imported = try ConfigImporter.fromAdaLocal(url: url)
             return apply(imported: imported, source: "AdaLocal 配置")
         } catch {
             return "导入失败：\(error.localizedDescription)"
@@ -1171,6 +1172,8 @@ public final class AppState: ObservableObject {
     private func apply(imported: ImportedConfig, source: String) -> String {
         var updated = config
         let previous = config
+        let previousClientToken = clientToken
+        let previousMachineTokens = machineTokenRecords
         var appliedParts: [String] = []
         var importedToken: String?
         if let relayURL = imported.relayURL, !relayURL.isEmpty {
@@ -1184,6 +1187,9 @@ public final class AppState: ObservableObject {
         if let token = imported.clientToken, !token.isEmpty {
             importedToken = token
             appliedParts.append("客户端令牌")
+        }
+        if !imported.machineTokens.isEmpty {
+            appliedParts.append("被控端令牌")
         }
         guard !appliedParts.isEmpty else {
             return "没有从\(source)中找到可导入的字段（relayURL / machines / clientToken）。"
@@ -1202,14 +1208,21 @@ public final class AppState: ObservableObject {
             } catch {
                 log(.error, "导入", "写入客户端令牌失败：\(error.localizedDescription)")
                 // 配置已落盘但 token 未更新：回滚配置，避免半导入状态。
-                do {
-                    try configStore.save(previous)
-                    config = previous
-                } catch {
-                    log(.warn, "导入", "回滚配置失败：\(error.localizedDescription)")
-                }
+                rollbackConfig(to: previous)
                 return "导入失败：写入客户端令牌失败：\(error.localizedDescription)"
             }
+        }
+        // 被控端 token 只迁移有效项；重复项跳过，非法项忽略，容量等错误整体回滚。
+        let migratedCount: Int
+        do {
+            migratedCount = try migrateMachineTokens(imported.machineTokens)
+        } catch {
+            log(.error, "导入", "迁移被控端 token 失败：\(error.localizedDescription)")
+            rollbackConfig(to: previous)
+            rollbackClientToken(to: previousClientToken)
+            machineTokenRecords = previousMachineTokens
+            syncMachineTokenSummaries()
+            return "导入失败：迁移被控端 token 失败：\(error.localizedDescription)"
         }
         if let token = clientToken, !token.isEmpty {
             startMonitor(token: token)
@@ -1217,8 +1230,51 @@ public final class AppState: ObservableObject {
                 fatalError = nil
             }
         }
-        log(.info, "导入", "已从\(source)导入：\(appliedParts.joined(separator: "、"))（不回显 token）")
+        log(.info, "导入",
+            "已从\(source)导入：\(appliedParts.joined(separator: "、"))"
+            + "（被控端 token 迁移 \(migratedCount) 个，不回显 token）")
         return "已从\(source)导入：\(appliedParts.joined(separator: "、"))。"
+    }
+
+    /// 把 AdaLocal 的有效被控端 token 去重后写入 Keychain；返回实际新增数量。
+    /// 非法项与重复项跳过；容量/写入失败抛错，由调用方整体回滚。
+    private func migrateMachineTokens(_ rawTokens: [String]) throws -> Int {
+        var records = machineTokenRecords
+        var migrated = 0
+        for raw in rawTokens {
+            do {
+                records = try MachineTokenStore.importToken(
+                    raw, label: "AdaLocal 导入", into: records)
+                migrated += 1
+            } catch MachineTokenStoreError.invalidToken {
+                continue
+            } catch MachineTokenStoreError.duplicate {
+                continue
+            }
+        }
+        guard migrated > 0 else { return 0 }
+        try MachineTokenStore.save(records, to: secretStore)
+        machineTokenRecords = records
+        syncMachineTokenSummaries()
+        return migrated
+    }
+
+    private func rollbackConfig(to previous: AppConfig) {
+        do {
+            try configStore.save(previous)
+            config = previous
+        } catch {
+            log(.warn, "导入", "回滚配置失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func rollbackClientToken(to previous: String?) {
+        do {
+            try secretStore.set(previous, account: SecretAccounts.clientToken)
+            clientToken = previous
+        } catch {
+            log(.warn, "导入", "回滚客户端令牌失败：\(error.localizedDescription)")
+        }
     }
 
     // MARK: - 监控装配

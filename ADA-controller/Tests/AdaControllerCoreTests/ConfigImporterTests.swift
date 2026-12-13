@@ -70,6 +70,46 @@ final class ConfigImporterTests: XCTestCase {
             XCTAssertNil(imported.relayURL, "缺失的 relayURL 应为 nil")
             XCTAssertEqual(imported.machines, ["win-pc"])
             XCTAssertNil(imported.clientToken, "缺失的 clientToken 应为 nil")
+            XCTAssertEqual(imported.machineTokens, [], "缺失的 machineTokens 应为空数组")
+        }
+    }
+
+    func testImportAdaLocalConfigMachineTokens() throws {
+        // machineTokens 与 machines 的处理方式一致：只保留字符串项并去除首尾空白；
+        // token 是否合法由后续 Keychain 迁移（MachineTokenStore.importToken）校验。
+        let fixture = """
+        {
+          "machineTokens": ["A-1111111111111111", 42, " A-2222222222222222 ", null]
+        }
+        """
+        try withTempFile(contents: fixture) { url in
+            let imported = try ConfigImporter.fromAdaLocal(url: url)
+            XCTAssertEqual(imported.machineTokens,
+                           ["A-1111111111111111", "A-2222222222222222"])
+        }
+    }
+
+    func testImportAdaLocalMachineTokensNonArrayYieldsEmpty() throws {
+        let fixture = """
+        {"machineTokens": "A-1111111111111111"}
+        """
+        try withTempFile(contents: fixture) { url in
+            let imported = try ConfigImporter.fromAdaLocal(url: url)
+            XCTAssertEqual(imported.machineTokens, [], "类型不符时应退化为空数组")
+        }
+    }
+
+    func testImportAdaLocalParseErrorNeverEchoesTokenValues() throws {
+        // 解析失败的错误消息只能带文件路径与底层原因，不能回显文件里的 token 值。
+        let secret = "A-super-secret-token-0123456789"
+        let fixture = #"{"machineTokens": ["\#(secret)"]"#
+        try withTempFile(contents: fixture) { url in
+            XCTAssertThrowsError(try ConfigImporter.fromAdaLocal(url: url)) { error in
+                let message = (error as? ConfigImporterError)?.message
+                    ?? error.localizedDescription
+                XCTAssertFalse(message.contains(secret),
+                               "错误消息不得回显 token 值：\(message)")
+            }
         }
     }
 

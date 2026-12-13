@@ -117,6 +117,88 @@ final class AppStateDiscoveryTests: XCTestCase {
         XCTAssertNil(other.snapshot, "导入列表损坏时不应启动监控")
         await other.shutdown()
     }
+
+    func testImportFromAdaLocalMigratesValidMachineTokens() throws {
+        // 已有 token 与文件内重复项都应被去重；非法项被跳过，而不是让整次导入失败。
+        let existing = "A-existing-token-0123456789"
+        let imported = "A-imported-token-0123456789"
+        XCTAssertNil(state.importMachineToken(existing, label: "已导入"))
+
+        let fixture = tempDir.appendingPathComponent("adalocal-migrate.json")
+        try Data("""
+        {
+          "machineTokens": ["\(existing)", "\(imported)", "\(imported)",
+                            "not-a-token", "A-short", 42]
+        }
+        """.utf8).write(to: fixture)
+
+        let message = state.importFromAdaLocal(url: fixture)
+
+        XCTAssertTrue(message.contains("被控端令牌"), "成功文案应包含迁移字段：\(message)")
+        XCTAssertNil(state.machineTokenError)
+        XCTAssertEqual(Set(state.machineTokens.map(\.label)), ["已导入", "AdaLocal 导入"])
+        let stored = try MachineTokenStore.load(from: secrets)
+        XCTAssertEqual(Set(stored.map(\.token)), [existing, imported])
+    }
+
+    func testImportFromAdaLocalRollsBackOnMachineTokenWriteFailure() async throws {
+        let failing = FailingMachineTokenWriteStore()
+        let oldClientToken = "C-old-token-0123456789abcdef"
+        try failing.set(oldClientToken, account: SecretAccounts.clientToken)
+        let initial = AppConfig(relayURL: "wss://old.example", machines: ["old-box"])
+        let store = ConfigStore(url: tempDir.appendingPathComponent("rollback.json"))
+        try store.save(initial)
+        let other = AppState(
+            configStore: store,
+            secretStore: failing,
+            transcriptStore: TranscriptStore(
+                directory: tempDir.appendingPathComponent("rollback-sessions")),
+            logStore: LogStore(capacity: 10,
+                               fileURL: tempDir.appendingPathComponent("rollback-logs.ndjson")))
+        other.start()
+
+        let fixture = tempDir.appendingPathComponent("adalocal-rollback.json")
+        try Data("""
+        {
+          "relayURL": "wss://new.example",
+          "machines": ["new-box"],
+          "clientToken": "C-new-token-0123456789abcdef",
+          "machineTokens": ["A-imported-token-0123456789"]
+        }
+        """.utf8).write(to: fixture)
+
+        let message = other.importFromAdaLocal(url: fixture)
+
+        XCTAssertTrue(message.contains("导入失败"), "迁移失败应返回可操作错误：\(message)")
+        XCTAssertEqual(other.config.relayURL, initial.relayURL, "失败后应回滚中继地址")
+        XCTAssertEqual(other.config.machines, initial.machines, "失败后应回滚机器清单")
+        XCTAssertEqual(try failing.get(account: SecretAccounts.clientToken), oldClientToken,
+                       "失败后应回滚客户端令牌")
+        XCTAssertEqual(try MachineTokenStore.load(from: failing), [],
+                       "失败后不应留下部分迁移的 token")
+        await other.shutdown()
+    }
+}
+
+/// 模拟 Keychain 写入被控端 token 失败，其余账户正常。
+private final class FailingMachineTokenWriteStore: SecretStoring, @unchecked Sendable {
+    private let inner = InMemorySecretStore()
+
+    func set(_ value: String?, account: String) throws {
+        if account == SecretAccounts.machineTokens, value != nil {
+            throw TestSecretError.writeFailed
+        }
+        try inner.set(value, account: account)
+    }
+
+    func get(account: String) throws -> String? {
+        try inner.get(account: account)
+    }
+
+    private enum TestSecretError: Error, LocalizedError {
+        case writeFailed
+        var errorDescription: String? { "模拟钥匙串写入失败" }
+    }
 }
 
 /// 设置草稿与外部配置变更的合并语义：只有用户实际编辑过的字段才能覆盖

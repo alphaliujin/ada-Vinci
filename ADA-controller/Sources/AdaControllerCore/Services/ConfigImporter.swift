@@ -5,7 +5,8 @@
 // ImportedConfig，由 UI 预填后经 ConfigStore 校验保存：
 // - fromAdaLocal(url:)：解析 AdaLocal 的 config.json（JSON 对象），
 //   读取 relayURL（字符串）、machines（字符串数组，忽略非字符串项）、
-//   clientToken（字符串）；
+//   clientToken（字符串）与 machineTokens（原始被控端 token 数组，
+//   只保留字符串并去空白，格式由 Keychain 迁移时校验）；
 // - fromCredentials(url:)：解析 ada-vinci 的 relay-credentials.txt
 //   （key: value 行），只取 client_token，忽略 admin_token、机器 token
 //   与无冒号的无键行。
@@ -56,13 +57,18 @@ public struct ImportedConfig: Equatable, Sendable {
     public var machines: [String]
     /// relay 客户端 token；来源文件未提供时为 nil。
     public var clientToken: String?
+    /// AdaLocal 迁移来的被控端原始 token；来源未提供时为空数组。
+    /// 只允许写入 Keychain，绝不进入配置或日志。
+    public var machineTokens: [String]
 
     public init(relayURL: String? = nil,
                 machines: [String] = [],
-                clientToken: String? = nil) {
+                clientToken: String? = nil,
+                machineTokens: [String] = []) {
         self.relayURL = relayURL
         self.machines = machines
         self.clientToken = clientToken
+        self.machineTokens = machineTokens
     }
 }
 
@@ -85,12 +91,12 @@ public enum ConfigImporter {
 
     // MARK: - AdaLocal config.json
 
-    /// 从 AdaLocal 的 config.json 导入 relayURL、machines 与 clientToken。
+    /// 从 AdaLocal 的 config.json 导入 relayURL、machines、clientToken 与 machineTokens。
     ///
     /// 解析规则：
     /// - 顶层必须是 JSON 对象，否则抛 .invalid；
-    /// - 三个字段各自独立：字段缺失或类型不符时对应输出为 nil/空数组，
-    ///   不影响其他字段；机器数组中的非字符串项被忽略；
+    /// - 各字段独立：字段缺失或类型不符时对应输出为 nil/空数组，
+    ///   不影响其他字段；数组中的非字符串项被忽略；
     /// - 字符串字段去除首尾空白；这里不校验 relayURL 的协议与主机名。
     public static func fromAdaLocal(url: URL = defaultAdaLocalURL) throws -> ImportedConfig {
         let data = try readData(at: url)
@@ -116,9 +122,13 @@ public enum ConfigImporter {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? []
         let clientToken = (json["clientToken"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        // 与 machines 一样逐项过滤非字符串项；token 格式由 Keychain 迁移时校验。
+        let machineTokens = (json["machineTokens"] as? [Any])?
+            .compactMap { $0 as? String }
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? []
 
         return ImportedConfig(relayURL: relayURL, machines: machines,
-                              clientToken: clientToken)
+                              clientToken: clientToken, machineTokens: machineTokens)
     }
 
     // MARK: - ada-vinci 凭据文件
