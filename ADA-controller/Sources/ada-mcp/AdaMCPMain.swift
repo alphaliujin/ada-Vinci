@@ -58,7 +58,8 @@ struct AdaMCPMain {
                 throw RuntimeError.invalidRelayURL(config.relayURL)
             }
             let connection = RelayConnection(relayURL: relayURL, token: config.clientToken,
-                                             clientType: "helper")
+                                             clientType: "helper",
+                                             machineTokenHashes: config.machineTokenHashes)
             relay = connection
             relayTask = Task { await connection.run() }
             relayRouter = MachineRouter(relay: connection, idleTimeout: .seconds(600))

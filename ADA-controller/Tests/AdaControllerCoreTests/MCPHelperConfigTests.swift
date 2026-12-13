@@ -71,13 +71,36 @@ final class MCPHelperConfigTests: XCTestCase {
             XCTAssertEqual(loaded.relayURL, "wss://relay.example:8443/ada")
             XCTAssertEqual(loaded.clientToken, "client-token-abc")
             XCTAssertEqual(loaded.machines, ["win-pc", "mac-mini"])
+            XCTAssertEqual(loaded.machineTokenHashes, [])
 
             // 键名与 Task 8 的 MCPConfigBuilder.helperConfig 输出保持一致。
             let object = try JSONSerialization.jsonObject(with: Data(contentsOf: url))
             let json = try XCTUnwrap(object as? [String: Any],
                                      "helper 配置应为 JSON 对象")
-            XCTAssertEqual(Set(json.keys), ["relayURL", "clientToken", "machines"],
-                           "helper 配置字段必须恰为 relayURL/clientToken/machines")
+            XCTAssertEqual(Set(json.keys),
+                           ["relayURL", "clientToken", "machines", "machineTokenHashes"],
+                           "helper 配置字段必须恰为 relayURL/clientToken/machines/machineTokenHashes")
+        }
+    }
+
+    /// 旧配置（无 machineTokenHashes）加载为空数组；带字段时无损往返。
+    func testMachineTokenHashesRoundTrip() throws {
+        try withTempDir { dir in
+            let old = """
+            {"relayURL":"wss://relay.example","clientToken":"tok-123456","machines":["win-pc"]}
+            """
+            let oldURL = try writeHelperConfig(old, in: dir, name: "old.json")
+            XCTAssertEqual(try MCPHelperConfig.load(from: oldURL).machineTokenHashes, [])
+
+            let hashes = [String(repeating: "a", count: 64), String(repeating: "b", count: 64)]
+            let config = MCPHelperConfig(relayURL: "wss://relay.example",
+                                         clientToken: "tok-123456",
+                                         machines: ["win-pc"],
+                                         machineTokenHashes: hashes)
+            let url = try writeHelperConfig(
+                String(data: try JSONEncoder().encode(config), encoding: .utf8)!,
+                in: dir, name: "new.json")
+            XCTAssertEqual(try MCPHelperConfig.load(from: url), config)
         }
     }
 

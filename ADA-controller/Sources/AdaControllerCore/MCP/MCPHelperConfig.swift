@@ -56,6 +56,8 @@ public struct MCPHelperConfig: Codable, Equatable, Sendable {
     public var clientToken: String
     /// relay 被控机器路由名清单，例如 ["win-pc"]。
     public var machines: [String]
+    /// 已导入的被控端 token SHA-256（与 App 的可见性授权一致）；旧配置缺省为空。
+    public var machineTokenHashes: [String]
     /// 直连机器的稳定身份；helper 只能按身份申请审批，不能自行执行。
     public var directMachines: [HelperDirectMachine]
     /// 本会话的 Unix domain socket 路径（App 侧审批通道）。
@@ -64,11 +66,13 @@ public struct MCPHelperConfig: Codable, Equatable, Sendable {
     public init(relayURL: String = "",
                 clientToken: String = "",
                 machines: [String] = [],
+                machineTokenHashes: [String] = [],
                 directMachines: [HelperDirectMachine] = [],
                 approvalSocket: String? = nil) {
         self.relayURL = relayURL
         self.clientToken = clientToken
         self.machines = machines
+        self.machineTokenHashes = machineTokenHashes
         self.directMachines = directMachines
         self.approvalSocket = approvalSocket
     }
@@ -76,7 +80,7 @@ public struct MCPHelperConfig: Codable, Equatable, Sendable {
     // MARK: - Codable
 
     private enum CodingKeys: String, CodingKey {
-        case relayURL, clientToken, machines, directMachines, approvalSocket
+        case relayURL, clientToken, machines, machineTokenHashes, directMachines, approvalSocket
     }
 
     /// 旧配置可缺省直连字段；有 relay 机器时 clientToken 键缺失仍按解析失败处理
@@ -92,17 +96,20 @@ public struct MCPHelperConfig: Codable, Equatable, Sendable {
                                       debugDescription: "缺少 clientToken"))
         }
         clientToken = try container.decodeIfPresent(String.self, forKey: .clientToken) ?? ""
+        machineTokenHashes = try container.decodeIfPresent([String].self,
+                                                          forKey: .machineTokenHashes) ?? []
         directMachines = try container.decodeIfPresent([HelperDirectMachine].self,
                                                        forKey: .directMachines) ?? []
         approvalSocket = try container.decodeIfPresent(String.self, forKey: .approvalSocket)
     }
 
-    /// 纯 relay 配置仍只写原有三个键；直连字段仅在非空时出现。
+    /// 纯 relay 配置只写固定字段；直连字段仅在非空时出现。
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(relayURL, forKey: .relayURL)
         try container.encode(clientToken, forKey: .clientToken)
         try container.encode(machines, forKey: .machines)
+        try container.encode(machineTokenHashes, forKey: .machineTokenHashes)
         if !directMachines.isEmpty {
             try container.encode(directMachines, forKey: .directMachines)
         }
@@ -199,6 +206,7 @@ public struct MCPHelperConfig: Codable, Equatable, Sendable {
         return MCPHelperConfig(relayURL: relayURL,
                                clientToken: clientToken,
                                machines: machines,
+                               machineTokenHashes: config.machineTokenHashes,
                                directMachines: directMachines,
                                approvalSocket: approvalSocket)
     }

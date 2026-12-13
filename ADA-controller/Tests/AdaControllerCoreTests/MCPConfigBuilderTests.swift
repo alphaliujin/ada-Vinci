@@ -116,22 +116,26 @@ final class MCPConfigBuilderTests: XCTestCase {
 
     // MARK: - helperConfig JSON 形状
 
-    /// helperConfig 的键名恰为 relayURL/clientToken/machines，
+    /// helperConfig 的键名恰为 relayURL/clientToken/machines/machineTokenHashes，
     /// 且写入文件后可被 helper 的 MCPHelperConfig.load 无损加载。
     func testHelperConfigJSONShapeAndLoadable() throws {
         try withTempDir { dir in
             let relayURL = "wss://relay.example:8443/ada"
             let token = "client-token-abc"
             let machines = ["win-pc", "mac-mini"]
+            let hashes = [String(repeating: "a", count: 64)]
             let data = try MCPConfigBuilder.helperConfig(relayURL: relayURL,
                                                          clientToken: token,
-                                                         machines: machines)
+                                                         machines: machines,
+                                                         machineTokenHashes: hashes)
             let json = try jsonObject(data)
-            XCTAssertEqual(Set(json.keys), ["relayURL", "clientToken", "machines"],
-                           "helper 配置字段必须恰为 relayURL/clientToken/machines")
+            XCTAssertEqual(Set(json.keys),
+                           ["relayURL", "clientToken", "machines", "machineTokenHashes"],
+                           "helper 配置字段必须恰为 relayURL/clientToken/machines/machineTokenHashes")
             XCTAssertEqual(json["relayURL"] as? String, relayURL)
             XCTAssertEqual(json["clientToken"] as? String, token)
             XCTAssertEqual(json["machines"] as? [String], machines)
+            XCTAssertEqual(json["machineTokenHashes"] as? [String], hashes)
 
             // 与 helper 侧的加载契约保持一致（Task 7）。
             let url = dir.appendingPathComponent("helper.json")
@@ -140,13 +144,15 @@ final class MCPConfigBuilderTests: XCTestCase {
             XCTAssertEqual(loaded.relayURL, relayURL)
             XCTAssertEqual(loaded.clientToken, token)
             XCTAssertEqual(loaded.machines, machines)
+            XCTAssertEqual(loaded.machineTokenHashes, hashes)
 
-            // 空机器清单可生成；运行时 helper 会拒绝所有远端调用。
+            // 默认无哈希；空机器清单也可生成，运行时 helper 会拒绝所有远端调用。
             let emptyMachines = try MCPConfigBuilder.helperConfig(relayURL: relayURL,
                                                                   clientToken: token,
                                                                   machines: [])
             let emptyJSON = try jsonObject(emptyMachines)
             XCTAssertEqual(emptyJSON["machines"] as? [String], [])
+            XCTAssertEqual(emptyJSON["machineTokenHashes"] as? [String], [])
         }
     }
 

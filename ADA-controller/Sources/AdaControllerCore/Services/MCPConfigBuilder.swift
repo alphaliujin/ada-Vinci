@@ -90,6 +90,7 @@ public enum MCPConfigBuilder {
     public static func helperConfig(relayURL: String,
                                     clientToken: String,
                                     machines: [String],
+                                    machineTokenHashes: [String] = [],
                                     directMachines: [HelperDirectMachine] = [],
                                     approvalSocket: String? = nil) throws -> Data {
         let token = clientToken.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -103,6 +104,7 @@ public enum MCPConfigBuilder {
         let payload = MCPHelperConfig(relayURL: relayURL,
                                       clientToken: token,
                                       machines: machines,
+                                      machineTokenHashes: machineTokenHashes,
                                       directMachines: directMachines,
                                       approvalSocket: approvalSocket)
         return try encode(payload)
@@ -113,11 +115,13 @@ public enum MCPConfigBuilder {
                                          relayURL: String,
                                          clientToken: String,
                                          machines: [String],
+                                         machineTokenHashes: [String] = [],
                                          directMachines: [HelperDirectMachine] = [],
                                          approvalSocket: String? = nil) throws {
         let data = try helperConfig(relayURL: relayURL,
                                     clientToken: clientToken,
                                     machines: machines,
+                                    machineTokenHashes: machineTokenHashes,
                                     directMachines: directMachines,
                                     approvalSocket: approvalSocket)
         try write(data, to: url)
