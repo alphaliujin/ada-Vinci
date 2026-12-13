@@ -20,6 +20,17 @@ import Foundation
 import SwiftUI
 import AdaControllerCore
 
+/// 设置页展示用的导入摘要；不含原始 token。
+public struct ImportedMachineTokenSummary: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let label: String
+
+    public init(id: UUID, label: String) {
+        self.id = id
+        self.label = label
+    }
+}
+
 /// 应用级状态与动作入口。
 @MainActor
 public final class AppState: ObservableObject {
@@ -50,6 +61,10 @@ public final class AppState: ObservableObject {
     @Published public private(set) var fatalError: String?
     /// 内存中的结构化日志（LogsSheet 展示）。
     @Published public private(set) var logs: [LogEntry] = []
+    /// 已导入的被控端 token 摘要（只含标签，不含 token）。
+    @Published public private(set) var machineTokens: [ImportedMachineTokenSummary] = []
+    /// 导入列表读取/校验失败的可操作错误；nil 表示正常。
+    @Published public private(set) var machineTokenError: String?
 
     /// relay（含自动发现）与直连机器的合并状态：直连机器优先于同名 relay 行。
     /// 尚无快照时按配置清单展示「未知」。
@@ -101,6 +116,8 @@ public final class AppState: ObservableObject {
     private var permissionTask: Task<Void, Never>?
     /// Keychain 中的 relay client token；nil 表示尚未配置。
     private var clientToken: String?
+    /// 钥匙串中的被控端 token 记录（原始值只在内存与 Keychain 中）。
+    private var machineTokenRecords: [ImportedMachineToken] = []
     /// start() 幂等守卫（窗口重建时可能被重复调用）。
     private var hasStarted = false
     /// shutdown() 幂等守卫（applicationShouldTerminate 可能被重复触发）。
@@ -171,11 +188,12 @@ public final class AppState: ObservableObject {
 
         loadConfiguration()
         loadClientToken()
+        loadMachineTokens()
         sessions = transcriptStore.list()
         startPermissionUpdates()
         reloadLogs()
 
-        if let token = clientToken, !token.isEmpty {
+        if machineTokenError == nil, let token = clientToken, !token.isEmpty {
             startMonitor(token: token)
         }
         startDirectMonitor()
@@ -210,6 +228,68 @@ public final class AppState: ObservableObject {
             fatalError = "读取中继令牌失败：\(error.localizedDescription)"
             log(.error, "钥匙串", fatalError ?? "读取中继令牌失败")
         }
+    }
+
+    /// 从钥匙串读取被控端 token 导入列表；损坏/超限时展示错误并跳过监控。
+    private func loadMachineTokens() {
+        do {
+            machineTokenRecords = try MachineTokenStore.load(from: secretStore)
+            machineTokenError = nil
+        } catch {
+            machineTokenRecords = []
+            machineTokenError = "读取被控端 token 失败：\(error.localizedDescription)"
+            log(.error, "钥匙串", machineTokenError ?? "读取被控端 token 失败")
+        }
+        syncMachineTokenSummaries()
+    }
+
+    private func syncMachineTokenSummaries() {
+        machineTokens = machineTokenRecords.map {
+            ImportedMachineTokenSummary(id: $0.id, label: $0.label)
+        }
+    }
+
+    /// 导入一个被控端 token；成功返回 nil，失败返回可展示文案（不回显 token）。
+    public func importMachineToken(_ raw: String, label: String) -> String? {
+        do {
+            let updated = try MachineTokenStore.importToken(
+                raw, label: label, into: machineTokenRecords)
+            try MachineTokenStore.save(updated, to: secretStore)
+            machineTokenRecords = updated
+            machineTokenError = nil
+            syncMachineTokenSummaries()
+            restartMonitorAfterMachineTokenChange()
+            log(.info, "机器", "已导入被控端 token（共 \(updated.count) 个）")
+            return nil
+        } catch {
+            return "导入失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// 移除一个被控端 token；成功返回 nil，失败返回可展示文案。
+    public func removeMachineToken(id: UUID) -> String? {
+        let updated = MachineTokenStore.remove(id: id, from: machineTokenRecords)
+        guard updated.count != machineTokenRecords.count else { return nil }
+        do {
+            try MachineTokenStore.save(updated, to: secretStore)
+            machineTokenRecords = updated
+            machineTokenError = nil
+            syncMachineTokenSummaries()
+            restartMonitorAfterMachineTokenChange()
+            log(.info, "机器", "已移除被控端 token（剩余 \(updated.count) 个）")
+            return nil
+        } catch {
+            return "移除失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func restartMonitorAfterMachineTokenChange() {
+        guard let token = clientToken, !token.isEmpty else { return }
+        startMonitor(token: token)
+    }
+
+    private var machineTokenHashes: [String] {
+        MachineTokenStore.hashes(machineTokenRecords)
     }
 
     // MARK: - 会话操作
@@ -1155,8 +1235,10 @@ public final class AppState: ObservableObject {
         let service = RelayMonitorService(
             configuration: RelayMonitorService.Configuration(relayURL: url,
                                                             token: token,
-                                                            machines: config.machines),
-            discovery: RelayMachineDiscovery(relayURL: url, token: token))
+                                                            machines: config.machines,
+                                                            machineTokenHashes: machineTokenHashes),
+            discovery: RelayMachineDiscovery(relayURL: url, token: token,
+                                             machineTokenHashes: machineTokenHashes))
         monitor = service
         monitorTask = Task { [weak self] in
             let snapshots = service.snapshots()

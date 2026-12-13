@@ -29,7 +29,7 @@ public enum MachineTokenStoreError: Error, Equatable, LocalizedError {
         case .limit:
             return "最多导入 \(MachineTokenScope.maxTokens) 个被控端 token，请先移除不需要的项"
         case .corrupt:
-            return "被控端 token 列表已损坏，请在设置中移除后重新导入"
+            return "被控端 token 列表已损坏，请重新导入"
         }
     }
 }

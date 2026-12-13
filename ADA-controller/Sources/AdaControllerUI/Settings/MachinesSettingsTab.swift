@@ -19,6 +19,9 @@ struct MachinesSettingsTab: View {
     @EnvironmentObject private var appState: AppState
 
     @State private var newMachineName = ""
+    @State private var newMachineToken = ""
+    @State private var newMachineTokenLabel = ""
+    @State private var machineTokenMessage: String?
     @State private var importMessage: String?
     @State private var showDirectConnect = false
     @State private var directPendingDeletion: DirectMachine?
@@ -28,6 +31,7 @@ struct MachinesSettingsTab: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 machineListGroup
+                machineTokensGroup
                 directMachinesGroup
                 importGroup
             }
@@ -62,6 +66,66 @@ struct MachinesSettingsTab: View {
             Button("好", role: .cancel) {}
         } message: {
             Text(directError ?? "")
+        }
+    }
+
+    // MARK: - 被控端 token
+
+    private var machineTokensGroup: some View {
+        GroupBox("被控端 token") {
+            VStack(alignment: .leading, spacing: 8) {
+                if appState.machineTokens.isEmpty {
+                    Text("尚未导入被控端 token；在导入前看不到也无法控制对应机器。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(appState.machineTokens) { token in
+                        HStack {
+                            Text(token.label)
+                            Spacer()
+                            Button("移除", role: .destructive) {
+                                if let error = appState.removeMachineToken(id: token.id) {
+                                    machineTokenMessage = error
+                                } else {
+                                    machineTokenMessage = nil
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if let error = appState.machineTokenError ?? machineTokenMessage {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+
+                Divider()
+
+                SecureField("粘贴被控端 token（A-...）", text: $newMachineToken)
+                    .textFieldStyle(.roundedBorder)
+                TextField("标签（可选）", text: $newMachineTokenLabel)
+                    .textFieldStyle(.roundedBorder)
+
+                HStack(spacing: 10) {
+                    Button("导入") {
+                        if let error = appState.importMachineToken(
+                            newMachineToken, label: newMachineTokenLabel) {
+                            machineTokenMessage = error
+                        } else {
+                            newMachineToken = ""
+                            newMachineTokenLabel = ""
+                            machineTokenMessage = nil
+                        }
+                    }
+                    .disabled(newMachineToken
+                        .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                    Text("导入后新会话生效；运行中的会话需重启")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
         }
     }
 

@@ -7,6 +7,7 @@ import XCTest
 final class AppStateDiscoveryTests: XCTestCase {
     private var tempDir: URL!
     private var state: AppState!
+    private var secrets: InMemorySecretStore!
 
     override func setUp() async throws {
         tempDir = FileManager.default.temporaryDirectory
@@ -17,9 +18,10 @@ final class AppStateDiscoveryTests: XCTestCase {
 
         let configStore = ConfigStore(url: tempDir.appendingPathComponent("config.json"))
         try configStore.save(AppConfig()) // 默认 machines: []、直连为空
+        secrets = InMemorySecretStore()
         state = AppState(
             configStore: configStore,
-            secretStore: InMemorySecretStore(),
+            secretStore: secrets,
             transcriptStore: TranscriptStore(directory: tempDir.appendingPathComponent("sessions")),
             logStore: LogStore(capacity: 100,
                                fileURL: tempDir.appendingPathComponent("logs.ndjson")))
@@ -65,6 +67,55 @@ final class AppStateDiscoveryTests: XCTestCase {
                        "清除令牌后不应再把发现到的机器标记为在线自动机器")
         XCTAssertTrue(state.machines.isEmpty,
                       "没有配置与直连机器时，停止监控后列表应为空")
+    }
+
+    func testImportMachineTokenPublishesSummaryAndStoresKeychain() throws {
+        let token = "A-0123456789abcdef"
+        XCTAssertNil(state.importMachineToken(token, label: "办公室"))
+        XCTAssertEqual(state.machineTokens.map(\.label), ["办公室"])
+        XCTAssertNil(state.machineTokenError)
+
+        let stored = try MachineTokenStore.load(from: secrets)
+        XCTAssertEqual(stored.map(\.token), [token])
+        XCTAssertFalse(String(describing: state.machineTokens).contains(token),
+                       "公开摘要不得包含原始 token")
+    }
+
+    func testDuplicateMachineTokenRejected() {
+        let token = "A-0123456789abcdef"
+        XCTAssertNil(state.importMachineToken(token, label: "a"))
+        XCTAssertNotNil(state.importMachineToken(" \(token) ", label: "b"))
+        XCTAssertEqual(state.machineTokens.count, 1)
+    }
+
+    func testRemoveMachineTokenClearsKeychainList() throws {
+        let token = "A-0123456789abcdef"
+        XCTAssertNil(state.importMachineToken(token, label: "办公室"))
+        let id = try XCTUnwrap(state.machineTokens.first?.id)
+
+        XCTAssertNil(state.removeMachineToken(id: id))
+        XCTAssertTrue(state.machineTokens.isEmpty)
+        XCTAssertEqual(try MachineTokenStore.load(from: secrets), [])
+    }
+
+    func testCorruptMachineTokensSurfacesErrorAndSkipsMonitor() async throws {
+        let corrupt = InMemorySecretStore()
+        try corrupt.set("not-json", account: SecretAccounts.machineTokens)
+        try corrupt.set("C-client-token-0123456789abcdef", account: SecretAccounts.clientToken)
+        let store = ConfigStore(url: tempDir.appendingPathComponent("corrupt.json"))
+        try store.save(AppConfig())
+        let other = AppState(
+            configStore: store,
+            secretStore: corrupt,
+            transcriptStore: TranscriptStore(
+                directory: tempDir.appendingPathComponent("corrupt-sessions")),
+            logStore: LogStore(capacity: 10,
+                               fileURL: tempDir.appendingPathComponent("corrupt-logs.ndjson")))
+        other.start()
+
+        XCTAssertNotNil(other.machineTokenError)
+        XCTAssertNil(other.snapshot, "导入列表损坏时不应启动监控")
+        await other.shutdown()
     }
 }
 
