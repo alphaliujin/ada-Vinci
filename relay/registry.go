@@ -136,6 +136,8 @@ type clientEntry struct {
 	tokenHash   string // 握手所用 token 的 SHA-256；删除动态 token 时关闭连接
 	remoteAddr  string
 	connectedAt time.Time
+	// machineTokens 已导入的被控端 token 哈希集合；scoped 模式下 OPEN 必须命中。
+	machineTokens map[string]struct{}
 
 	bytesOut atomic.Uint64 // client → agent
 	bytesIn  atomic.Uint64 // agent → client

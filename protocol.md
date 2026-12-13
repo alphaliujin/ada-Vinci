@@ -70,6 +70,9 @@ relay 对通道做桥接（盲转发字节），仅解析 OPEN 的路由字段�
 - `privateIP`：可选，agent/client 均可上报；本机私网 IPv4，relay 用于生成展示标识，不参与鉴权与路由
 - `clientType`：client 可选，`"controller"` 或 `"helper"`；仅用于仪表盘区分控制端与会话助手，
   不参与鉴权、路由或状态判断（旧客户端可省略）
+- `machineTokenHashes`：client 可选；已导入的被控端 token SHA-256（64 位小写 hex，最多
+  256 项）。relay 据此过滤发现结果并在 OPEN 时校验目标机器；缺失等价于空集，agent 上报时
+  忽略。非法格式或超限回 `{"type":"error","code":"INVALID_MACHINE_TOKEN_HASHES"}` 并断开
 - relay 为每条 client 连接生成展示标识 `<主机名>（<私网IP>）`（私网 IP 未上报时省略括号段），并发重名时追加 `-2`、`-3`…
 - relay 为每台 agent 生成展示标识 `<主机名>（<私网IP>）`（私网 IP 未上报时省略括号段）。
   该标识同时是机器唯一键与路由标识：注册表按它去重，同一标识重连时顶替旧连接；
@@ -85,6 +88,8 @@ relay 对通道做桥接（盲转发字节），仅解析 OPEN 的路由字段�
 
 - `channel ID` 由**发起 OPEN 的一端**在其所在连接上分配：uint32，从 1 单调递增至 2^31-1，不复用、不回绕
 - 连接角色：client 连接上只有 client 发起 OPEN；agent 连接上只有 relay 发起 OPEN（桥接转发）
+- 可见性：client 只能对注册时 `machineTokenHashes` 命中的机器发起 OPEN；未命中与目标离线
+  同样返回 `0x0001 UNKNOWN_MACHINE`，不暴露机器是否存在
 - relay 桥接时在目标 agent 连接上重新分配 ID，双向维护映射表
 - 重复 ID 的 OPEN → 协议错误断开
 
@@ -143,6 +148,8 @@ relay → agent，channel 0 EVENT：
 | 0x0006 | OUTPUT_LIMIT | exec 输出超 16 MiB 截断标记 |
 
 接收方对非 0x0000 的 CLOSE 应把异常原因呈现给上层（读取端以错误而非纯 EOF 结束）。
+
+越权 OPEN 由 relay 以 `UNKNOWN_MACHINE` 隐藏，不复用 `UNAUTHORIZED`，避免泄露机器是否存在。
 
 ## 10. exec 通道：MCP 承载
 

@@ -34,6 +34,43 @@ func TestRegisterEventOmitsEmptyPrivateIP(t *testing.T) {
 	}
 }
 
+func TestRegisterEventMachineTokenHashes(t *testing.T) {
+	r := NewRegisterEvent("client", "")
+	r.MachineTokenHashes = []string{"hash-a", "hash-b"}
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	list, ok := m["machineTokenHashes"].([]any)
+	if !ok || len(list) != 2 || list[0] != "hash-a" || list[1] != "hash-b" {
+		t.Fatalf("machineTokenHashes 编码不符: %s", b)
+	}
+
+	empty, err := json.Marshal(NewRegisterEvent("client", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var em map[string]any
+	if err := json.Unmarshal(empty, &em); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := em["machineTokenHashes"]; ok {
+		t.Fatalf("空列表不应出现在 JSON: %s", empty)
+	}
+
+	var decoded RegisterEvent
+	if err := json.Unmarshal([]byte(`{"type":"register","protoVersion":1,"role":"client","machineTokenHashes":["x"]}`), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.MachineTokenHashes) != 1 || decoded.MachineTokenHashes[0] != "x" {
+		t.Fatalf("解码 machineTokenHashes 失败: %+v", decoded)
+	}
+}
+
 func TestRegisteredEventJSON(t *testing.T) {
 	b, _ := json.Marshal(RegisteredEvent{Type: "registered", ProtoVersion: 1, MachineName: "web-server"})
 	if string(b) != `{"type":"registered","protoVersion":1,"machineName":"web-server","attached":false}` {

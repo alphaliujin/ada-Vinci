@@ -246,6 +246,43 @@ func expectCloseReason(t *testing.T, ch *proto.Channel, want uint16) {
 	}
 }
 
+// expectCloseReasonBounded 同 expectCloseReason，但读取有界，回归时快速失败而不是挂住。
+func expectCloseReasonBounded(t *testing.T, ch *proto.Channel, want uint16) {
+	t.Helper()
+	type result struct {
+		reason uint16
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			_, err := ch.Read(buf)
+			if err == nil {
+				continue
+			}
+			var ce *proto.CloseError
+			if errors.As(err, &ce) {
+				done <- result{reason: ce.Reason}
+			} else {
+				done <- result{err: err}
+			}
+			return
+		}
+	}()
+	select {
+	case got := <-done:
+		if got.err != nil {
+			t.Fatalf("Read err = %v, want CloseError{0x%04x}", got.err, want)
+		}
+		if got.reason != want {
+			t.Fatalf("CloseError.Reason = 0x%04x, want 0x%04x", got.reason, want)
+		}
+	case <-time.After(testTimeout):
+		t.Fatalf("未在 %v 内收到 CLOSE(0x%04x)", testTimeout, want)
+	}
+}
+
 // TestBridgeUnknownMachine 目标未注册 → client 侧 CLOSE(0x0001)（§9）。
 func TestBridgeUnknownMachine(t *testing.T) {
 	r := startRelay(t, nil)
@@ -480,4 +517,114 @@ func TestClientDeathMidBridge(t *testing.T) {
 		t.Fatalf("agent Read = %v, want io.EOF（client 消失按 NORMAL 处理）", err)
 	}
 	side.ch.Close() // 回 CLOSE 完成解链
+}
+
+func dialClientWithHashes(t *testing.T, r *testRelay, hashes []string) *proto.Session {
+	t.Helper()
+	sess := dialRaw(t, r, "/client", testClientToken, proto.RoleInitiator)
+	ev := proto.NewRegisterEvent(roleClient, "")
+	ev.MachineTokenHashes = hashes
+	sendEvent(t, sess, ev)
+	if got := waitEvent(t, sess); got["type"] != "registered" {
+		t.Fatalf("期望 registered，得到 %v", got)
+	}
+	return sess
+}
+
+func dialAgentWithChansAs(t *testing.T, r *testRelay, name, token, hostname, privateIP string) (*proto.Session, <-chan agentSide) {
+	t.Helper()
+	chans := make(chan agentSide, 8)
+	sess := proto.NewSession(dialWS(t, r.wsURL+"/agent", token), proto.RoleAcceptor,
+		proto.HandlerFunc(func(ch *proto.Channel, open []byte) error {
+			chans <- agentSide{ch: ch, open: open}
+			return nil
+		}))
+	t.Cleanup(func() { sess.Close() })
+	ev := proto.NewRegisterEvent(roleAgent, name)
+	ev.Hostname, ev.PrivateIP = hostname, privateIP
+	ev.OS, ev.Arch, ev.AgentVersion = "linux", "amd64", "0.1.0"
+	sendEvent(t, sess, ev)
+	if got := waitEvent(t, sess); got["type"] != "registered" {
+		t.Fatalf("期望 registered，得到 %v", got)
+	}
+	return sess, chans
+}
+
+// TestBridgeRejectsUnimportedMachineAsUnknown 未导入 token 的机器对 OPEN 表现为离线：
+// 原因码必须是 0x0001，而不是 0x0002（不暴露机器存在）。
+func TestBridgeRejectsUnimportedMachineAsUnknown(t *testing.T) {
+	r := startScopedRelay(t)
+	dialAgent(t, r, testMachineName, testMachineToken)
+	clientSess := dialClient(t, r) // 不带哈希
+
+	ch := openExec(t, clientSess, testMachineName)
+	expectCloseReasonBounded(t, ch, proto.CloseUnknownMachine)
+}
+
+func TestBridgeAllowsImportedMachine(t *testing.T) {
+	r := startScopedRelay(t)
+	_, chans := dialAgent(t, r, testMachineName, testMachineToken)
+	clientSess := dialClientWithHashes(t, r, []string{hashToken(testMachineToken)})
+
+	ch := openExec(t, clientSess, testMachineName)
+	side := waitChannel(t, chans)
+	side.ch.Close()
+	ch.Close()
+}
+
+// TestBridgeSharedTokenShowsAndAllowsAll 共用同一 token 的机器一次导入全部可见、
+// 全部可 OPEN；不同 token 的机器在发现中不出现，直接 OPEN 得到 0x0001。
+func TestBridgeSharedTokenShowsAndAllowsAll(t *testing.T) {
+	r := startScopedRelay(t)
+	_, chansA := dialAgentWithChansAs(t, r, testMachineName, testMachineToken, "web-01", "")
+	_, chansB := dialAgentWithChansAs(t, r, testMachineName, testMachineToken, "web-02", "10.9.9.9")
+	dialAgentAs(t, r, testOtherMachineName, testOtherMachineToken, "web-03", "10.9.9.10")
+
+	clientSess := dialClientWithHashes(t, r, []string{hashToken(testMachineToken)})
+
+	resp, body := getDiscoveryWithHashes(t, r, testClientToken, hashToken(testMachineToken))
+	if resp.StatusCode != 200 {
+		t.Fatalf("发现接口 = %d（%s）", resp.StatusCode, body)
+	}
+	if got := mustParse(t, body); len(got.Machines) != 2 {
+		t.Fatalf("共用 token 应返回两台机器，得到 %+v", got.Machines)
+	}
+
+	chA := openExec(t, clientSess, "web-01")
+	waitChannel(t, chansA).ch.Close()
+	chA.Close()
+	chB := openExec(t, clientSess, "web-02（10.9.9.9）")
+	waitChannel(t, chansB).ch.Close()
+	chB.Close()
+
+	chC := openExec(t, clientSess, "web-03（10.9.9.10）")
+	expectCloseReasonBounded(t, chC, proto.CloseUnknownMachine)
+}
+
+func TestRegisterRejectsInvalidMachineTokenHashes(t *testing.T) {
+	r := startScopedRelay(t)
+	sess := dialRaw(t, r, "/client", testClientToken, proto.RoleInitiator)
+	ev := proto.NewRegisterEvent(roleClient, "")
+	ev.MachineTokenHashes = []string{"bad"}
+	sendEvent(t, sess, ev)
+
+	got := waitEvent(t, sess)
+	if got["type"] != "error" || got["code"] != "INVALID_MACHINE_TOKEN_HASHES" {
+		t.Fatalf("期望 INVALID_MACHINE_TOKEN_HASHES error，得到 %v", got)
+	}
+	select {
+	case <-sess.Done():
+	case <-time.After(testTimeout):
+		t.Fatal("非法哈希列表应关闭会话")
+	}
+}
+
+func TestRegisterAllModeIgnoresMalformedHashes(t *testing.T) {
+	r := startRelay(t, nil) // all
+	_, chans := dialAgent(t, r, testMachineName, testMachineToken)
+	clientSess := dialClientWithHashes(t, r, []string{"bad"})
+
+	ch := openExec(t, clientSess, testMachineName)
+	waitChannel(t, chans).ch.Close()
+	ch.Close()
 }

@@ -565,9 +565,20 @@ func (s *Server) awaitRegister(sess *proto.Session, role, tokenMachine, tokenHas
 		return entry.key, nil
 	}
 
+	var allowed map[string]struct{}
+	if s.cfg.Access.MachineVisibility != machineVisibilityAll {
+		var err error
+		allowed, err = validateMachineTokenHashes(ev.MachineTokenHashes)
+		if err != nil {
+			s.sendEvent(sess, proto.ErrorEvent{Type: "error", Code: "INVALID_MACHINE_TOKEN_HASHES"})
+			sess.Close()
+			return "", fmt.Errorf("机器 token 哈希非法: %w", err)
+		}
+	}
 	entry := newClientEntry(buildClientID(ev.Hostname, ev.PrivateIP), sess, remoteAddr)
 	entry.clientType = strings.TrimSpace(ev.ClientType)
 	entry.tokenHash = tokenHash
+	entry.machineTokens = allowed
 	s.reg.AddClient(entry)
 	cs.entry = entry
 	s.notifyState()

@@ -47,6 +47,12 @@ func (s *Server) clientConnHandler(cs *connState) proto.HandlerFunc {
 			ch.CloseReason(proto.CloseUnknownMachine)
 			return errUnknownMachine
 		}
+		if s.cfg.Access.MachineVisibility != machineVisibilityAll {
+			if _, ok := cs.entry.machineTokens[m.tokenHash]; !ok {
+				ch.CloseReason(proto.CloseUnknownMachine)
+				return errUnknownMachine
+			}
+		}
 		// 单机/全局限额：多客户端可向同一 agent 叠加通道，必须在桥接前限制。
 		if n := m.channels.Add(1); s.cfg.Limits.MaxChannelsPerAgent > 0 &&
 			n > int64(s.cfg.Limits.MaxChannelsPerAgent) {

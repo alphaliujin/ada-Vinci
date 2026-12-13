@@ -22,6 +22,9 @@ type RegisterEvent struct {
 	AgentVersion string `json:"agentVersion,omitempty"`
 	PrivateIP    string `json:"privateIP,omitempty"`  // agent/client 可选：本机私网 IPv4，relay 展示标识用
 	ClientType   string `json:"clientType,omitempty"` // client 可选：controller | helper，仅展示用
+	// client 可选：已导入的被控端 token SHA-256（64 位小写 hex，≤256 项）；
+	// 缺失等价于空集，agent 角色忽略。
+	MachineTokenHashes []string `json:"machineTokenHashes,omitempty"`
 }
 
 func NewRegisterEvent(role, machineName string) RegisterEvent {
