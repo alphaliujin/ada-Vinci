@@ -56,6 +56,8 @@ public enum SecretAccounts {
     public static let clientToken = "client-token"
     /// 额外环境变量的值：整体为 JSON 对象的字符串（见 EnvironmentSecrets）。
     public static let claudeEnvironment = "claude-environment"
+    /// 已导入的被控端 token：整体为 JSON 数组的字符串（见 MachineTokenStore）。
+    public static let machineTokens = "machine-tokens"
     /// 一台直连机器的 SSH 密码；按机器 UUID 稳定生成。
     public static func directSSHPassword(id: UUID) -> String {
         "direct-ssh-password." + id.uuidString.lowercased()
