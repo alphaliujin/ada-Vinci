@@ -29,13 +29,14 @@ const (
 
 var (
 	errNotRegistered  = errors.New("relay: 注册前收到 OPEN")
+	errAgentOpen      = errors.New("relay: agent 连接收到 OPEN")
 	errUnknownMachine = errors.New("relay: 目标机器未注册或离线")
 	errChannelLimit   = errors.New("relay: 连接通道数超限")
 	errAgentChannels  = errors.New("relay: 单机通道数超限")
 	errGlobalChannels = errors.New("relay: 全局通道数超限")
 )
 
-// connState 一条 client 连接的会话级状态（注册后填充 entry）。
+// connState 一条连接的会话级状态（client 注册后填充 entry；agent 连接只用于门禁）。
 type connState struct {
 	sess       *proto.Session
 	registered atomic.Bool
@@ -385,25 +386,19 @@ func (s *Server) handleWS(endpointRole string) http.HandlerFunc {
 
 		// 会话角色（§6.1）：agent 连接上只有 relay 发起 OPEN；client 连接上只有 client 发起 OPEN。
 		sessRole := proto.RoleInitiator
-		var cs *connState
+		cs := &connState{tokenHash: tokenHash}
+		handler := s.agentConnHandler(cs)
 		if endpointRole == roleClient {
 			sessRole = proto.RoleAcceptor
-			cs = &connState{tokenHash: tokenHash}
-		}
-		// client 连接挂桥接处理器（nil handler：底库对入站 OPEN 自动回 CLOSE(0x0003)）。
-		var handler proto.Handler
-		if cs != nil {
 			handler = s.clientConnHandler(cs)
-			// 跨 NewSession 持锁：读循环在 NewSession 内启动，流水线 OPEN 可令
-			// 处理器先于赋值抢锁读到 nil；先持锁则处理器首次读取必在赋值之后
-			// （handleWS 从不等待处理器，无死锁、无锁序反转）。
-			cs.sessMu.Lock()
 		}
+		// 跨 NewSession 持锁：读循环在 NewSession 内启动，流水线 OPEN 可令
+		// 处理器先于赋值抢锁读到 nil；先持锁则处理器首次读取必在赋值之后
+		// （handleWS 从不等待处理器，无死锁、无锁序反转）。
+		cs.sessMu.Lock()
 		sess := proto.NewSession(tr, sessRole, handler)
-		if cs != nil {
-			cs.sess = sess
-			cs.sessMu.Unlock()
-		}
+		cs.sess = sess
+		cs.sessMu.Unlock()
 		s.trackSession(sess)
 		defer s.untrackSession(sess)
 		s.trackAuthed(tokenHash, sess)

@@ -8,6 +8,16 @@ import (
 	"github.com/alpha/ada-vinci/internal/proto"
 )
 
+// agentConnHandler agent 连接入站 OPEN 的严格门禁：§6.1 规定 agent 连接上
+// 只有 relay 发起 OPEN，注册前或注册后的入站 OPEN 都是协议错误，整条会话关闭
+// （注册前同时违反 §5「注册前收到其他帧 → 协议错误断开」）。
+func (s *Server) agentConnHandler(cs *connState) proto.HandlerFunc {
+	return func(_ *proto.Channel, _ []byte) error {
+		cs.closeSess()
+		return errAgentOpen
+	}
+}
+
 // clientConnHandler client 连接入站 OPEN 的完整处理：
 // 注册门禁（§5）→ 连接级通道限流 → 解析 OPEN → 查机器 → 在 agent 会话上开通道 →
 // attach → 双向泵（阻塞至终结）→ detach。

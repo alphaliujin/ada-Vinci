@@ -389,6 +389,46 @@ func TestOpenBeforeRegister(t *testing.T) {
 	}
 }
 
+// TestAgentOpenBeforeRegister agent 连接注册前的 OPEN → 整条会话关闭（§5/§6.1）。
+// 本地 Session 故意用 initiator 角色模拟不守方向的恶意 agent；服务端必须拒绝。
+func TestAgentOpenBeforeRegister(t *testing.T) {
+	r := startRelay(t, nil)
+	sess := dialRaw(t, r, "/agent", testMachineToken, proto.RoleInitiator)
+	ch, err := sess.OpenChannel([]byte(`{"type":"exec"}`))
+	if err != nil {
+		t.Fatalf("OpenChannel: %v", err)
+	}
+
+	select {
+	case <-sess.Done():
+	case <-time.After(testTimeout):
+		t.Fatal("agent 注册前的 OPEN 未导致会话关闭")
+	}
+	if _, err := ch.Read(make([]byte, 16)); err == nil {
+		t.Fatal("会话已死，通道 Read 应报错")
+	}
+}
+
+// TestAgentOpenAfterRegister agent 连接上只有 relay 可发起 OPEN：
+// 注册后的入站 OPEN 仍是方向违规，关闭整条会话（§6.1）。
+func TestAgentOpenAfterRegister(t *testing.T) {
+	r := startRelay(t, nil)
+	sess := dialRaw(t, r, "/agent", testMachineToken, proto.RoleInitiator)
+	sendEvent(t, sess, proto.NewRegisterEvent(roleAgent, testMachineName))
+	if got := waitEvent(t, sess); got["type"] != "registered" {
+		t.Fatalf("期望 registered，得到 %v", got)
+	}
+	if _, err := sess.OpenChannel([]byte(`{"type":"exec"}`)); err != nil {
+		t.Fatalf("OpenChannel: %v", err)
+	}
+
+	select {
+	case <-sess.Done():
+	case <-time.After(testTimeout):
+		t.Fatal("agent 注册后的 OPEN 未导致会话关闭")
+	}
+}
+
 // TestAgentDeathMidBridge 机器死亡 → client 侧 CLOSE(0x0001)（DEFER #2 的核心验证：
 // 与正常半关闭的 EOF 必须在 pump 中分岔）。
 func TestAgentDeathMidBridge(t *testing.T) {
