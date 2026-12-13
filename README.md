@@ -157,6 +157,11 @@ ada-vinci/
   （分组），仪表盘主列显示身份、副行显示分组。
 - 控制端可通过 `GET /api/discovery/machines`（`C-` 令牌鉴权、不记用量）自动发现在线
   被控机；返回精简字段（key/name/identity/os/arch/版本/在线时长）。
+- `access.machine_visibility` 默认 `scoped`：控制端注册时携带已导入被控端 token 的
+  SHA-256 列表（注册事件 `machineTokenHashes`，发现请求头
+  `X-Ada-Machine-Token-Hashes`），relay 只返回命中的机器；未命中机器的 OPEN 与离线
+  一样返回 `0x0001 UNKNOWN_MACHINE`，不泄露机器是否存在。`all` 仅供灰度/回滚，
+  会忽略这些哈希。
 - client 注册可携带 `clientType`（`controller` / `helper`），仅用于仪表盘区分连接类型。
 - 桥接层剥离 OPEN 的 `target`（机器唯一身份；分组名仅在无歧义时回退），在目标连接上
   重新分配通道 ID，双向泵字节并透传 WINDOW。
@@ -190,8 +195,8 @@ ada-vinci/
 
 ### local/ —— AdaLocal.app
 
-一个二进制：GUI（内嵌常驻 daemon）、CLI 子命令（`machines` / `status` / `forward`）、
-`mcp` stdio shim：
+一个二进制：GUI（内嵌常驻 daemon）、CLI 子命令（`machines` / `status` / `forward` /
+`tokens`）、`mcp` stdio shim：
 
 - `AdaLocalCore`：常驻 daemon 维持 relay 连接；本地 MCP server 暴露 10 个工具，
   必填 `machine` 参数做跨机器路由；`ForwardManager` 用 NWListener 只在
@@ -199,6 +204,9 @@ ada-vinci/
 - `AdaLocalUI`：菜单栏状态面板（中继/机器/转发/日志）。
 - 配置：`~/Library/Application Support/AdaLocal/config.json`（600）。`machines`
   非空时同时作为 MCP `tools/call` 的机器允许清单，清单外的 machine 直接回 -32602。
+  `machineTokens` 是已导入的被控端原始 token 数组；用 `AdaLocal tokens list`、
+  `tokens add <A-...>`、`tokens remove <index>` 增删（序号从 1 开始），命令直接改配置并
+  提示重启 daemon，daemon 重连时只向 relay 发送 SHA-256 哈希。
 
 ### ADA-controller/ —— 原生 AI 控制端
 
@@ -288,6 +296,9 @@ go run ./relay -config relay.yaml
 
 - **macOS**：`~/Library/Application Support/agent-mac/config.json`（600），字段同上。
 - `token` 须为 `A-` 开头的被控端令牌（静态 `auth.machines` 或仪表盘生成）。
+- 同一个动态 `A-` 令牌可由多台 agent 共用：控制端导入一次即可看到并控制这些机器。
+  静态 `auth.machines` 令牌仍绑定单一分组名（多台机器须上报同一分组名）。共用时每台
+  agent 占用一条连接，需按共用机器数调大 relay 的 `limits.max_connections_per_token`。
 - `name` 只是分组名（用于展示与组织），不要求在线唯一；同一分组可同时运行多台机器。
   机器唯一标识由 relay 按 agent 上报的 `hostname` + 私网 IP 生成（`主机名（私网IP）`），
   注册表去重、`target` 路由与控制端展示都用它。动态令牌下 `name` 由 agent 在注册时
@@ -303,7 +314,27 @@ AdaLocal（AI 工具经 MCP 使用）：
 }
 ```
 
+relay 为 `scoped`（默认）时，先导入被控端 token：
+
+```bash
+/Applications/AdaLocal.app/Contents/MacOS/AdaLocal tokens add "A-..."
+/Applications/AdaLocal.app/Contents/MacOS/AdaLocal tokens list
+```
+
+`tokens list` 只显示序号，不输出 token 或哈希；增删后需重启 daemon（菜单栏退出重开，
+或使用 UI 的「重新加载配置」）才建立带新哈希的连接。
+
 ADA-controller：打开 App，在设置中填入 relay 地址与 client token；relay 上在线的被控机会自动出现在侧栏与新建会话的主机选择中，也可手工添加机器唯一标识（`主机名（私网IP）`；分组下只有一台在线时也可用分组名）。
+
+`scoped` 模式下还须在「设置 → 机器 → 被控端 token」逐个导入要控制的机器令牌：
+
+1. 粘贴被控端的原始 `A-` token（可填标签），点「导入」；
+2. 列表只显示标签与序号，token 仅保存在本机 Keychain，relay 只收到 SHA-256；
+3. 移除令牌后后台监控立即收窄；**运行中的聊天会话需重启**（或新建会话）才会重新
+   生成带新哈希的 helper 配置。
+
+设置页的「导入 AdaLocal 配置」也会迁移 AdaLocal `config.json` 里的 `machineTokens`；
+迁移失败会整体回滚配置与已写入的 token，不会留下半导入状态。
 
 ### 4. 管理员令牌轮换与邮件找回（可选）
 
@@ -390,6 +421,23 @@ version 1 的旧版 relay 启动时会因版本不受支持而拒绝启动。如
 - 生成/删除令牌无需重启 relay；修改 `auth.machine_tokens_file` 等配置路径需要重启。
 - `auth.app_tokens_file` 与 `auth.machine_tokens_file` 不能指向同一路径，否则
   relay 拒绝启动（两类令牌共用同一存储实现，同文件会让记录互相污染）。
+
+## 破坏性升级：控制端默认只能看到已导入 token 的机器
+
+新 relay 的 `access.machine_visibility` 默认为 `scoped`：控制端与 AdaLocal 必须在
+注册时携带被控端 token 的 SHA-256 才能发现/控制机器。旧客户端不发送哈希，升级后
+将看不到任何机器（OPEN 返回 `0x0001 UNKNOWN_MACHINE`）。
+
+升级顺序：
+
+1. 先升级 ADA-controller 与 AdaLocal 到支持导入的版本；
+2. 在控制端「设置 → 机器 → 被控端 token」导入各机器的 `A-` token；AdaLocal 用
+   `tokens add` 写入配置并重启 daemon；
+3. 最后升级并重启 relay。
+
+灰度或回滚时可临时设 `access.machine_visibility: all`：relay 忽略导入列表，恢复
+旧行为；该开关仅用于过渡，不建议长期开启。共用同一 `A-` 令牌的 agent 每台占用
+一条连接，需同步调大 `limits.max_connections_per_token`。
 
 ## 破坏性升级：WS 令牌必须带 C-/A- 前缀
 
