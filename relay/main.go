@@ -32,6 +32,9 @@ func run() error {
 		return err
 	}
 	log := newLogger(cfg.Log.Level)
+	if cfg.Access.MachineVisibility == machineVisibilityAll {
+		log.Warn("machine_visibility=all：忽略控制端导入的被控端 token")
+	}
 
 	tokens, err := loadAdminTokenStore(cfg.Auth)
 	if err != nil {

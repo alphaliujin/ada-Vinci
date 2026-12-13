@@ -415,3 +415,48 @@ func TestAdminTokenFileRejectsPlaceholder(t *testing.T) {
 		t.Fatal("admin token 占位符应被拒绝")
 	}
 }
+
+func TestConfigMachineVisibilityDefaults(t *testing.T) {
+	cfg, err := LoadConfig(writeCfg(t, validAutocertYAML))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.Access.MachineVisibility != "scoped" {
+		t.Fatalf("默认 machine_visibility = %q, want scoped", cfg.Access.MachineVisibility)
+	}
+}
+
+func TestConfigMachineVisibilityInvalid(t *testing.T) {
+	yaml := validAutocertYAML + "\naccess:\n  machine_visibility: weird\n"
+	if _, err := LoadConfig(writeCfg(t, yaml)); err == nil || !strings.Contains(err.Error(), "machine_visibility") {
+		t.Fatalf("非法 machine_visibility 应报错，实际: %v", err)
+	}
+}
+
+func TestConfigMachineVisibilityAll(t *testing.T) {
+	yaml := validAutocertYAML + "\naccess:\n  machine_visibility: all\n"
+	cfg, err := LoadConfig(writeCfg(t, yaml))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.Access.MachineVisibility != "all" {
+		t.Fatalf("machine_visibility = %q, want all", cfg.Access.MachineVisibility)
+	}
+}
+
+func TestConfigRejectsDuplicateStaticMachineTokens(t *testing.T) {
+	const machineToken = "A-machine-token-0123456789abcdef"
+	yaml := strings.Replace(validAutocertYAML,
+		`web-server: "`+machineToken+`"`,
+		`web-server: "`+machineToken+`"`+"\n    db-server: \""+machineToken+`"`, 1)
+	_, err := LoadConfig(writeCfg(t, yaml))
+	if err == nil || !strings.Contains(err.Error(), "重复") {
+		t.Fatalf("重复静态 token 应被拒绝，实际: %v", err)
+	}
+	if strings.Contains(err.Error(), machineToken) {
+		t.Fatalf("错误消息不得回显 token 值: %v", err)
+	}
+	if !strings.Contains(err.Error(), "web-server") || !strings.Contains(err.Error(), "db-server") {
+		t.Fatalf("错误消息应包含两个分组名: %v", err)
+	}
+}

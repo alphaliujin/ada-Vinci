@@ -47,6 +47,10 @@ auth:
 #   from: relay@example.com   # 发件地址须与 SMTP 账号匹配
 #   to: admin@example.com
 
+# 控制端可见性：scoped（默认，必须导入被控端 token）| all（仅灰度回滚）
+access:
+  machine_visibility: scoped
+
 limits:
   max_connections: 64
   # 同一 token 的连接上限，防止单个泄露令牌占满全局连接池。

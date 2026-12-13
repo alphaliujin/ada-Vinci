@@ -52,10 +52,21 @@ type Config struct {
 	AdminListen string          `yaml:"admin_listen"`
 	TLS         TLSConfig       `yaml:"tls"`
 	Auth        AuthConfig      `yaml:"auth"`
+	Access      AccessConfig    `yaml:"access"`
 	Mail        MailConfig      `yaml:"mail"`
 	Limits      LimitsConfig    `yaml:"limits"`
 	Keepalive   KeepaliveConfig `yaml:"keepalive"`
 	Log         LogConfig       `yaml:"log"`
+}
+
+const (
+	machineVisibilityScoped = "scoped"
+	machineVisibilityAll    = "all"
+)
+
+// AccessConfig 控制 client 连接能看到/控制哪些被控机。
+type AccessConfig struct {
+	MachineVisibility string `yaml:"machine_visibility"` // scoped | all
 }
 
 type TLSConfig struct {
@@ -149,6 +160,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.AdminListen == "" {
 		c.AdminListen = "127.0.0.1:8080"
+	}
+	if c.Access.MachineVisibility == "" {
+		c.Access.MachineVisibility = machineVisibilityScoped
 	}
 	if c.TLS.CacheDir == "" {
 		c.TLS.CacheDir = "./autocert-cache"
@@ -245,6 +259,23 @@ func (c *Config) Validate() error {
 		}
 	default:
 		add("auth.mode 必须是 static | app_token，得到 %q", c.Auth.Mode)
+	}
+	switch c.Access.MachineVisibility {
+	case machineVisibilityScoped, machineVisibilityAll:
+	default:
+		add("access.machine_visibility 必须是 scoped | all，得到 %q", c.Access.MachineVisibility)
+	}
+	// 同一静态 token 绑定多个分组名会让 classify 的匹配结果不确定。
+	seenMachineTokens := make(map[string]string, len(c.Auth.Machines))
+	for name, token := range c.Auth.Machines {
+		if token == "" {
+			continue
+		}
+		if first, ok := seenMachineTokens[token]; ok {
+			add("auth.machines 中 token 重复（%s 与 %s）", first, name)
+			continue
+		}
+		seenMachineTokens[token] = name
 	}
 	// 两类令牌共用同一 hashed-token 存储实现；同文件会让记录互相污染。
 	// 用绝对路径比较，避免绝对/相对别名绕过（Abs 失败时退回 Clean）。
