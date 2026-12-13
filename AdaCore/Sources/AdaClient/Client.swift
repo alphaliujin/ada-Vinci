@@ -11,12 +11,14 @@ public final class Client {
                                statusProbe: Handshake.StatusProbe? = nil,
                                privateIP: String? = nil,
                                clientType: String? = nil,
+                               machineTokenHashes: [String]? = nil,
                                timeout: Duration = .seconds(10)) async throws -> Client {
         let (session, _) = try await Handshake.connectAndRegister(
             baseURL: relayURL, endpoint: "client", token: token,
             role: "client", machineName: "", handler: nil,
             dialer: dialer, statusProbe: statusProbe,
-            privateIP: privateIP, clientType: clientType, timeout: timeout)
+            privateIP: privateIP, clientType: clientType,
+            machineTokenHashes: machineTokenHashes, timeout: timeout)
         return Client(session: session)
     }
 

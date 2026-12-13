@@ -44,6 +44,7 @@ public actor RelayConnection: RelayControlling {
     private let relayURL: URL
     private let token: String
     private let clientType: String?
+    private let machineTokenHashes: [String]
     private let dialer: Handshake.Dialer?
     private let statusProbe: Handshake.StatusProbe?
     private let privateIPProvider: @Sendable () -> String?
@@ -65,6 +66,7 @@ public actor RelayConnection: RelayControlling {
 
     public init(relayURL: URL, token: String,
                 clientType: String? = nil,
+                machineTokenHashes: [String] = [],
                 dialer: Handshake.Dialer? = nil,
                 statusProbe: Handshake.StatusProbe? = nil,
                 privateIPProvider: @Sendable @escaping () -> String? = { LocalNetwork.primaryPrivateIPv4() },
@@ -77,6 +79,7 @@ public actor RelayConnection: RelayControlling {
         self.relayURL = relayURL
         self.token = token
         self.clientType = clientType
+        self.machineTokenHashes = machineTokenHashes
         self.dialer = dialer
         self.statusProbe = statusProbe
         self.privateIPProvider = privateIPProvider
@@ -112,6 +115,7 @@ public actor RelayConnection: RelayControlling {
                     relayURL: relayURL, token: token,
                     dialer: dialer, statusProbe: statusProbe,
                     privateIP: privateIPProvider(), clientType: clientType,
+                    machineTokenHashes: machineTokenHashes,
                     timeout: registerTimeout)
                 // stop() 可能发生在 connect 等待期间：此时不再发布这条连接，
                 // 否则会留下一个无人关闭的会话并让 run 永久等待其关闭。

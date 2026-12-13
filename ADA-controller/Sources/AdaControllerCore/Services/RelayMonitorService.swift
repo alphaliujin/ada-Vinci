@@ -22,11 +22,14 @@ public actor RelayMonitorService {
         public var relayURL: URL
         public var token: String
         public var machines: [String]
+        public var machineTokenHashes: [String]
 
-        public init(relayURL: URL, token: String, machines: [String]) {
+        public init(relayURL: URL, token: String, machines: [String],
+                    machineTokenHashes: [String] = []) {
             self.relayURL = relayURL
             self.token = token
             self.machines = machines
+            self.machineTokenHashes = machineTokenHashes
         }
     }
 
@@ -84,6 +87,7 @@ public actor RelayMonitorService {
             resolvedRelay = RelayConnection(relayURL: configuration.relayURL,
                                             token: configuration.token,
                                             clientType: "controller",
+                                            machineTokenHashes: configuration.machineTokenHashes,
                                             dialer: dialer)
         }
         self.relay = resolvedRelay

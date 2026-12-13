@@ -41,6 +41,7 @@ public enum Handshake {
         machineName: String, handler: Session.Handler?,
         dialer: Dialer? = nil, statusProbe: StatusProbe? = nil,
         privateIP: String? = nil, clientType: String? = nil,
+        machineTokenHashes: [String]? = nil,
         timeout: Duration = .seconds(10)
     ) async throws -> (Session, RegisteredEvent) {
         let url = try endpointURL(baseURL, endpoint)
@@ -63,6 +64,9 @@ public enum Handshake {
         reg.hostname = registerHostname()
         reg.privateIP = privateIP
         reg.clientType = clientType
+        if role == "client" {
+            reg.machineTokenHashes = machineTokenHashes
+        }
         if role == "agent" {
             reg.os = "macos"
             reg.arch = currentArch()

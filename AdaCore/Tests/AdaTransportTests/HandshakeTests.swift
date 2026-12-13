@@ -86,6 +86,52 @@ final class HandshakeTests: XCTestCase {
         await session.close(); await relay.close()
     }
 
+    func testClientRegistrationCarriesMachineTokenHashes() async throws {
+        let hashes = [String(repeating: "a", count: 64)]
+        let (clientTr, relayTr) = await PipeTransport.pair()
+        let relay = Session(transport: relayTr, role: .initiator, handler: nil)
+        Task {
+            switch await relay.nextEvent(timeout: .seconds(2)) {
+            case .event(let data):
+                let obj = (try! JSONSerialization.jsonObject(with: data)) as! [String: Any]
+                XCTAssertEqual(obj["machineTokenHashes"] as? [String], hashes)
+                try! await relay.sendEvent(Data(
+                    #"{"type":"registered","protoVersion":1,"attached":false}"#.utf8))
+            default: XCTFail("未收到 register")
+            }
+        }
+        let (session, _) = try await Handshake.connectAndRegister(
+            baseURL: URL(string: "https://relay.test")!, endpoint: "client",
+            token: "tok", role: "client", machineName: "", handler: nil,
+            dialer: { _, _ in clientTr },
+            statusProbe: { _, _ in nil },
+            machineTokenHashes: hashes,
+            timeout: .seconds(2))
+        await session.close(); await relay.close()
+    }
+
+    func testClientRegistrationOmitsMissingMachineTokenHashes() async throws {
+        let (clientTr, relayTr) = await PipeTransport.pair()
+        let relay = Session(transport: relayTr, role: .initiator, handler: nil)
+        Task {
+            switch await relay.nextEvent(timeout: .seconds(2)) {
+            case .event(let data):
+                let obj = (try! JSONSerialization.jsonObject(with: data)) as! [String: Any]
+                XCTAssertNil(obj["machineTokenHashes"])
+                try! await relay.sendEvent(Data(
+                    #"{"type":"registered","protoVersion":1,"attached":false}"#.utf8))
+            default: XCTFail("未收到 register")
+            }
+        }
+        let (session, _) = try await Handshake.connectAndRegister(
+            baseURL: URL(string: "https://relay.test")!, endpoint: "client",
+            token: "tok", role: "client", machineName: "", handler: nil,
+            dialer: { _, _ in clientTr },
+            statusProbe: { _, _ in nil },
+            timeout: .seconds(2))
+        await session.close(); await relay.close()
+    }
+
     func testClientRegistrationCarriesPrivateIP() async throws {
         let (clientTr, relayTr) = await PipeTransport.pair()
         let relay = Session(transport: relayTr, role: .initiator, handler: nil)

@@ -16,6 +16,8 @@ public struct RegisterEvent: Codable, Sendable {
     public var privateIP: String?
     /// client 连接的展示类型："controller" | "helper"（仅用于仪表盘区分，不参与鉴权/路由）。
     public var clientType: String? = nil
+    /// client 已导入的被控端 token SHA-256（64 位小写 hex，≤256 项）；agent 忽略。
+    public var machineTokenHashes: [String]? = nil
 
     public init(role: String, machineName: String) {
         self.role = role

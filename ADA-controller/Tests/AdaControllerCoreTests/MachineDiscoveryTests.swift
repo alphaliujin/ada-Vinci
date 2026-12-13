@@ -1,4 +1,5 @@
 import XCTest
+import AdaProtocol
 @testable import AdaControllerCore
 
 /// 文件级纯函数，避免 @Sendable fetch 闭包捕获 XCTestCase（Swift 6 并发检查）。
@@ -80,5 +81,33 @@ final class MachineDiscoveryTests: XCTestCase {
                 return XCTFail("期望 httpStatus(404)，得到 \(error)")
             }
         }
+    }
+
+    func testDiscoverSendsMachineTokenHashesHeader() async throws {
+        let box = RequestBox()
+        let discovery = RelayMachineDiscovery(
+            relayURL: try XCTUnwrap(URL(string: "https://relay.example.com")),
+            token: "C-test",
+            machineTokenHashes: ["hash-a", "hash-b"],
+            fetch: { request in
+                box.set(request)
+                return (#"{"machines":[]}"#.data(using: .utf8)!, makeResponse(200, request.url!))
+            })
+        _ = try await discovery.discoverMachines()
+        XCTAssertEqual(box.request?.value(forHTTPHeaderField: MachineTokenScope.headerName),
+                       "hash-a,hash-b")
+    }
+
+    func testDiscoverOmitsEmptyMachineTokenHashesHeader() async throws {
+        let box = RequestBox()
+        let discovery = RelayMachineDiscovery(
+            relayURL: try XCTUnwrap(URL(string: "https://relay.example.com")),
+            token: "C-test",
+            fetch: { request in
+                box.set(request)
+                return (#"{"machines":[]}"#.data(using: .utf8)!, makeResponse(200, request.url!))
+            })
+        _ = try await discovery.discoverMachines()
+        XCTAssertNil(box.request?.value(forHTTPHeaderField: MachineTokenScope.headerName))
     }
 }

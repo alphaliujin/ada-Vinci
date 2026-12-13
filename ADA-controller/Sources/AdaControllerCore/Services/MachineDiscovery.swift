@@ -3,6 +3,7 @@
 // 用控制端令牌鉴权，解析在线 agent 的精简清单。协议 v1 不变。
 
 import Foundation
+import AdaProtocol
 
 /// 一台由 relay 报告在线的被控机。
 public struct DiscoveredMachine: Sendable, Equatable {
@@ -61,12 +62,15 @@ public struct RelayMachineDiscovery: MachineDiscovering {
 
     private let relayURL: URL
     private let token: String
+    private let machineTokenHashes: [String]
     private let fetch: Fetch
 
     public init(relayURL: URL, token: String,
+                machineTokenHashes: [String] = [],
                 fetch: @escaping Fetch = { try await URLSession.shared.data(for: $0) }) {
         self.relayURL = relayURL
         self.token = token
+        self.machineTokenHashes = machineTokenHashes
         self.fetch = fetch
     }
 
@@ -101,6 +105,10 @@ public struct RelayMachineDiscovery: MachineDiscovering {
         // 发现运行在监控循环内：必须有界超时，避免 HTTPS 面挂起时拖住探活/发布快照。
         request.timeoutInterval = 5
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if !machineTokenHashes.isEmpty {
+            request.setValue(machineTokenHashes.joined(separator: ","),
+                             forHTTPHeaderField: MachineTokenScope.headerName)
+        }
 
         let (data, response) = try await fetch(request)
         guard let http = response as? HTTPURLResponse else {
