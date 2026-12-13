@@ -24,6 +24,48 @@ final class ShimTests: XCTestCase {
         XCTAssertThrowsError(try CLI.parse(["unknown"]))
     }
 
+    func testBuiltBinaryTokensCommandUsesCLI() throws {
+        let products = ProcessInfo.processInfo.environment["BUILT_PRODUCTS_DIR"]
+            ?? Bundle(for: ShimTests.self).bundleURL.deletingLastPathComponent().path
+        let binary = products + "/AdaLocal.app/Contents/MacOS/AdaLocal"
+        guard FileManager.default.fileExists(atPath: binary) else {
+            throw XCTSkip("未找到已构建的 AdaLocal")
+        }
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ada-token-entry-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let configURL = dir.appendingPathComponent("config.json")
+        let cfg = LocalFileConfig(relayURL: "https://x.test", clientToken: "tok-123456",
+                                  machines: ["m"], forwards: [])
+        try LocalConfigStore.save(cfg, to: configURL)
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: binary)
+        process.arguments = ["tokens", "list"]
+        var env = ProcessInfo.processInfo.environment
+        env["ADA_LOCAL_CONFIG"] = configURL.path
+        env["ADA_LOCAL_SOCKET"] = dir.appendingPathComponent("unused.sock").path
+        process.environment = env
+        let stdoutPipe = Pipe()
+        process.standardOutput = stdoutPipe
+        process.standardError = Pipe()
+        try process.run()
+
+        let finished = expectation(description: "tokens CLI exits")
+        process.terminationHandler = { _ in finished.fulfill() }
+        wait(for: [finished], timeout: 5)
+        if process.isRunning {
+            process.terminate()
+            XCTFail("tokens 命令应走 CLI 并退出，而不是启动 GUI")
+            return
+        }
+        let output = String(decoding: stdoutPipe.fileHandleForReading.readDataToEndOfFile(),
+                            as: UTF8.self)
+        XCTAssertEqual(process.terminationStatus, 0, output)
+        XCTAssertTrue(output.contains("尚未导入被控端 token"), output)
+    }
+
     func testShimBridgesStdioToSocket() throws {
         guard let products = ProcessInfo.processInfo.environment["BUILT_PRODUCTS_DIR"] else {
             throw XCTSkip("无 BUILT_PRODUCTS_DIR")
