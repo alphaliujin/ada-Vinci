@@ -122,6 +122,18 @@ func TestExecArgsWithSpaceWindows(t *testing.T) {
 	}
 }
 
+// TestExecArgsRejectNewlinesWindows cmd.exe 按行解析，args 内的 CR/LF 无法安全
+// 转义；必须在启动前以 -32602 拒绝，而不是拼进命令行。
+func TestExecArgsRejectNewlinesWindows(t *testing.T) {
+	_, rerr, _ := runExecWindows(t, map[string]any{
+		"command": "echo",
+		"args":    []string{"x\r\ny"},
+	})
+	if rerr == nil || rerr.Code != -32602 {
+		t.Fatalf("含换行 args 应以 -32602 拒绝，得到 %v", rerr)
+	}
+}
+
 // TestExecJobObjectKillsTreeWindows 超时杀树后不得残留 start /b 起的 PING.EXE。
 func TestExecJobObjectKillsTreeWindows(t *testing.T) {
 	_, rerr, _ := runExecWindows(t, map[string]any{

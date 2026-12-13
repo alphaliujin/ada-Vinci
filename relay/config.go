@@ -89,8 +89,11 @@ type MailConfig struct {
 }
 
 type LimitsConfig struct {
-	MaxConnections     int `yaml:"max_connections"`
-	MaxChannelsPerConn int `yaml:"max_channels_per_conn"`
+	MaxConnections         int `yaml:"max_connections"`
+	MaxConnectionsPerToken int `yaml:"max_connections_per_token"`
+	MaxChannelsPerConn     int `yaml:"max_channels_per_conn"`
+	MaxChannelsPerAgent    int `yaml:"max_channels_per_agent"`
+	MaxChannelsTotal       int `yaml:"max_channels_total"`
 }
 
 type KeepaliveConfig struct {
@@ -153,8 +156,17 @@ func (c *Config) applyDefaults() {
 	if c.Limits.MaxConnections == 0 {
 		c.Limits.MaxConnections = 64
 	}
+	if c.Limits.MaxConnectionsPerToken == 0 {
+		c.Limits.MaxConnectionsPerToken = 16
+	}
 	if c.Limits.MaxChannelsPerConn == 0 {
 		c.Limits.MaxChannelsPerConn = 256
+	}
+	if c.Limits.MaxChannelsPerAgent == 0 {
+		c.Limits.MaxChannelsPerAgent = 256
+	}
+	if c.Limits.MaxChannelsTotal == 0 {
+		c.Limits.MaxChannelsTotal = 1024
 	}
 	if c.Keepalive.Interval == 0 {
 		c.Keepalive.Interval = Duration(30 * time.Second)
@@ -168,6 +180,21 @@ func (c *Config) applyDefaults() {
 	if c.Log.Level == "" {
 		c.Log.Level = "info"
 	}
+}
+
+// placeholderMarkers 是示例配置/占位符中常见的 token 片段；这些值若未替换，
+// 相当于用公开可知的凭据启动服务，必须在校验阶段 fail closed。
+var placeholderMarkers = []string{"replace", "changeme", "change_me", "your_", "<", ">"}
+
+// containsPlaceholder 判断 token 是否含示例/占位符片段（大小写不敏感）。
+func containsPlaceholder(token string) bool {
+	lower := strings.ToLower(token)
+	for _, marker := range placeholderMarkers {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // Validate 收集全部问题一次性报告（配置错误一次看完，不用反复试错）。
@@ -195,6 +222,9 @@ func (c *Config) Validate() error {
 		}
 	case TLSModeOff:
 		// 显式允许：本地开发；启动时打警告。
+		if !allowInsecureTransport() && !listenIsLoopback(c.Listen) {
+			add("tls.mode=off 且 listen=%q 非回环：token 与全部通信会明文过网；请启用 TLS，或设置 ADA_ALLOW_INSECURE=1 明确接受风险", c.Listen)
+		}
 	default:
 		add("tls.mode 必须是 autocert | files | off，得到 %q", c.TLS.Mode)
 	}
@@ -205,6 +235,9 @@ func (c *Config) Validate() error {
 		}
 		if c.Auth.ClientToken != "" && !strings.HasPrefix(c.Auth.ClientToken, appTokenPrefix) {
 			add("auth.client_token 须以 %q 开头（控制端令牌）", appTokenPrefix)
+		}
+		if c.Auth.ClientToken != "" && containsPlaceholder(c.Auth.ClientToken) {
+			add("auth.client_token 含示例占位符，请替换为真实 token")
 		}
 	case AuthModeAppToken:
 		if c.Auth.AppTokensFile == "" {
@@ -226,6 +259,9 @@ func (c *Config) Validate() error {
 		if len(c.Auth.AdminToken) < minTokenLen {
 			add("auth.admin_token 长度须 ≥ %d（openssl rand -hex 32）", minTokenLen)
 		}
+		if containsPlaceholder(c.Auth.AdminToken) {
+			add("auth.admin_token 含示例占位符，请替换为真实 token")
+		}
 	case c.Auth.AdminTokenFile == "":
 		add("auth.admin_token 或 auth.admin_token_file 必须配置其一")
 	}
@@ -238,6 +274,9 @@ func (c *Config) Validate() error {
 		}
 		if !strings.HasPrefix(tok, machineTokenPrefix) {
 			add("auth.machines[%s] token 须以 %q 开头（被控端令牌）", name, machineTokenPrefix)
+		}
+		if containsPlaceholder(tok) {
+			add("auth.machines[%s] token 含示例占位符，请替换为真实 token", name)
 		}
 	}
 	mailSet := c.Mail.SMTPHost != "" || c.Mail.SMTPPort != 0 || c.Mail.Username != "" ||
@@ -278,8 +317,17 @@ func (c *Config) Validate() error {
 	if c.Limits.MaxConnections < 1 {
 		add("limits.max_connections 须 ≥ 1")
 	}
+	if c.Limits.MaxConnectionsPerToken < 1 {
+		add("limits.max_connections_per_token 须 ≥ 1")
+	}
 	if c.Limits.MaxChannelsPerConn < 1 {
 		add("limits.max_channels_per_conn 须 ≥ 1")
+	}
+	if c.Limits.MaxChannelsPerAgent < 1 {
+		add("limits.max_channels_per_agent 须 ≥ 1")
+	}
+	if c.Limits.MaxChannelsTotal < 1 {
+		add("limits.max_channels_total 须 ≥ 1")
 	}
 	if c.Keepalive.Interval.Std() <= 0 {
 		add("keepalive.interval 须 > 0")
@@ -316,11 +364,30 @@ func validateAdminListen(addr string) error {
 	if err != nil {
 		return fmt.Errorf("admin_listen 无效（%q）: %v", addr, err)
 	}
-	if strings.EqualFold(host, "localhost") {
-		return nil
-	}
-	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+	if isLoopbackHost(host) {
 		return nil
 	}
 	return fmt.Errorf("admin_listen 必须绑定回环地址（127.0.0.1 / ::1 / localhost），得到 %q", addr)
+}
+
+// allowInsecureTransport 是否允许显式接受明文传输（本地开发/受控内网）。
+func allowInsecureTransport() bool {
+	return os.Getenv("ADA_ALLOW_INSECURE") == "1"
+}
+
+// listenIsLoopback 判断 listen 是否只绑定回环地址；裸 ":443" 的 host 为空，非回环。
+func listenIsLoopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	return isLoopbackHost(host)
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

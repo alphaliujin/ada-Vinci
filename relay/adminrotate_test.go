@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -19,8 +20,11 @@ import (
 // rotateTestNow 固定处理器时钟：邮件正文时间与限流冷却均可精确断言。
 var rotateTestNow = time.Date(2026, 12, 10, 12, 34, 56, 0, time.UTC)
 
-// rotateTokenRe 从邮件正文提取 64 位十六进制 token。
+// rotateTokenRe 从响应或邮件正文提取 64 位十六进制 token。
 var rotateTokenRe = regexp.MustCompile(`[0-9a-f]{64}`)
+
+// rotateCodeRe 提取邮件中的 43 字符 base64url 确认码。
+var rotateCodeRe = regexp.MustCompile(`[A-Za-z0-9_-]{43}`)
 
 // fakeMailer 记录 send 调用；gate 非 nil 时阻塞至关闭（并发测试用），
 // started 非 nil 时进入 send 即非阻塞通知（同步并发时序用）。
@@ -112,23 +116,50 @@ func loginWith(t *testing.T, baseURL, token string) *http.Cookie {
 	return nil
 }
 
+// requestRotation 发起第一步并返回邮件中的确认码。
+func requestRotation(t *testing.T, ts *httptest.Server, mail *fakeMailer) string {
+	t.Helper()
+	resp, body := httpReq(t, ts.URL, http.MethodPost, "/api/admin-token/rotate", "", nil, "")
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("轮换请求 = %d, want 202（%s）", resp.StatusCode, body)
+	}
+	_, _, _, _, mailBody := mail.result()
+	code := rotateCodeRe.FindString(mailBody)
+	if code == "" {
+		t.Fatalf("邮件正文缺少确认码：%q", mailBody)
+	}
+	if tok := rotateTokenRe.FindString(mailBody); tok != "" {
+		t.Fatalf("确认邮件不应包含可用 token：%q", mailBody)
+	}
+	return code
+}
+
+// confirmRotation 提交第二步确认并返回响应、响应体与解析出的新 token。
+func confirmRotation(t *testing.T, ts *httptest.Server, code string) (*http.Response, []byte, string) {
+	t.Helper()
+	resp, body := httpReq(t, ts.URL, http.MethodPost, "/api/admin-token/rotate/confirm", "", nil,
+		`{"code":"`+code+`"}`)
+	var out struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(body, &out)
+	return resp, body, out.Token
+}
+
 func TestRotateAdminTokenSuccess(t *testing.T) {
 	mail := &fakeMailer{}
 	srv, store, path := rotateTestServer(t, mail)
 	ts := rotateHTTP(t, srv)
 
-	// 轮换前登录，轮换后旧 cookie 必须失效。
+	// 请求轮换前登录，确认成功后旧 cookie 必须失效。
 	cookie := loginWith(t, ts.URL, testAdminToken)
 
 	resp, body := httpReq(t, ts.URL, http.MethodPost, "/api/admin-token/rotate", "", nil, "")
-	if resp.StatusCode != http.StatusNoContent {
-		t.Fatalf("轮换 = %d, want 204（%s）", resp.StatusCode, body)
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("轮换请求 = %d, want 202（%s）", resp.StatusCode, body)
 	}
 	if got := resp.Header.Get("Retry-After"); got != "" {
 		t.Fatalf("成功响应不应带 Retry-After，得到 %q", got)
-	}
-	if len(body) != 0 {
-		t.Fatalf("204 响应体应为空，得到 %q", body)
 	}
 
 	calls, mailFrom, mailTo, subject, mailBody := mail.result()
@@ -139,27 +170,54 @@ func TestRotateAdminTokenSuccess(t *testing.T) {
 		t.Fatalf("邮件 from/to = (%q, %q), want settings 默认值 (%q, %q)",
 			mailFrom, mailTo, mailSettingsTestFrom, mailSettingsTestTo)
 	}
-	if subject != "ada-relay 管理员令牌" {
-		t.Fatalf("邮件主题 = %q, want %q", subject, "ada-relay 管理员令牌")
+	if subject != "ada-relay 管理员令牌轮换" {
+		t.Fatalf("邮件主题 = %q, want %q", subject, "ada-relay 管理员令牌轮换")
 	}
-	newToken := store.current()
-	if newToken == testAdminToken {
-		t.Fatal("轮换后 store.current() 未变化")
+	code := rotateCodeRe.FindString(mailBody)
+	if code == "" {
+		t.Fatalf("邮件正文缺少确认码：%q", mailBody)
+	}
+	if tok := rotateTokenRe.FindString(mailBody); tok != "" {
+		t.Fatalf("确认邮件不应包含可用 token：%q", mailBody)
+	}
+	wantBody := "有人请求轮换 ada-relay 管理员令牌。\n\n确认码（10m0s 内有效，仅可使用一次）：\n\n" + code +
+		"\n\n请在 relay 仪表盘的登录窗口输入确认码并点击「确认轮换」。确认成功后页面会显示新的管理员令牌。\n\n" +
+		"如果这不是你发起的请求，请忽略本邮件：当前管理员令牌不会被替换。\n\n请求时间：" +
+		rotateTestNow.Format(time.RFC3339) + "\n来源 IP：127.0.0.1\n"
+	if mailBody != wantBody {
+		t.Fatalf("邮件正文 = %q, want %q", mailBody, wantBody)
+	}
+	if strings.Contains(string(body), code) {
+		t.Fatalf("202 响应体泄露确认码：%q", body)
+	}
+
+	// 确认前旧 token 与登录会话仍然有效（匿名请求无法直接造成锁死）。
+	if got := store.current(); got != testAdminToken {
+		t.Fatalf("确认前 current() = %q, want %q", got, testAdminToken)
+	}
+	resp, _ = httpReq(t, ts.URL, http.MethodGet, "/api/machines", "", cookie, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("确认前旧 cookie 访问 = %d, want 200", resp.StatusCode)
+	}
+
+	resp, body, newToken := confirmRotation(t, ts, code)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("确认轮换 = %d, want 200（%s）", resp.StatusCode, body)
 	}
 	if !adminTokenHexRe.MatchString(newToken) {
 		t.Fatalf("新 token = %q, want 64 位小写十六进制", newToken)
 	}
-	wantBody := "你的 ada-relay 管理员令牌：\n\n" + newToken +
-		"\n\n生成时间：" + rotateTestNow.Format(time.RFC3339) +
-		"\n来源 IP：127.0.0.1\n\n此令牌已替换旧令牌，旧令牌立即失效。请勿转发此邮件。\n"
-	if mailBody != wantBody {
-		t.Fatalf("邮件正文 = %q, want %q", mailBody, wantBody)
+	if got := store.current(); got != newToken {
+		t.Fatalf("确认后 current() = %q, want %q", got, newToken)
+	}
+	if strings.Contains(string(body), testAdminToken) {
+		t.Fatalf("确认响应泄露旧 token：%q", body)
 	}
 
 	// 旧 cookie 会话已被清空。
 	resp, _ = httpReq(t, ts.URL, http.MethodGet, "/api/machines", "", cookie, "")
 	if resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("轮换后旧 cookie 访问 = %d, want 401", resp.StatusCode)
+		t.Fatalf("确认后旧 cookie 访问 = %d, want 401", resp.StatusCode)
 	}
 
 	// 旧 token 失效，新 token 可登录。
@@ -176,6 +234,18 @@ func TestRotateAdminTokenSuccess(t *testing.T) {
 	}
 	if got := strings.TrimSpace(string(raw)); got != newToken {
 		t.Fatalf("磁盘内容 = %q, want %q", got, newToken)
+	}
+
+	// 确认码一次性：重放返回 400 且 token 不再变化。
+	resp, _, replayToken := confirmRotation(t, ts, code)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("重放确认码 = %d, want 400", resp.StatusCode)
+	}
+	if replayToken != "" {
+		t.Fatalf("重放响应不应返回 token：%q", replayToken)
+	}
+	if got := store.current(); got != newToken {
+		t.Fatalf("重放后 current() = %q, want %q", got, newToken)
 	}
 }
 
@@ -209,30 +279,27 @@ func TestRotateAdminTokenMailFailureKeepsOld(t *testing.T) {
 	// 旧 token 仍可登录。
 	loginWith(t, ts.URL, testAdminToken)
 
-	// 响应体不得包含邮件里的新 token。
-	_, _, _, _, mailBody := mail.result()
-	generated := rotateTokenRe.FindString(mailBody)
-	if generated == "" {
-		t.Fatalf("邮件正文缺少新 token：%q", mailBody)
-	}
-	if strings.Contains(string(body), generated) {
-		t.Fatalf("502 响应体泄露新 token：%q", body)
+	// 响应体不得包含确认码或 token。
+	if code := rotateCodeRe.FindString(string(body)); code != "" {
+		t.Fatalf("502 响应体泄露确认码：%q", body)
 	}
 }
 
-func TestRotateAdminTokenPersistFailureKeepsOld(t *testing.T) {
+func TestRotateAdminTokenPersistFailureKeepsOldAndAllowsRetry(t *testing.T) {
 	mail := &fakeMailer{}
 	srv, store, path := rotateTestServer(t, mail)
 	ts := rotateHTTP(t, srv)
+	code := requestRotation(t, ts, mail)
 
 	// 删除 token 所在目录：原子落盘必然失败。
-	if err := os.RemoveAll(filepath.Dir(path)); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.RemoveAll(dir); err != nil {
 		t.Fatalf("删除 token 目录: %v", err)
 	}
 
-	resp, body := httpReq(t, ts.URL, http.MethodPost, "/api/admin-token/rotate", "", nil, "")
+	resp, body, _ := confirmRotation(t, ts, code)
 	if resp.StatusCode != http.StatusInternalServerError {
-		t.Fatalf("落盘失败轮换 = %d, want 500（%s）", resp.StatusCode, body)
+		t.Fatalf("落盘失败确认 = %d, want 500（%s）", resp.StatusCode, body)
 	}
 	if got := store.current(); got != testAdminToken {
 		t.Fatalf("落盘失败后 current() = %q, want %q", got, testAdminToken)
@@ -240,10 +307,18 @@ func TestRotateAdminTokenPersistFailureKeepsOld(t *testing.T) {
 	// 旧 token 仍可登录。
 	loginWith(t, ts.URL, testAdminToken)
 
-	// 响应体不得包含邮件里的新 token。
-	_, _, _, _, mailBody := mail.result()
-	generated := rotateTokenRe.FindString(mailBody)
-	if generated != "" && strings.Contains(string(body), generated) {
+	// 恢复目录后同一确认码可重试成功。
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("恢复 token 目录: %v", err)
+	}
+	resp, _, newToken := confirmRotation(t, ts, code)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("重试确认 = %d, want 200（%s）", resp.StatusCode, body)
+	}
+	if got := store.current(); got != newToken {
+		t.Fatalf("重试后 current() = %q, want %q", got, newToken)
+	}
+	if newToken != "" && strings.Contains(string(body), newToken) {
 		t.Fatalf("500 响应体泄露新 token：%q", body)
 	}
 }
@@ -270,8 +345,8 @@ func TestRotateAdminTokenRateLimited(t *testing.T) {
 	ts := rotateHTTP(t, srv)
 
 	resp, _ := httpReq(t, ts.URL, http.MethodPost, "/api/admin-token/rotate", "", nil, "")
-	if resp.StatusCode != http.StatusNoContent {
-		t.Fatalf("首次轮换 = %d, want 204", resp.StatusCode)
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("首次轮换 = %d, want 202", resp.StatusCode)
 	}
 	resp, body := httpReq(t, ts.URL, http.MethodPost, "/api/admin-token/rotate", "", nil, "")
 	if resp.StatusCode != http.StatusTooManyRequests {
@@ -284,11 +359,11 @@ func TestRotateAdminTokenRateLimited(t *testing.T) {
 	if calls, _, _, _, _ := mail.result(); calls != 1 {
 		t.Fatalf("被限流的请求不应发信，calls = %d", calls)
 	}
-	if store.current() == testAdminToken {
-		t.Fatal("首次轮换应已生效")
+	if store.current() != testAdminToken {
+		t.Fatal("仅发送确认码不应改变当前 token")
 	}
-	if token := rotateTokenRe.FindString(string(body)); token != "" {
-		t.Fatalf("429 响应体泄露 token：%q", body)
+	if code := rotateCodeRe.FindString(string(body)); code != "" {
+		t.Fatalf("429 响应体泄露确认码：%q", body)
 	}
 }
 
@@ -358,14 +433,14 @@ func TestRotateAdminTokenConcurrent(t *testing.T) {
 	if allowed.err != nil {
 		t.Fatalf("并发请求失败: %v", allowed.err)
 	}
-	if allowed.code != http.StatusNoContent {
-		t.Fatalf("并发请求之一 = %d, want 204", allowed.code)
+	if allowed.code != http.StatusAccepted {
+		t.Fatalf("并发请求之一 = %d, want 202", allowed.code)
 	}
 	if calls, _, _, _, _ := mail.result(); calls != 1 {
 		t.Fatalf("并发轮换应只发一封邮件，calls = %d", calls)
 	}
-	if store.current() == testAdminToken {
-		t.Fatal("并发轮换后 token 应已更新")
+	if store.current() != testAdminToken {
+		t.Fatal("仅发送确认码不应改变当前 token")
 	}
 }
 
@@ -406,13 +481,17 @@ func TestRotateUsesSavedConfig(t *testing.T) {
 	ts := rotateHTTP(t, srv)
 	_, _ = httpReq(t, ts.URL, http.MethodPut, "/api/mail-settings", testAdminToken, nil,
 		`{"smtp_host":"h","smtp_port":465,"username":"u","password":"p","from":"from@example.com","to":"to@example.com"}`)
-	resp, body := httpReq(t, ts.URL, http.MethodPost, "/api/admin-token/rotate", "", nil, "")
-	if resp.StatusCode != http.StatusNoContent {
-		t.Fatalf("rotate = %d (%s)", resp.StatusCode, body)
-	}
-	calls, from, to, _, msg := mail.result()
-	if calls != 1 || from != "from@example.com" || to != "to@example.com" || !rotateTokenRe.MatchString(msg) {
+	code := requestRotation(t, ts, mail)
+	calls, from, to, _, _ := mail.result()
+	if calls != 1 || from != "from@example.com" || to != "to@example.com" {
 		t.Fatalf("mailer = %d %q %q", calls, from, to)
+	}
+	resp, body, newToken := confirmRotation(t, ts, code)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("confirm = %d (%s)", resp.StatusCode, body)
+	}
+	if store.current() != newToken {
+		t.Fatal("确认后 token 未更新")
 	}
 }
 
@@ -429,8 +508,8 @@ func TestRotateUsesCurrentMailSettings(t *testing.T) {
 	}
 
 	resp, body = httpReq(t, ts.URL, http.MethodPost, "/api/admin-token/rotate", "", nil, "")
-	if resp.StatusCode != http.StatusNoContent {
-		t.Fatalf("轮换 = %d, want 204（%s）", resp.StatusCode, body)
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("轮换 = %d, want 202（%s）", resp.StatusCode, body)
 	}
 
 	calls, from, to, _, mailBody := mail.result()
@@ -440,7 +519,34 @@ func TestRotateUsesCurrentMailSettings(t *testing.T) {
 	if from != "new-from@example.com" || to != "new-to@example.com" {
 		t.Fatalf("邮件 from/to = (%q, %q), want 保存后的新地址", from, to)
 	}
-	if token := rotateTokenRe.FindString(mailBody); token == "" {
-		t.Fatalf("邮件正文仍应包含新 token：%q", mailBody)
+	if code := rotateCodeRe.FindString(mailBody); code == "" {
+		t.Fatalf("邮件正文仍应包含确认码：%q", mailBody)
+	}
+	if token := rotateTokenRe.FindString(mailBody); token != "" {
+		t.Fatalf("确认邮件不应包含可用 token：%q", mailBody)
+	}
+}
+
+func TestRotateConfirmRejectsNonJSON(t *testing.T) {
+	mail := &fakeMailer{}
+	srv, store, _ := rotateTestServer(t, mail)
+	ts := rotateHTTP(t, srv)
+
+	req, err := http.NewRequest(http.MethodPost, ts.URL+"/api/admin-token/rotate/confirm",
+		strings.NewReader("code=whatever"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusUnsupportedMediaType {
+		t.Fatalf("非 JSON 确认 = %d, want 415", resp.StatusCode)
+	}
+	if store.current() != testAdminToken {
+		t.Fatal("非法请求不应改变 token")
 	}
 }

@@ -18,8 +18,9 @@ flowchart LR
             CCLI["Claude Code CLI 子进程<br/>--print --input/output-format stream-json"]
             PERM["权限协调<br/>原生 sheet · fail-closed"]
             KC["SecretStore · Keychain<br/>config.json 只存键名"]
-            MON["RelayMonitorService<br/>RelayConnection · 15s 探活"]
-            HELPER["随包 ada-mcp helper<br/>独立 relay 连接 · 10 工具"]
+            MON["RelayMonitorService<br/>RelayConnection · 15s 探活 · 自动发现"]
+            HELPER["随包 ada-mcp helper<br/>独立 relay 连接 · clientType=helper"]
+            DIR["直连执行<br/>DirectMonitorService · ProcessSSHExecutor<br/>写操作逐次审批"]
         end
     end
 
@@ -27,8 +28,9 @@ flowchart LR
         direction TB
         WSC["wss /client<br/>client token"]
         WSA["wss /agent<br/>机器 token"]
-        HS["注册握手 · 协议协商<br/>protoVersion · hostname / privateIP"]
-        REG["机器注册表（内存）<br/>在线 · 心跳 30s/90s · 流量 · 路由名"]
+        DISC["GET /api/discovery/machines<br/>C- 令牌 · 只读 · 不记用量"]
+        HS["注册握手 · 协议协商<br/>protoVersion · hostname / privateIP / clientType"]
+        REG["机器注册表（内存）<br/>唯一身份：主机名（私网IP）→ agent 会话<br/>name 仅分组 · 心跳 30s/90s · 流量"]
         BRIDGE["通道盲桥接<br/>OPEN 剥离 target · 通道 ID 重映射<br/>DATA / CLOSE / WINDOW 双向泵"]
         EVT["控制通道<br/>EVENT attach / detach"]
         ADMIN["管理 API · Web 仪表盘 · SSE<br/>公网 443 只读 · 本机 8080 可 kick"]
@@ -44,6 +46,7 @@ flowchart LR
         ENGINE["exec 引擎（MCP over NDJSON）<br/>exec 流式 · file×6 · process×2 · system_info"]
         DIALER["TCP 转发<br/>拨号 127.0.0.1:port"]
         TARGET["远端目标服务<br/>Web / 数据库 / SSH"]
+        SSHD["SSH 服务（可选直连目标）<br/>22/tcp · 不经 relay"]
     end
 
     OPS["浏览器 / curl"]
@@ -60,13 +63,17 @@ flowchart LR
     CCLI -.->|"can_use_tool / interrupt"| PERM
     KC -->|"token"| HELPER
     CCLI -->|"stdio MCP（--mcp-config）"| HELPER
-    MON <-->|"wss · client token"| WSC
-    HELPER <-->|"wss · client token（独立连接）"| WSC
+    MON <-->|"wss · client token · clientType=controller"| WSC
+    HELPER <-->|"wss · client token · clientType=helper（独立连接）"| WSC
+    MON -.->|"HTTPS 轮询发现"| DISC
+    CCLI -.->|"直连工具调用（Unix socket）"| DIR
+    DIR -.->|"ssh 22（可选，不经 relay）"| SSHD
 
     WSC -->|"鉴权后接入"| HS
     WSA -->|"鉴权后注册"| HS
     HS --> REG
-    REG -->|"按 machineName 路由"| BRIDGE
+    REG -->|"按唯一身份路由；分组名仅在无歧义时回退"| BRIDGE
+    DISC -->|"只读快照"| REG
     BRIDGE <--> WSC
     BRIDGE <--> WSA
     BRIDGE -.->|"attach / detach"| EVT
@@ -74,7 +81,7 @@ flowchart LR
     OPS --> ADMIN
     TLS --- ADMIN
 
-    TRANSPORT <-->|"wss · 机器 token"| WSA
+    TRANSPORT <-->|"wss · 机器 token（name 仅分组）"| WSA
     EVT -.->|"attach / detach"| TRANSPORT
     TRANSPORT --> ENGINE
     TRANSPORT --> DIALER
@@ -85,5 +92,5 @@ flowchart LR
     classDef relay fill:#e3efff,stroke:#5b8def
     classDef neutral fill:#f7f9fc,stroke:#cfd8e6
     class AGWIN,AGLIN,AGMAC done
-    class WSC,WSA,HS,REG,BRIDGE,EVT relay
-    class ADMIN,TLS,TRANSPORT,ENGINE,DIALER neutral
+    class WSC,WSA,HS,REG,BRIDGE,EVT,DISC relay
+    class ADMIN,TLS,TRANSPORT,ENGINE,DIALER,DIR,SSHD neutral

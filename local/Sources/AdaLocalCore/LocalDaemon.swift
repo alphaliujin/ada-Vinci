@@ -162,10 +162,15 @@ public actor LocalDaemon {
             case "mcp":
                 mcpConnections += 1
                 log.append("MCP 客户端接入")
-                let server = LocalMCPServer(router: router) { data in
+                let server = LocalMCPServer(
+                    router: router,
+                    allowedMachines: config.machines.isEmpty ? nil : Set(config.machines)
+                ) { data in
                     try await connection.write(data)
                 }
-                await server.run { try await connection.readLine() }
+                // MCP 请求单行可能承载 file_write 的 base64 数据；上限与 agent 侧
+                // 的 NDJSON 行上限（64 MiB）对齐，避免大文件写入被静默断连。
+                await server.run { try await connection.readLine(maxLine: 64 << 20) }
                 mcpConnections -= 1
                 log.append("MCP 客户端断开")
             case "cli":

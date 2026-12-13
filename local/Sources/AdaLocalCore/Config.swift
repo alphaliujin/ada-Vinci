@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import AdaProtocol
 
 public struct ForwardConfig: Codable, Equatable, Sendable {
     public var listenPort: UInt16
@@ -84,6 +85,10 @@ public enum LocalConfigStore {
               ["http", "https", "ws", "wss"].contains(scheme) else {
             throw LocalConfigError.invalid(url, "relayURL 无效")
         }
+        guard RelayURLPolicy.permits(parsed) else {
+            throw LocalConfigError.invalid(
+                url, "relayURL 使用明文且主机非回环：请改用 https/wss，或设置 ADA_ALLOW_INSECURE=1")
+        }
         guard !cfg.clientToken.isEmpty else { throw LocalConfigError.invalid(url, "clientToken 必填") }
         var seenMachines = Set<String>()
         for machine in cfg.machines {
@@ -95,8 +100,7 @@ public enum LocalConfigStore {
         for fwd in cfg.forwards {
             guard fwd.listenPort > 0 else { throw LocalConfigError.invalid(url, "转发端口非法") }
             guard !fwd.machine.isEmpty else { throw LocalConfigError.invalid(url, "转发 machine 为空") }
-            let parts = fwd.dialAddr.split(separator: ":", maxSplits: 1)
-            guard parts.count == 2, !parts[0].isEmpty, let port = UInt16(parts[1]), port > 0 else {
+            guard HostPort.parse(fwd.dialAddr) != nil else {
                 throw LocalConfigError.invalid(url, "dialAddr 无效: \(fwd.dialAddr)")
             }
             guard seenPorts.insert(fwd.listenPort).inserted else {

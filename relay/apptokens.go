@@ -38,7 +38,24 @@ type appTokenView struct {
 	UseCount   int        `json:"use_count"`
 }
 
+const appTokenStaticModeMessage = "当前为 static 认证模式，控制端使用 auth.client_token，不支持多令牌管理"
+
+// appTokenManagementEnabled 仅 app_token 模式下列表/创建/删除有意义；
+// static 模式的 classify 只认固定 client_token，动态令牌不会被接受。
+func (s *Server) appTokenManagementEnabled() bool {
+	return s.cfg.Auth.Mode == AuthModeAppToken
+}
+
 func (s *Server) handleTokensList(w http.ResponseWriter, _ *http.Request) {
+	if !s.appTokenManagementEnabled() {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"tokens":   []appTokenView{},
+			"limit":    0,
+			"disabled": true,
+			"message":  appTokenStaticModeMessage,
+		})
+		return
+	}
 	store, err := s.tokens()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError,
@@ -61,6 +78,13 @@ func (s *Server) handleTokensList(w http.ResponseWriter, _ *http.Request) {
 
 // handleTokenCreate 生成一条 token；明文只在本次响应中出现一次。
 func (s *Server) handleTokenCreate(w http.ResponseWriter, r *http.Request) {
+	if !s.appTokenManagementEnabled() {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":   "token_management_disabled",
+			"message": appTokenStaticModeMessage,
+		})
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	var req struct {
 		Label string `json:"label"`
@@ -100,6 +124,13 @@ func (s *Server) handleTokenCreate(w http.ResponseWriter, r *http.Request) {
 
 // handleTokenDelete 按 id 删除；未知 id 返回 404。
 func (s *Server) handleTokenDelete(w http.ResponseWriter, r *http.Request) {
+	if !s.appTokenManagementEnabled() {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":   "token_management_disabled",
+			"message": appTokenStaticModeMessage,
+		})
+		return
+	}
 	id := r.PathValue("id")
 	store, err := s.tokens()
 	if err != nil {
@@ -107,7 +138,7 @@ func (s *Server) handleTokenDelete(w http.ResponseWriter, r *http.Request) {
 			map[string]string{"error": "app token 存储不可用"})
 		return
 	}
-	deleted, err := store.delete(id)
+	entry, deleted, err := store.deleteEntry(id)
 	if err != nil {
 		s.log.Error("删除 app token 失败", "id", id, "err", err)
 		writeJSON(w, http.StatusInternalServerError,
@@ -117,6 +148,9 @@ func (s *Server) handleTokenDelete(w http.ResponseWriter, r *http.Request) {
 	if !deleted {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown token"})
 		return
+	}
+	if n := s.disconnectToken(entry.Hash); n > 0 {
+		s.log.Info("app token 已删除，关闭既有连接", "id", id, "connections", n)
 	}
 	s.log.Info("删除 app token", "id", id)
 	w.WriteHeader(http.StatusNoContent)

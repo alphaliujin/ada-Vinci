@@ -16,7 +16,7 @@ let package = Package(
         .target(name: "AdaTransport", dependencies: ["AdaProtocol"]),
         .target(name: "AgentMac", dependencies: ["AdaProtocol", "AdaTransport"]),
         .target(name: "AdaClient", dependencies: ["AdaProtocol", "AdaTransport"]),
-        .executableTarget(name: "agent-mac-cli", dependencies: ["AgentMac"]),
+        .executableTarget(name: "agent-mac-cli", dependencies: ["AgentMac", "AdaProtocol"]),
         .target(name: "TestSupport", dependencies: ["AdaProtocol"], path: "Tests/TestSupport"),
         .testTarget(name: "AdaProtocolTests", dependencies: ["AdaProtocol", "TestSupport"]),
         .testTarget(name: "AdaTransportTests", dependencies: ["AdaTransport", "TestSupport"]),

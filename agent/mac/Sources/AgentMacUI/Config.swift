@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import AdaProtocol
 
 public struct AgentFileConfig: Codable, Equatable, Sendable {
     public var relayURL: String
@@ -74,6 +75,10 @@ public struct ConfigLoader {
               let scheme = parsed.scheme?.lowercased(),
               ["http", "https", "ws", "wss"].contains(scheme) else {
             throw ConfigError.invalid(url, "relayURL 无效")
+        }
+        guard RelayURLPolicy.permits(parsed) else {
+            throw ConfigError.invalid(
+                url, "relayURL 使用明文且主机非回环：请改用 https/wss，或设置 ADA_ALLOW_INSECURE=1")
         }
         guard !cfg.token.isEmpty else { throw ConfigError.invalid(url, "token 必填") }
         guard !cfg.name.isEmpty else { throw ConfigError.invalid(url, "name 必填") }

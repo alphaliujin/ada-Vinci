@@ -1,4 +1,5 @@
 import Foundation
+import AdaProtocol
 
 public enum CLICommand: Equatable {
     case machines
@@ -58,9 +59,9 @@ public enum CLI {
                 case .status: payload = ["command": "status"]
                 case .forwardList: payload = ["command": "forward.list"]
                 case .forwardAdd(let cfg):
-                    let parts = cfg.dialAddr.split(separator: ":")
                     payload = ["command": "forward.add", "listenPort": Int(cfg.listenPort),
-                               "machine": cfg.machine, "remotePort": Int(parts.last ?? "0") ?? 0]
+                               "machine": cfg.machine,
+                               "remotePort": Int(HostPort.parse(cfg.dialAddr)?.port ?? 0)]
                 case .forwardRemove(let port):
                     payload = ["command": "forward.remove", "listenPort": Int(port)]
                 }

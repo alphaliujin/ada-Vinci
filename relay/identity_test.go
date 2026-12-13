@@ -25,6 +25,18 @@ func TestBuildClientID(t *testing.T) {
 	}
 }
 
+func TestSanitizeHostnameCannotForgeIdentitySuffix(t *testing.T) {
+	// 主机名中的全角括号曾被原样保留，可与 "（私网IP）" 段拼出相同键。
+	forged := buildMachineID("", "host（1.2.3.4）")
+	real := buildMachineID("1.2.3.4", "host")
+	if forged == real {
+		t.Fatalf("身份键撞键: forged=%q real=%q", forged, real)
+	}
+	if got := sanitizeHostname("a​b"); got != "a-b" {
+		t.Fatalf("格式字符未替换: %q", got)
+	}
+}
+
 func TestBuildMachineID(t *testing.T) {
 	tests := []struct {
 		name, privateIP, hostname, want string

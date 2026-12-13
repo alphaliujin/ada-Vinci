@@ -107,7 +107,13 @@ public actor DirectActionServer {
     private var acceptTask: Task<Void, Never>?
     private var openFDs: Set<Int32> = []
     /// 已批准、正在执行的操作：取消消息/关闭会话时可终止本地 ssh。
-    private var executing: [UUID: Task<ExecutionOutcome, Never>] = [:]
+    private struct ExecutionHandle {
+        let task: Task<ExecutionOutcome, Never>
+        let machineID: UUID
+        let signature: String
+    }
+    private var executing: [UUID: ExecutionHandle] = [:]
+    private var executingByMachine: [UUID: Set<UUID>] = [:]
     /// 相同「机器+工具+规范化参数」的在飞执行：CLI 重试或重复点击共享同一次执行。
     private var inFlightBySignature: [String: Task<ExecutionOutcome, Never>] = [:]
     private var stopped = false
@@ -175,10 +181,15 @@ public actor DirectActionServer {
         }
     }
 
-    /// 直连机器被删除：立即撤销绑定并拒绝其未决审批。
+    /// 直连机器被删除：立即撤销绑定并拒绝其未决审批，同时终止已在执行的 ssh。
     public func invalidate(machineID: UUID) async {
         allowedMachines.remove(machineID)
         await approval.cancelAll(machineID: machineID, reason: "直连机器已删除")
+        if let ids = executingByMachine[machineID] {
+            for id in Array(ids) {
+                cancelExecution(id)
+            }
+        }
     }
 
     public func stop() {
@@ -186,8 +197,9 @@ public actor DirectActionServer {
         stopped = true
         acceptTask?.cancel()
         acceptTask = nil
-        for task in executing.values { task.cancel() }
+        for handle in executing.values { handle.task.cancel() }
         executing.removeAll()
+        executingByMachine.removeAll()
         if listenFD >= 0 {
             shutdown(listenFD, SHUT_RDWR)
             close(listenFD)
@@ -209,12 +221,37 @@ public actor DirectActionServer {
             return false
         }
         guard let ownTeam = teamIdentifier(forPID: getpid()) else {
-            return true
+            // 只有本进程确实是 ad-hoc/未签名时才退回文件权限边界；
+            // 正式签名构建读取自身 Team ID 失败必须 fail closed。
+            return selfIsAdHocOrUnsigned()
         }
         guard let peerTeam = teamIdentifier(forPID: pid) else {
             return false
         }
         return peerTeam == ownTeam
+    }
+
+    /// 判断本进程是否为 ad-hoc/未签名构建（此时没有 Team ID 可比）。
+    private static func selfIsAdHocOrUnsigned() -> Bool {
+        var code: SecCode?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return false }
+        var staticCode: SecStaticCode?
+        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess,
+              let staticCode else { return false }
+        var information: CFDictionary?
+        let status = SecCodeCopySigningInformation(
+            staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &information)
+        if status == errSecCSUnsigned { return true }
+        guard status == errSecSuccess,
+              let info = information as? [String: Any],
+              let flags = info[kSecCodeInfoFlags as String] as? NSNumber else {
+            return false
+        }
+        // kSecCodeSignatureAdhoc = 0x0002、LinkerSigned = 0x00020000
+        //（Security/CSCommon.h）；Swift 未导出 C 枚举名。两者都没有 Team ID，
+        // 属开发构建，可退回文件权限边界。
+        let adhocOrLinkerSigned: UInt32 = 0x0002 | 0x0002_0000
+        return flags.uint32Value & adhocOrLinkerSigned != 0
     }
 
     /// 读取指定进程的 Team ID；未签名/ad-hoc 进程返回 nil。
@@ -261,7 +298,7 @@ public actor DirectActionServer {
                   let object = parsed as? [String: Any] else { continue }
             if let cancel = object["cancel"] as? String, let id = UUID(uuidString: cancel) {
                 await approval.withdraw(requestID: id)
-                executing[id]?.cancel()
+                cancelExecution(id)
                 continue
             }
             await handleRequest(object, fd: fd)
@@ -300,9 +337,9 @@ public actor DirectActionServer {
                                        arguments: argumentsData)
         if let shared = inFlightBySignature[signature] {
             // 相同操作正在审批/执行：共享结果，不再生成第二个审批或第二次执行。
-            executing[requestID] = shared
+            trackExecution(requestID, task: shared, machineID: machine.id, signature: signature)
             let outcome = await shared.value
-            executing.removeValue(forKey: requestID)
+            untrackExecution(requestID)
             await respond(outcome, idString: idString, fd: fd)
             return
         }
@@ -347,11 +384,44 @@ public actor DirectActionServer {
             }
         }
         inFlightBySignature[signature] = task
-        executing[requestID] = task
+        trackExecution(requestID, task: task, machineID: machine.id, signature: signature)
         let outcome = await task.value
+        untrackExecution(requestID)
         inFlightBySignature.removeValue(forKey: signature)
-        executing.removeValue(forKey: requestID)
         await respond(outcome, idString: idString, fd: fd)
+    }
+
+    /// 记录在飞执行；同一任务可被多个请求共享（同签名去重）。
+    private func trackExecution(_ requestID: UUID,
+                                task: Task<ExecutionOutcome, Never>,
+                                machineID: UUID,
+                                signature: String) {
+        executing[requestID] = ExecutionHandle(task: task, machineID: machineID, signature: signature)
+        executingByMachine[machineID, default: []].insert(requestID)
+    }
+
+    private func untrackExecution(_ requestID: UUID) {
+        guard let handle = executing.removeValue(forKey: requestID) else { return }
+        if var ids = executingByMachine[handle.machineID] {
+            ids.remove(requestID)
+            if ids.isEmpty {
+                executingByMachine.removeValue(forKey: handle.machineID)
+            } else {
+                executingByMachine[handle.machineID] = ids
+            }
+        }
+    }
+
+    /// 取消单个请求；共享任务只有最后一个引用取消时才真正终止，
+    /// 避免第二个请求取消时连带取消第一个。
+    private func cancelExecution(_ requestID: UUID) {
+        guard let handle = executing[requestID] else { return }
+        untrackExecution(requestID)
+        let stillReferenced = executing.values.contains { $0.signature == handle.signature }
+        if !stillReferenced {
+            inFlightBySignature.removeValue(forKey: handle.signature)
+            handle.task.cancel()
+        }
     }
 
     private func respond(_ outcome: ExecutionOutcome, idString: String, fd: Int32) async {

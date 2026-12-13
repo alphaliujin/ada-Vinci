@@ -25,6 +25,28 @@ final class SessionTests: XCTestCase {
         await acceptor.close()
     }
 
+    func testPendingEventsBounded() async throws {
+        let (ta, tb) = await PipeTransport.pair()
+        let initiator = Session(transport: ta, role: .initiator, handler: nil)
+        let acceptor = Session(transport: tb, role: .acceptor, handler: nil)
+        defer { Task { await initiator.close(); await acceptor.close() } }
+
+        // 不消费 acceptor 的事件，灌到上限以上：会话必须关闭而不是无限缓存。
+        for i in 0..<1100 {
+            do {
+                try await initiator.sendEvent(Data("e\(i)".utf8))
+            } catch {
+                break // acceptor 已关闭，写端报错属预期
+            }
+        }
+        let closed = expectation(description: "acceptor closed")
+        Task {
+            await acceptor.waitClosed()
+            closed.fulfill()
+        }
+        await fulfillment(of: [closed], timeout: 2)
+    }
+
     func testCloseReasonSurfaces() async throws {
         let (ta, tb) = await PipeTransport.pair()
         let initiator = Session(transport: ta, role: .initiator, handler: nil)

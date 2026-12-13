@@ -37,6 +37,22 @@ func (s *Server) clientConnHandler(cs *connState) proto.HandlerFunc {
 			ch.CloseReason(proto.CloseUnknownMachine)
 			return errUnknownMachine
 		}
+		// 单机/全局限额：多客户端可向同一 agent 叠加通道，必须在桥接前限制。
+		if n := m.channels.Add(1); s.cfg.Limits.MaxChannelsPerAgent > 0 &&
+			n > int64(s.cfg.Limits.MaxChannelsPerAgent) {
+			m.channels.Add(-1)
+			ch.CloseReason(proto.CloseOverloaded)
+			return errAgentChannels
+		}
+		defer m.channels.Add(-1)
+		if n := s.totalChannels.Add(1); s.cfg.Limits.MaxChannelsTotal > 0 &&
+			n > int64(s.cfg.Limits.MaxChannelsTotal) {
+			s.totalChannels.Add(-1)
+			ch.CloseReason(proto.CloseOverloaded)
+			return errGlobalChannels
+		}
+		defer s.totalChannels.Add(-1)
+
 		agentCh, err := m.sess.OpenChannel(op.ForwardedJSON())
 		if err != nil {
 			// agent 会话刚死：对 client 等价于机器离线

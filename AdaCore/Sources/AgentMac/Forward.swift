@@ -85,9 +85,7 @@ public enum Forward {
     // MARK: - 拨号
 
     private static func parse(_ addr: String) -> (String, UInt16)? {
-        let parts = addr.split(separator: ":", maxSplits: 1)
-        guard parts.count == 2, let port = UInt16(parts[1]), !parts[0].isEmpty else { return nil }
-        return (String(parts[0]), port)
+        HostPort.parse(addr)
     }
 
     /// 等待连接就绪；`ResumeOnce` 保证 continuation 只恢复一次

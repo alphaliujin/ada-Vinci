@@ -47,6 +47,9 @@ private final class OneShotBox<T>: @unchecked Sendable {
 public actor MachineSession {
     private let channel: Channel
     private var buffer = Data()
+    /// 长行分块到达时的未扫描起点；消费一行后重置为 buffer.startIndex。
+    private var unscannedStart: Data.Index = Data().startIndex
+    private let maxLineBytes = 64 << 20
     private var nextID: Int = 1
     private var initialized = false
     private var currentRequestID: Int?
@@ -235,11 +238,20 @@ public actor MachineSession {
 
     private func readLine() async throws -> Data {
         while true {
-            if let index = buffer.firstIndex(of: 0x0a) {
+            // 从上次扫描位置继续找换行：长行分块到达时避免每次从头重扫（O(n²)）。
+            if let index = buffer[unscannedStart..<buffer.endIndex].firstIndex(of: 0x0a) {
                 let line = Data(buffer[..<index])
                 buffer.removeSubrange(...index)
+                unscannedStart = buffer.startIndex
                 if line.isEmpty { continue }
+                guard line.count <= maxLineBytes else {
+                    throw MachineSessionError.protocolError("响应行超过 64 MiB 上限")
+                }
                 return line
+            }
+            guard buffer.count <= maxLineBytes else {
+                unscannedStart = buffer.startIndex
+                throw MachineSessionError.protocolError("响应行超过 64 MiB 上限")
             }
             do {
                 guard let chunk = try await channel.read() else { throw MachineSessionError.closed }

@@ -227,3 +227,61 @@ func TestExecAbortClosesProtocol(t *testing.T) {
 		t.Fatal("排空停滞时 abort 未在限时内触发")
 	}
 }
+
+// 对端只发请求、不读响应时，响应写会卡在流控；Serve 收尾必须有界等待并
+// 异步 abort，否则 worker/通道/响应缓冲永久泄漏（通道路径的 DoS 回归）。
+func TestServeAbortsStalledResponse(t *testing.T) {
+	pr, pw := io.Pipe()
+	rw := &blockingRW{r: pr, unblock: make(chan struct{}), writeStarted: make(chan struct{}, 1)}
+	opts := DefaultOptions()
+	opts.Collector = &fakeCollector{}
+	opts.ResponseDrainTimeout = 50 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- Serve(ctx, rw, opts)
+		close(done)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		rw.CloseReason(proto.CloseProtocol)
+		pw.Close()
+		pr.Close()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("Serve 清理未完成")
+		}
+	})
+
+	req, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": "system_info", "arguments": map[string]any{}},
+	})
+	if _, err := pw.Write(append(req, '\n')); err != nil {
+		t.Fatal(err)
+	}
+	// 等 worker 真正开始写响应（此时 serveCtx 尚未取消），再关闭读端触发收尾；
+	// 否则 worker 可能先看到取消而跳过派发，测试就碰不到响应写路径。
+	select {
+	case <-rw.writeStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker 未开始写响应")
+	}
+	// 关闭读端触发 Serve 收尾；worker 已阻塞在响应 Write 上。
+	pw.Close()
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("响应写停滞时 Serve 未在 ResponseDrainTimeout 后收尾")
+	}
+	select {
+	case <-rw.unblock:
+	case <-time.After(time.Second):
+		t.Fatal("响应写停滞时未触发 abort/CloseReason")
+	}
+	if got := uint16(rw.reason.Load()); got != proto.CloseProtocol {
+		t.Fatalf("响应写停滞应以 PROTOCOL 关闭通道，收到 0x%04x", got)
+	}
+}

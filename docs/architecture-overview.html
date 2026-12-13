@@ -127,15 +127,15 @@
 
   <rect class="node-blue" x="75" y="880" width="220" height="64" rx="9"/>
   <text class="title-s" x="185" y="904" text-anchor="middle">RelayMonitorService</text>
-  <text class="sub" x="185" y="924" text-anchor="middle">RelayConnection · 15s 探活</text>
+  <text class="sub" x="185" y="924" text-anchor="middle">RelayConnection · 15s 探活 · 自动发现</text>
 
   <rect class="node-blue" x="325" y="880" width="230" height="64" rx="9"/>
   <text class="title-s" x="440" y="904" text-anchor="middle">随包 ada-mcp helper</text>
-  <text class="sub" x="440" y="924" text-anchor="middle">独立 relay 连接 · 10 工具</text>
+  <text class="sub" x="440" y="924" text-anchor="middle">独立 relay 连接 · clientType=helper · 10 工具</text>
 
   <text class="tiny" x="315" y="975" text-anchor="middle">两条 relay 连接刻意分离：监控不被长命令阻塞，helper 随 claude 进程生灭</text>
   <text class="tiny" x="315" y="999" text-anchor="middle">会话可绑定 1..N 台被控机；未绑定即本机会话，不加载 ada MCP</text>
-  <text class="tiny" x="315" y="1023" text-anchor="middle">共享 AdaCore（Swift Package）：AdaProtocol · AdaTransport · AdaClient</text>
+  <text class="tiny" x="315" y="1023" text-anchor="middle">共享 AdaCore：AdaProtocol · AdaTransport · AdaClient；直连机器经系统 SSH 独立执行（不经 relay）</text>
 
   <!-- 左内部连线 -->
   <path class="edge" d="M315,228 V288" marker-end="url(#arrow)"/>
@@ -167,14 +167,14 @@
   <!-- 本地 → relay（ADA-controller：监控 + helper 两条连接） -->
   <path class="edge" d="M555,912 H622 V218 H660" marker-end="url(#arrow)"/>
   <text class="edge-label" x="636" y="800" text-anchor="middle"
-        transform="rotate(-90 636 800)">wss /client ×2（监控 + 工具）</text>
+        transform="rotate(-90 636 800)">wss /client ×2（controller + helper）+ HTTPS 发现</text>
 
   <!-- ==================== 中：ada-relay ==================== -->
 
   <rect class="node-blue" x="660" y="155" width="210" height="84" rx="10"/>
   <text class="title" x="765" y="182" text-anchor="middle">wss /client</text>
   <text class="sub" x="765" y="204" text-anchor="middle">client token · 鉴权</text>
-  <text class="sub" x="765" y="224" text-anchor="middle">控制端接入 · 机器发现</text>
+  <text class="sub" x="765" y="224" text-anchor="middle">控制端接入 · 自动发现（HTTPS 轮询）</text>
 
   <rect class="node-blue" x="890" y="155" width="210" height="84" rx="10"/>
   <text class="title" x="995" y="182" text-anchor="middle">wss /agent</text>
@@ -183,13 +183,13 @@
 
   <rect class="node-neutral" x="660" y="265" width="440" height="66" rx="10"/>
   <text class="title" x="880" y="289" text-anchor="middle">注册握手 · 协议协商</text>
-  <text class="sub" x="880" y="309" text-anchor="middle">protoVersion 协商 · hostname / privateIP 上报</text>
-  <text class="sub" x="880" y="325" text-anchor="middle">展示标识：主机名（私网IP），重名追加 -2 / -3</text>
+  <text class="sub" x="880" y="309" text-anchor="middle">protoVersion 协商 · hostname / privateIP / clientType 上报</text>
+  <text class="sub" x="880" y="325" text-anchor="middle">机器唯一键：主机名（私网IP）· name 仅分组</text>
 
   <rect class="node-neutral" x="660" y="355" width="440" height="74" rx="10"/>
   <text class="title" x="880" y="379" text-anchor="middle">机器注册表（内存）</text>
   <text class="sub" x="880" y="399" text-anchor="middle">在线状态 · 心跳（30s PING / 90s 超时）· 流量</text>
-  <text class="sub" x="880" y="417" text-anchor="middle">路由名 → agent 会话 · 在线列表供仪表盘</text>
+  <text class="sub" x="880" y="417" text-anchor="middle">唯一身份 → agent 会话 · 在线列表供仪表盘</text>
 
   <rect class="node-blue-strong" x="660" y="453" width="440" height="112" rx="10"/>
   <text class="title" x="880" y="479" text-anchor="middle">通道盲桥接</text>
@@ -230,7 +230,7 @@
   <path class="edge" d="M880,331 V353" marker-end="url(#arrow)"/>
 
   <path class="edge" d="M880,429 V451" marker-end="url(#arrow)"/>
-  <text class="edge-label" x="891" y="445">按 machineName 路由</text>
+  <text class="edge-label" x="891" y="445">按机器唯一身份路由</text>
 
   <path class="edge-dash" d="M880,565 V587" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
   <text class="edge-label" x="891" y="580">生命周期</text>
@@ -291,7 +291,7 @@
   <text class="sub" x="1425" y="769" text-anchor="middle">Web / 数据库 / SSH 等 · 默认仅 127.0.0.1</text>
 
   <text class="tiny" x="1425" y="830" text-anchor="middle">零入站：不监听任何端口，仅主动连接 relay /agent</text>
-  <text class="tiny" x="1425" y="855" text-anchor="middle">注册上报：路由名 · hostname · privateIP · 版本 V0.9.0.1 · 流量</text>
+  <text class="tiny" x="1425" y="855" text-anchor="middle">注册上报：分组名 · hostname · privateIP · clientType · 版本 V0.9.0.1</text>
   <text class="tiny" x="1425" y="880" text-anchor="middle">断线重连：指数退避 1s→60s（带抖动），relay 重启自动恢复</text>
 
   <!-- 右内部连线 -->

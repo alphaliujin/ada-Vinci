@@ -1090,7 +1090,9 @@ public final class AppState: ObservableObject {
     /// 把导入结果应用到配置与钥匙串，并按需重建监控。
     private func apply(imported: ImportedConfig, source: String) -> String {
         var updated = config
+        let previous = config
         var appliedParts: [String] = []
+        var importedToken: String?
         if let relayURL = imported.relayURL, !relayURL.isEmpty {
             updated.relayURL = relayURL
             appliedParts.append("中继地址")
@@ -1100,22 +1102,34 @@ public final class AppState: ObservableObject {
             appliedParts.append("机器清单")
         }
         if let token = imported.clientToken, !token.isEmpty {
-            do {
-                try secretStore.set(token, account: SecretAccounts.clientToken)
-                clientToken = token
-                appliedParts.append("客户端令牌")
-            } catch {
-                log(.error, "导入", "写入客户端令牌失败：\(error.localizedDescription)")
-            }
+            importedToken = token
+            appliedParts.append("客户端令牌")
         }
         guard !appliedParts.isEmpty else {
             return "没有从\(source)中找到可导入的字段（relayURL / machines / clientToken）。"
         }
+        // 先落盘配置，再写钥匙串：配置保存失败时不能留下已被替换的 token。
         do {
             try configStore.save(updated)
             config = updated
         } catch {
             return "导入失败：配置校验未通过：\(error.localizedDescription)"
+        }
+        if let token = importedToken {
+            do {
+                try secretStore.set(token, account: SecretAccounts.clientToken)
+                clientToken = token
+            } catch {
+                log(.error, "导入", "写入客户端令牌失败：\(error.localizedDescription)")
+                // 配置已落盘但 token 未更新：回滚配置，避免半导入状态。
+                do {
+                    try configStore.save(previous)
+                    config = previous
+                } catch {
+                    log(.warn, "导入", "回滚配置失败：\(error.localizedDescription)")
+                }
+                return "导入失败：写入客户端令牌失败：\(error.localizedDescription)"
+            }
         }
         if let token = clientToken, !token.isEmpty {
             startMonitor(token: token)

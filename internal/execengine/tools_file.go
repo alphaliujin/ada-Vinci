@@ -114,13 +114,24 @@ func clampFileReadLimit(limit int64) int64 {
 	return limit
 }
 
+// decodeFileArgs 严格解析文件工具参数：类型错误（如 offset 传字符串）
+// 必须回 -32602，不能静默当成零值继续执行。
+func decodeFileArgs(args json.RawMessage, v any) *rpcError {
+	if err := json.Unmarshal(args, v); err != nil {
+		return &rpcError{Code: -32602, Message: "参数格式错误: " + err.Error()}
+	}
+	return nil
+}
+
 func toolFileRead(e *engine, ctx context.Context, args json.RawMessage) (any, *rpcError) {
 	var p struct {
 		Path   string `json:"path"`
 		Offset int64  `json:"offset"`
 		Limit  int64  `json:"limit"`
 	}
-	json.Unmarshal(args, &p)
+	if rerr := decodeFileArgs(args, &p); rerr != nil {
+		return nil, rerr
+	}
 	if p.Path == "" {
 		return nil, &rpcError{Code: -32602, Message: "path 必填"}
 	}
@@ -175,7 +186,9 @@ func toolFileWrite(e *engine, ctx context.Context, args json.RawMessage) (any, *
 		Data *string `json:"data"` // 指针：区分"缺键"与合法的空 base64（""）
 		Mode uint32  `json:"mode"`
 	}
-	json.Unmarshal(args, &p)
+	if rerr := decodeFileArgs(args, &p); rerr != nil {
+		return nil, rerr
+	}
 	if p.Path == "" || p.Data == nil {
 		return nil, &rpcError{Code: -32602, Message: "path/data 必填"}
 	}
@@ -227,7 +240,9 @@ func toolFileEdit(e *engine, ctx context.Context, args json.RawMessage) (any, *r
 		OldText string `json:"oldText"`
 		NewText string `json:"newText"`
 	}
-	json.Unmarshal(args, &p)
+	if rerr := decodeFileArgs(args, &p); rerr != nil {
+		return nil, rerr
+	}
 	if p.Path == "" || p.OldText == "" {
 		return nil, &rpcError{Code: -32602, Message: "path/oldText 必填"}
 	}
@@ -273,7 +288,9 @@ func toolFileList(e *engine, ctx context.Context, args json.RawMessage) (any, *r
 	var p struct {
 		Path string `json:"path"`
 	}
-	json.Unmarshal(args, &p)
+	if rerr := decodeFileArgs(args, &p); rerr != nil {
+		return nil, rerr
+	}
 	if p.Path == "" {
 		return nil, &rpcError{Code: -32602, Message: "path 必填"}
 	}
@@ -302,7 +319,9 @@ func toolFileStat(e *engine, ctx context.Context, args json.RawMessage) (any, *r
 	var p struct {
 		Path string `json:"path"`
 	}
-	json.Unmarshal(args, &p)
+	if rerr := decodeFileArgs(args, &p); rerr != nil {
+		return nil, rerr
+	}
 	if p.Path == "" {
 		return nil, &rpcError{Code: -32602, Message: "path 必填"}
 	}
@@ -322,7 +341,9 @@ func toolFileDelete(e *engine, ctx context.Context, args json.RawMessage) (any, 
 	var p struct {
 		Path string `json:"path"`
 	}
-	json.Unmarshal(args, &p)
+	if rerr := decodeFileArgs(args, &p); rerr != nil {
+		return nil, rerr
+	}
 	if p.Path == "" {
 		return nil, &rpcError{Code: -32602, Message: "path 必填"}
 	}

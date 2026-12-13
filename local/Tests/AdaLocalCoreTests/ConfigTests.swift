@@ -42,11 +42,35 @@ final class ConfigTests: XCTestCase {
         }
     }
 
+    func testIPv6DialAddrAccepted() throws {
+        let url = tempURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        try write(#"{"relayURL":"https://x.test","clientToken":"tok-123456","machines":["m"],"forwards":[{"listenPort":3000,"machine":"m","dialAddr":"[::1]:3000"}]}"#, to: url)
+        let cfg = try LocalConfigStore.load(from: url)
+        XCTAssertEqual(cfg.forwards.first?.dialAddr, "[::1]:3000")
+    }
+
     func testInvalidForwardsRejected() throws {
         let url = tempURL()
         defer { try? FileManager.default.removeItem(at: url) }
         try write(#"{"relayURL":"https://x.test","clientToken":"tok-123456","machines":["m"],"forwards":[{"listenPort":3000,"machine":"m","dialAddr":"bad"}]}"#, to: url)
         XCTAssertThrowsError(try LocalConfigStore.load(from: url))
+    }
+
+    func testNonLoopbackPlaintextRelayRejected() throws {
+        let url = tempURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        try write(#"{"relayURL":"ws://relay.example.com","clientToken":"tok-123456","machines":["m"],"forwards":[]}"#, to: url)
+        XCTAssertThrowsError(try LocalConfigStore.load(from: url)) { error in
+            XCTAssertTrue((error as? LocalConfigError)?.message.contains("ADA_ALLOW_INSECURE") == true)
+        }
+    }
+
+    func testLoopbackPlaintextRelayAccepted() throws {
+        let url = tempURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        try write(#"{"relayURL":"ws://127.0.0.1:8080","clientToken":"tok-123456","machines":["m"],"forwards":[]}"#, to: url)
+        XCTAssertNoThrow(try LocalConfigStore.load(from: url))
     }
 
     func testSaveRoundtripAndPermissions() throws {

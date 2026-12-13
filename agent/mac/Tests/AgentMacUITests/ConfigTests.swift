@@ -42,6 +42,22 @@ final class ConfigTests: XCTestCase {
         }
     }
 
+    func testNonLoopbackPlaintextRelayRejected() throws {
+        let url = tempURL()
+        try writeConfig(#"{"relayURL":"ws://relay.example.com","token":"tok-123456","name":"m"}"#, to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertThrowsError(try ConfigLoader.load(from: url)) { error in
+            XCTAssertTrue((error as? ConfigError)?.message.contains("ADA_ALLOW_INSECURE") == true)
+        }
+    }
+
+    func testLoopbackPlaintextRelayAccepted() throws {
+        let url = tempURL()
+        try writeConfig(#"{"relayURL":"ws://127.0.0.1:8080","token":"tok-123456","name":"m"}"#, to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertNoThrow(try ConfigLoader.load(from: url))
+    }
+
     func testEmptyTokenRejectedWithoutEchoingIt() throws {
         let url = tempURL()
         try writeConfig(#"{"relayURL":"https://x.test","token":"","name":"m"}"#, to: url)

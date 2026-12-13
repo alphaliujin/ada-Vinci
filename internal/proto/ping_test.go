@@ -17,6 +17,29 @@ func TestPingPong(t *testing.T) {
 	}
 }
 
+// TestPingSatisfiedByIncomingPing §4：收到 PING 与收到 PONG 一样是存活信号。
+// 对端只发 PING、不回 PONG 时，本端 Ping 也必须在超时前成功返回。
+func TestPingSatisfiedByIncomingPing(t *testing.T) {
+	ti, ta := PipePair()
+	sess := NewSession(ti, RoleInitiator, nil)
+	t.Cleanup(func() { sess.Close(); ta.Close() })
+
+	done := make(chan error, 1)
+	go func() { done <- sess.Ping(2 * time.Second) }()
+	time.Sleep(20 * time.Millisecond)
+	if err := rawSend(ta, Frame{Kind: KindPing, Payload: []byte("peer")}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("收到 PING 后 Ping 仍失败: %v", err)
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("收到 PING 后 Ping 未返回")
+	}
+}
+
 // recTransport 记录本端发出的原始帧（测试观察出帧用，不改变传输行为）。
 type recTransport struct {
 	Transport

@@ -4,9 +4,26 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
+
+// TestHashedTokenStoreRejectsWorldReadableFile 令牌摘要文件加载时也必须限制
+// 为 0600；只在写入时收紧权限会让历史的过宽文件继续被接受。
+func TestHashedTokenStoreRejectsWorldReadableFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 无 POSIX 权限位")
+	}
+	path := filepath.Join(t.TempDir(), "tokens.json")
+	if err := os.WriteFile(path, []byte(`{"version":1,"tokens":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadHashedTokenStore(path, 10, "app token", "C-"); err == nil ||
+		!strings.Contains(err.Error(), "权限过宽") {
+		t.Fatalf("0644 令牌文件应被拒绝，得到 %v", err)
+	}
+}
 
 // TestHashedTokenStoreLimitErrorText 超过上限时错误信息须包含种类名与「上限」，
 // 让管理面或日志能区分是哪类令牌存储出了问题。

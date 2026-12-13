@@ -106,7 +106,7 @@ func (s *Server) handleMachineTokensDelete(w http.ResponseWriter, r *http.Reques
 			map[string]string{"error": "被控端令牌存储不可用"})
 		return
 	}
-	deleted, err := store.delete(id)
+	entry, deleted, err := store.deleteEntry(id)
 	if err != nil {
 		s.log.Error("删除被控端令牌失败", "id", id, "err", err)
 		writeJSON(w, http.StatusInternalServerError,
@@ -116,6 +116,9 @@ func (s *Server) handleMachineTokensDelete(w http.ResponseWriter, r *http.Reques
 	if !deleted {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown token"})
 		return
+	}
+	if n := s.disconnectToken(entry.Hash); n > 0 {
+		s.log.Info("被控端令牌已删除，关闭既有连接", "id", id, "connections", n)
 	}
 	s.log.Info("删除被控端令牌", "id", id)
 	w.WriteHeader(http.StatusNoContent)

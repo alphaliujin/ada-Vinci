@@ -262,3 +262,68 @@ func TestLoginCookieSecureOnlyUnderTLS(t *testing.T) {
 		t.Fatal("非 TLS 下 cookie 不应带 Secure")
 	}
 }
+
+func TestLoginRateLimitPerIP(t *testing.T) {
+	cfg := testConfig()
+	cfg.applyDefaults()
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	attempt := func(token, remote string) int {
+		req := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"token":"`+token+`"}`))
+		req.RemoteAddr = remote
+		rec := httptest.NewRecorder()
+		srv.handleLogin(rec, req)
+		return rec.Code
+	}
+	const ip = "203.0.113.7"
+	for i := 0; i < loginFailLimit; i++ {
+		if code := attempt("wrong-token", ip+":1234"); code != http.StatusUnauthorized {
+			t.Fatalf("第 %d 次失败登录状态码 = %d, want 401", i+1, code)
+		}
+	}
+	if code := attempt("wrong-token", ip+":1234"); code != http.StatusTooManyRequests {
+		t.Fatalf("超过失败上限后状态码 = %d, want 429", code)
+	}
+	// 窗口内即使 token 正确也先拒绝，防止被限流者继续试探。
+	if code := attempt(testAdminToken, ip+":1234"); code != http.StatusTooManyRequests {
+		t.Fatalf("受限 IP 使用正确 token 状态码 = %d, want 429", code)
+	}
+	// 其他 IP 不受影响。
+	if code := attempt(testAdminToken, "203.0.113.8:1234"); code != http.StatusNoContent {
+		t.Fatalf("其他 IP 登录状态码 = %d, want 204", code)
+	}
+}
+
+func TestLoginSuccessResetsFailureCount(t *testing.T) {
+	cfg := testConfig()
+	cfg.applyDefaults()
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	attempt := func(token string) int {
+		req := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"token":"`+token+`"}`))
+		req.RemoteAddr = "203.0.113.9:1234"
+		rec := httptest.NewRecorder()
+		srv.handleLogin(rec, req)
+		return rec.Code
+	}
+	for i := 0; i < loginFailLimit-1; i++ {
+		if code := attempt("wrong-token"); code != http.StatusUnauthorized {
+			t.Fatalf("第 %d 次失败登录状态码 = %d, want 401", i+1, code)
+		}
+	}
+	if code := attempt(testAdminToken); code != http.StatusNoContent {
+		t.Fatalf("正确 token 状态码 = %d, want 204", code)
+	}
+	// 成功登录已清零：再失败 loginFailLimit-1 次仍不应触发 429。
+	for i := 0; i < loginFailLimit-1; i++ {
+		if code := attempt("wrong-token"); code != http.StatusUnauthorized {
+			t.Fatalf("清零后第 %d 次失败状态码 = %d, want 401", i+1, code)
+		}
+	}
+}

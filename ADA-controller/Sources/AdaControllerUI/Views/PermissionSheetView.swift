@@ -16,6 +16,10 @@ struct PermissionSheetView: View {
     /// 用户选择回调；AppState 负责把它转交 PermissionCoordinator。
     let onChoice: (PermissionPromptChoice) -> Void
 
+    /// 入参超过展示上限时，必须展开全文后才能批准；否则用户可能对未见的
+    /// 后半段（例如被提示注入藏起来的危险命令）签字。
+    @State private var showFullInput = false
+
     /// 美化 + 截断后的入参展示文本。
     private var formattedInput: (text: String, truncated: Bool) {
         DisplayText.truncated(DisplayText.prettyJSON(request.inputJSON))
@@ -26,8 +30,9 @@ struct PermissionSheetView: View {
             header
 
             let input = formattedInput
+            let needsExpansion = input.truncated && !showFullInput
             ScrollView {
-                Text(input.text)
+                Text(showFullInput ? DisplayText.prettyJSON(request.inputJSON) : input.text)
                     .font(.system(.callout, design: .monospaced))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -41,9 +46,17 @@ struct PermissionSheetView: View {
                     .strokeBorder(Color.secondary.opacity(0.2))
             )
             if input.truncated {
-                Text("输入较长，仅显示前 20,000 字符。")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    Text(showFullInput
+                         ? "已显示完整输入。"
+                         : "输入较长，仅显示前 20,000 字符。展开全文后才能允许。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    if !showFullInput {
+                        Button("显示完整输入") { showFullInput = true }
+                            .font(.caption2)
+                    }
+                }
             }
 
             HStack(spacing: 10) {
@@ -61,13 +74,15 @@ struct PermissionSheetView: View {
                 Button("本会话允许") {
                     onChoice(.allowSession)
                 }
-                .help("本会话内该工具不再询问")
+                .disabled(needsExpansion)
+                .help(needsExpansion ? "请先展开完整输入" : "本会话内该工具不再询问")
 
                 Button("允许一次") {
                     onChoice(.allowOnce)
                 }
                 .buttonStyle(.borderedProminent)
-                .help("仅允许本次调用")
+                .disabled(needsExpansion)
+                .help(needsExpansion ? "请先展开完整输入" : "仅允许本次调用")
             }
         }
         .padding(20)

@@ -499,3 +499,22 @@ func TestAcceptRoutesTCPForwardDialFailLogs(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentChannelCap(t *testing.T) {
+	a := New(&Config{}, DefaultOptions())
+	chans := make([]*proto.Channel, 0, maxAgentChannels)
+	for i := 0; i < maxAgentChannels; i++ {
+		ch := &proto.Channel{}
+		chans = append(chans, ch)
+		if !a.trackChannel(ch) {
+			t.Fatalf("第 %d 个通道不应被拒绝", i+1)
+		}
+	}
+	if a.trackChannel(&proto.Channel{}) {
+		t.Fatal("超过上限的通道应被拒绝")
+	}
+	a.untrackChannel(chans[0])
+	if !a.trackChannel(&proto.Channel{}) {
+		t.Fatal("释放一个通道后应能再登记")
+	}
+}

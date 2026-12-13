@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -106,10 +107,26 @@ func validateRelayURL(raw string) error {
 	default:
 		return fmt.Errorf("relayURL 无效（%q）：仅支持 http、https、ws、wss", raw)
 	}
-	if u.Hostname() == "" {
+	host := u.Hostname()
+	if host == "" {
 		return fmt.Errorf("relayURL 缺少主机名（%q），例如 https://relay.example.com", raw)
 	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "ws":
+		if !isLoopbackHost(host) && os.Getenv("ADA_ALLOW_INSECURE") != "1" {
+			return fmt.Errorf("relayURL 使用明文 %s 且主机 %q 非回环：Bearer token 会明文过网，请改用 https/wss；确需明文时设置 ADA_ALLOW_INSECURE=1", u.Scheme, host)
+		}
+	}
 	return nil
+}
+
+// isLoopbackHost 判断主机是否为本机（localhost / 127.0.0.0/8 / ::1）。
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // agentURL base URL 拼 /agent 端点；容忍尾部斜杠。

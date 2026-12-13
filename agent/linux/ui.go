@@ -280,10 +280,21 @@ func splitLogPrefix(line string, width int) (ts, rest string) {
 	return line[:timestampLen], truncateToWidth(line[timestampLen:], width-timestampLen)
 }
 
+// sanitizeLogText 把控制字符替换为 '?'：远端错误/拨号地址可能含 ESC/BEL，
+// 原样渲染会在终端执行 OSC/CSI 转义（剪贴板写入、标题伪造等）。
+func sanitizeLogText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			return '?'
+		}
+		return r
+	}, s)
+}
+
 // renderLogLine 单条日志：时间戳暗色，Error 红 / Warn 黄 / Info 默认；
 // 先按显示宽度截断纯文本，再着色，避免 ANSI 序列影响宽度计算。
 func renderLogLine(e agent.LogEntry, width int) string {
-	ts, rest := splitLogPrefix(agent.FormatLogLine(e), width)
+	ts, rest := splitLogPrefix(sanitizeLogText(agent.FormatLogLine(e)), width)
 	if ts == "" && rest == "" {
 		return ""
 	}

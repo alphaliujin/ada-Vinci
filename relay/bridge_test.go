@@ -323,6 +323,56 @@ func TestBridgeChannelLimit(t *testing.T) {
 	chAgain.Close()
 }
 
+// TestBridgeAgentChannelLimit 单台机器的桥接通道总数超限 → CLOSE(0x0004)。
+func TestBridgeAgentChannelLimit(t *testing.T) {
+	r := startRelay(t, func(c *Config) { c.Limits.MaxChannelsPerAgent = 2 })
+	_, chans := dialAgent(t, r, testMachineName, testMachineToken)
+	clientSess := dialClient(t, r)
+
+	clientChs := make([]*proto.Channel, 0, 2)
+	sides := make([]agentSide, 0, 2)
+	for i := 0; i < 2; i++ {
+		clientChs = append(clientChs, openExec(t, clientSess, testMachineName))
+		sides = append(sides, waitChannel(t, chans))
+	}
+	waitClientChannels(t, r, 2)
+
+	chOver := openExec(t, clientSess, testMachineName)
+	expectCloseReason(t, chOver, proto.CloseOverloaded)
+
+	clientChs[0].Close()
+	drainAndEchoSync(t, sides[0].ch)
+	waitClientChannels(t, r, 1)
+	chAgain := openExec(t, clientSess, testMachineName)
+	waitChannel(t, chans)
+	chAgain.Close()
+}
+
+// TestBridgeGlobalChannelLimit 全局桥接通道总数超限 → CLOSE(0x0004)。
+func TestBridgeGlobalChannelLimit(t *testing.T) {
+	r := startRelay(t, func(c *Config) { c.Limits.MaxChannelsTotal = 2 })
+	_, chans := dialAgent(t, r, testMachineName, testMachineToken)
+	clientSess := dialClient(t, r)
+
+	clientChs := make([]*proto.Channel, 0, 2)
+	sides := make([]agentSide, 0, 2)
+	for i := 0; i < 2; i++ {
+		clientChs = append(clientChs, openExec(t, clientSess, testMachineName))
+		sides = append(sides, waitChannel(t, chans))
+	}
+	waitClientChannels(t, r, 2)
+
+	chOver := openExec(t, clientSess, testMachineName)
+	expectCloseReason(t, chOver, proto.CloseOverloaded)
+
+	clientChs[0].Close()
+	drainAndEchoSync(t, sides[0].ch)
+	waitClientChannels(t, r, 1)
+	chAgain := openExec(t, clientSess, testMachineName)
+	waitChannel(t, chans)
+	chAgain.Close()
+}
+
 // TestOpenBeforeRegister 注册前的 OPEN → 服务端关闭整条会话（§5 严格门禁）。
 func TestOpenBeforeRegister(t *testing.T) {
 	r := startRelay(t, nil)

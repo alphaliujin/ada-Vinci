@@ -75,6 +75,51 @@ final class DirectActionChannelTests: XCTestCase {
                        sessionID: sessionID, machine: machine, socketDirectory: directory)
     }
 
+    private struct BlockingFixture {
+        let server: DirectActionServer
+        let approval: DirectActionApproval
+        let executor: BlockingExecutor
+        let proxy: DirectActionProxy
+        let sessionID: UUID
+        let machine: DirectMachine
+        let directory: URL
+    }
+
+    private func makeBlockingFixture() async throws -> BlockingFixture {
+        let directory = URL(fileURLWithPath: "/tmp/ada-ch-\(UUID().uuidString.prefix(8))",
+                            isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let socketPath = directory.appendingPathComponent("s.sock").path
+        let sessionID = UUID()
+        let machine = DirectMachine(name: "vps", host: "vps.example")
+        let approval = DirectActionApproval()
+        let executor = BlockingExecutor()
+        let server = DirectActionServer(
+            socketPath: socketPath, sessionID: sessionID,
+            allowedMachines: [machine.id],
+            machineProvider: { id in id == machine.id ? machine : nil },
+            approval: approval, executor: executor)
+        try await server.start()
+        await approval.beginSession(sessionID)
+        let proxy = DirectActionProxy(socketPath: socketPath,
+                                      machines: [HelperDirectMachine(id: machine.id,
+                                                                     name: machine.name)])
+        return BlockingFixture(server: server, approval: approval, executor: executor,
+                               proxy: proxy, sessionID: sessionID, machine: machine,
+                               directory: directory)
+    }
+
+    private func waitUntil(_ condition: @escaping () async -> Bool,
+                           timeout: TimeInterval = 2) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if await condition() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return await condition()
+    }
+
     private func waitForRequest(_ approval: DirectActionApproval,
                                 timeout: TimeInterval = 3) async -> DirectActionRequest? {
         let deadline = Date().addingTimeInterval(timeout)
@@ -224,6 +269,64 @@ final class DirectActionChannelTests: XCTestCase {
         await server.stop()
         await approval.endSession(sessionID)
         try? FileManager.default.removeItem(at: directory)
+    }
+
+    /// 取消共享请求中的一个，不得连带取消原始执行。
+    func testCancelOfSharedCallDoesNotCancelOriginal() async throws {
+        let fixture = try await makeBlockingFixture()
+        let firstToken = UUID()
+        let secondToken = UUID()
+        let first = Task {
+            try await fixture.proxy.call(machine: fixture.machine.name, token: firstToken,
+                                         tool: "exec", arguments: Data("{}".utf8), onOutput: nil)
+        }
+        let second = Task {
+            try await fixture.proxy.call(machine: fixture.machine.name, token: secondToken,
+                                         tool: "exec", arguments: Data("{}".utf8), onOutput: nil)
+        }
+        let requestValue = await waitForRequest(fixture.approval)
+        let request = try XCTUnwrap(requestValue)
+        try? await Task.sleep(for: .milliseconds(100)) // 第二个请求命中签名去重
+        _ = await fixture.approval.approveOnce(requestID: request.id)
+        let started = await waitUntil { await fixture.executor.flags().started }
+        XCTAssertTrue(started)
+
+        await fixture.proxy.cancel(machine: fixture.machine.name, token: secondToken)
+        try? await Task.sleep(for: .milliseconds(150))
+        let afterSecondCancel = await fixture.executor.flags()
+        XCTAssertFalse(afterSecondCancel.cancelled, "取消共享请求不应终止原始执行")
+
+        await fixture.proxy.cancel(machine: fixture.machine.name, token: firstToken)
+        let cancelled = await waitUntil { await fixture.executor.flags().cancelled }
+        XCTAssertTrue(cancelled, "最后一个引用取消后应终止执行")
+        _ = try? await first.value
+        _ = try? await second.value
+        await fixture.server.stop()
+        await fixture.approval.endSession(fixture.sessionID)
+        try? FileManager.default.removeItem(at: fixture.directory)
+    }
+
+    /// 删除直连机器必须终止已经批准、正在执行的 ssh。
+    func testInvalidateCancelsExecutingCall() async throws {
+        let fixture = try await makeBlockingFixture()
+        let token = UUID()
+        let task = Task {
+            try await fixture.proxy.call(machine: fixture.machine.name, token: token,
+                                         tool: "exec", arguments: Data("{}".utf8), onOutput: nil)
+        }
+        let requestValue = await waitForRequest(fixture.approval)
+        let request = try XCTUnwrap(requestValue)
+        _ = await fixture.approval.approveOnce(requestID: request.id)
+        let started = await waitUntil { await fixture.executor.flags().started }
+        XCTAssertTrue(started)
+
+        await fixture.server.invalidate(machineID: fixture.machine.id)
+        let cancelled = await waitUntil { await fixture.executor.flags().cancelled }
+        XCTAssertTrue(cancelled, "删除机器应终止正在执行的操作")
+        _ = try? await task.value
+        await fixture.server.stop()
+        await fixture.approval.endSession(fixture.sessionID)
+        try? FileManager.default.removeItem(at: fixture.directory)
     }
 
     /// CLI 重试同一操作（或用户重复点击）时，相同目标+工具+参数只应审批一次、执行一次。

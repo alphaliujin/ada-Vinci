@@ -26,7 +26,7 @@ func shellQuote(s string) string {
 // % 的场景由调用方自行处理。延迟展开（!NAME!）默认 /v:off 不生效，故未纳入引号
 // 触发集。
 func windowsQuote(s string) string {
-	needQuotes := s == "" || strings.ContainsAny(s, " \t\"&|<>^()") || strings.HasSuffix(s, `\`)
+	needQuotes := s == "" || strings.ContainsAny(s, " \t\r\n\"&|<>^()") || strings.HasSuffix(s, `\`)
 	if !needQuotes {
 		return s
 	}

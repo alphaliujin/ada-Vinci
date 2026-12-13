@@ -141,7 +141,7 @@ func TestWebAdminTokenRotate(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("仪表盘 = %d, want 200", resp.StatusCode)
 	}
-	for _, want := range []string{`id="rotateToken"`, `id="rotateHint"`, "生成新 token 并发送到邮箱"} {
+	for _, want := range []string{`id="rotateToken"`, `id="rotateHint"`, `id="rotateConfirm"`, `id="rotateConfirmBtn"`, "发送轮换确认码到邮箱"} {
 		if !bytes.Contains(body, []byte(want)) {
 			t.Errorf("页面缺少 %q", want)
 		}

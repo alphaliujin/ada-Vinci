@@ -42,6 +42,10 @@ func DefaultOptions() Options {
 	}
 }
 
+// maxAgentChannels 单条 agent 会话同时接受的通道上限：与 relay 每客户端
+// 通道上限一致，防止多个 relay 连接向同一 agent 叠加数万通道。
+const maxAgentChannels = 256
+
 // Agent 共享核心：重连循环 + 通道路由 + 状态/日志。
 type Agent struct {
 	cfg  *Config
@@ -51,6 +55,7 @@ type Agent struct {
 	state     RelayState
 	retryIn   time.Duration
 	clients   map[string]bool
+	channels  map[*proto.Channel]struct{}
 	attached  bool
 	lastError string
 	fatalErr  string
@@ -65,11 +70,12 @@ func New(cfg *Config, opts Options) *Agent {
 		opts.LogCapacity = 1000
 	}
 	return &Agent{
-		cfg:     cfg,
-		opts:    opts,
-		clients: map[string]bool{},
-		traffic: &trafficStats{},
-		logs:    NewLogQueue(opts.LogCapacity),
+		cfg:      cfg,
+		opts:     opts,
+		clients:  map[string]bool{},
+		channels: map[*proto.Channel]struct{}{},
+		traffic:  &trafficStats{},
+		logs:     NewLogQueue(opts.LogCapacity),
 	}
 }
 
@@ -126,7 +132,25 @@ func (a *Agent) setRetryIn(d time.Duration) {
 func (a *Agent) resetSessionState() {
 	a.mu.Lock()
 	a.clients = map[string]bool{}
+	a.channels = map[*proto.Channel]struct{}{}
 	a.attached = false
+	a.mu.Unlock()
+}
+
+// trackChannel 登记新通道；超过上限返回 false，由 proto.Session 回 REJECTED。
+func (a *Agent) trackChannel(ch *proto.Channel) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.channels) >= maxAgentChannels {
+		return false
+	}
+	a.channels[ch] = struct{}{}
+	return true
+}
+
+func (a *Agent) untrackChannel(ch *proto.Channel) {
+	a.mu.Lock()
+	delete(a.channels, ch)
 	a.mu.Unlock()
 }
 
@@ -139,6 +163,10 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.setState(StateConnecting)
 		sessCtx, sessCancel := context.WithCancel(ctx)
 		handler := proto.HandlerFunc(func(ch *proto.Channel, open []byte) error {
+			if !a.trackChannel(ch) {
+				return errTooManyChannels
+			}
+			defer a.untrackChannel(ch)
 			return a.route(sessCtx, ch, open)
 		})
 		sess, reg, err := Connect(sessCtx, a.cfg, handler, countingDialer(a.opts.Dialer, a.traffic), a.opts.RegisterTimeout)
@@ -289,6 +317,7 @@ func (a *Agent) handleEvent(raw []byte) {
 }
 
 var errUnknownChannel = errors.New("agent: 未知通道类型")
+var errTooManyChannels = errors.New("agent: 通道数超过上限")
 
 // route OPEN 分流（spec §3.5）。返回错误时 Session 自动 CLOSE(0x0003)。
 func (a *Agent) route(ctx context.Context, ch *proto.Channel, open []byte) error {

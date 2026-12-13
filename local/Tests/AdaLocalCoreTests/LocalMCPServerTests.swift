@@ -181,6 +181,21 @@ final class LocalMCPServerTests: XCTestCase {
         XCTAssertNotNil(result?["structuredContent"])
     }
 
+    func testMachineOutsideAllowlistRejected() async throws {
+        let router = FakeRouter()
+        let source = LineSource([
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"exec","arguments":{"machine":"other","command":"x"}}}"#,
+        ])
+        let sink = LineSink()
+        let server = LocalMCPServer(router: router, allowedMachines: ["m"]) { data in
+            await sink.add(data)
+        }
+        await server.run { await source.next() }
+        let error = (await sink.objects)[0]["error"] as? [String: Any]
+        XCTAssertEqual(error?["code"] as? Int, -32602)
+        XCTAssertEqual(router.lastMachine, "")
+    }
+
     func testMissingMachineIsProtocolError() async throws {
         let router = FakeRouter()
         let source = LineSource([

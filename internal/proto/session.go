@@ -242,6 +242,11 @@ func (s *Session) route(f Frame) error {
 		if f.Channel != 0 {
 			return ErrProtocol // §6.3：非 0 通道上的 PING → 协议错误断开
 		}
+		// §4：收到 PING 与收到 PONG 一样都是存活信号；先记账再回 PONG。
+		select {
+		case s.pingCh <- struct{}{}:
+		default:
+		}
 		return s.sendFrame(Frame{Kind: KindPong, Payload: f.Payload})
 
 	case KindPong:

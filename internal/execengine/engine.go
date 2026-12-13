@@ -19,6 +19,11 @@ type Options struct {
 	MaxOutputBytes int64        // stdout+stderr 合并预算，0 = 16 MiB
 	ReadChunk      int          // 流式读块，0 = 16 KiB
 	Collector      SysCollector // 进程/系统工具采集器，nil = 真实实现（Task 12）
+
+	// ResponseDrainTimeout 是 Serve 收尾等待 worker 完成响应写入的上限。
+	// 对端只发请求不读响应时，响应写会卡在流控上；超时后异步 abort 通道，
+	// 避免 worker/通道/响应缓冲永久滞留。0 = 30 秒。
+	ResponseDrainTimeout time.Duration
 }
 
 // DefaultOptions 全部取缺省值的 Options。
@@ -30,6 +35,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.ReadChunk <= 0 {
 		o.ReadChunk = 16 << 10
+	}
+	if o.ResponseDrainTimeout <= 0 {
+		o.ResponseDrainTimeout = 30 * time.Second
 	}
 	return o
 }
@@ -164,7 +172,20 @@ func Serve(ctx context.Context, rw io.ReadWriter, opts Options) error {
 			case <-time.After(outputDrainGrace):
 			}
 		} else {
-			<-workerDone
+			// 对端可能只发请求、不读响应：worker 会卡在流控写。有限等待后
+			// 异步 CLOSE 通道（绕过流控唤醒写者），再给一个 grace 让 worker 退出。
+			// 不能无条件 <-workerDone，否则通道/goroutine/响应缓冲永久泄漏。
+			select {
+			case <-workerDone:
+			case <-time.After(opts.ResponseDrainTimeout):
+				if e.abort != nil {
+					go e.abort()
+				}
+				select {
+				case <-workerDone:
+				case <-time.After(outputDrainGrace):
+				}
+			}
 		}
 	}()
 

@@ -110,6 +110,57 @@ func waitState(t *testing.T, br *bufio.Reader, timeout time.Duration, ok func(ss
 	}
 }
 
+// TestSSEClosesAfterAdminTokenRotation 已建立的 SSE 也必须在轮换后结束，
+// 不能只靠建连时的鉴权持续推送机器/控制端清单。
+func TestSSEClosesAfterAdminTokenRotation(t *testing.T) {
+	srv, store, _ := rotateTestServer(t, nil)
+	srv.sseTick.Store(int64(20 * time.Millisecond))
+	ts := rotateHTTP(t, srv)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+testAdminToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("SSE 状态码 = %d", resp.StatusCode)
+	}
+	br := bufio.NewReader(resp.Body)
+	if ev := readSSE(t, br, testTimeout); ev.name != "state" {
+		t.Fatalf("初始事件 = %q, want state", ev.name)
+	}
+
+	newToken, err := generateAdminToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.rotate(newToken); err != nil {
+		t.Fatal(err)
+	}
+
+	closed := make(chan error, 1)
+	go func() {
+		for {
+			if _, err := br.ReadString('\n'); err != nil {
+				closed <- err
+				return
+			}
+		}
+	}()
+	select {
+	case <-closed:
+	case <-time.After(testTimeout):
+		t.Fatal("admin token 轮换后 SSE 未关闭")
+	}
+}
+
 func TestSSEAuth(t *testing.T) {
 	r := startRelay(t, nil)
 	resp, _ := adminReq(t, r, http.MethodGet, "/api/events", "", nil, "")

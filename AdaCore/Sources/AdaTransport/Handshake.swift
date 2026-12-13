@@ -119,8 +119,12 @@ public enum Handshake {
 
     /// 构造 WebSocket endpoint URL：scheme 大小写不敏感，
     /// https/wss → wss（TLS），http/ws → ws；其余 scheme 一律拒绝，
-    /// 绝不静默降级为明文（Bearer token 会被泄露）。
-    public static func endpointURL(_ base: URL, _ endpoint: String) throws -> URL {
+    /// 绝不静默降级为明文（Bearer token 会被泄露）。非回环的明文地址
+    /// 默认拒绝，需 ADA_ALLOW_INSECURE=1 显式放行。
+    public static func endpointURL(
+        _ base: URL, _ endpoint: String,
+        allowInsecure: Bool = RelayURLPolicy.allowsInsecureTransport
+    ) throws -> URL {
         guard let components = URLComponents(url: base, resolvingAgainstBaseURL: false),
               let rawScheme = components.scheme else {
             throw HandshakeError.protocolError("无法解析 relay URL")
@@ -128,7 +132,12 @@ public enum Handshake {
         let wsScheme: String
         switch rawScheme.lowercased() {
         case "https", "wss": wsScheme = "wss"
-        case "http", "ws": wsScheme = "ws"
+        case "http", "ws":
+            guard RelayURLPolicy.permits(base, allowInsecure: allowInsecure) else {
+                throw HandshakeError.protocolError(
+                    "明文 relay 地址 \(base.absoluteString) 的主机非回环：请改用 https/wss，或设置 ADA_ALLOW_INSECURE=1")
+            }
+            wsScheme = "ws"
         default: throw HandshakeError.protocolError("不支持的 relay scheme: \(rawScheme)")
         }
         var out = components

@@ -84,6 +84,9 @@ func validateAdminToken(token string) error {
 			return errors.New("admin token 含控制字符")
 		}
 	}
+	if containsPlaceholder(token) {
+		return errors.New("admin token 含示例占位符，请替换为真实 token")
+	}
 	return nil
 }
 

@@ -45,6 +45,35 @@ func mustResult(t *testing.T, name string, args map[string]any) map[string]any {
 	return m
 }
 
+// TestFileToolsRejectWrongTypes 参数类型错误必须 -32602，不能把 offset 的
+// 字符串静默当 0、把 mode 的字符串静默当默认权限。
+func TestFileToolsRejectWrongTypes(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "f.txt")
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		args map[string]any
+	}{
+		{"file_read", map[string]any{"path": path, "offset": "1000"}},
+		{"file_write", map[string]any{"path": path, "data": "eA==", "mode": "0644"}},
+		{"file_edit", map[string]any{"path": path, "oldText": 1, "newText": "y"}},
+		{"file_list", map[string]any{"path": 1}},
+		{"file_stat", map[string]any{"path": 1}},
+		{"file_delete", map[string]any{"path": 1}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, rerr := callTool(t, tc.name, tc.args)
+			if rerr == nil || rerr.Code != -32602 {
+				t.Fatalf("%s 类型错误 = %v, want -32602", tc.name, rerr)
+			}
+		})
+	}
+}
+
 func TestFileWriteReadRoundtrip(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "f.txt")

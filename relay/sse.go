@@ -86,6 +86,16 @@ func (s *Server) notifyState() {
 	})
 }
 
+// adminAuthStillValid 复核 SSE 建连时使用的凭证：logout、admin token 轮换
+// 或 cookie 过期后，已建立的流也必须结束，不能只靠建连时的一次鉴权。
+func (s *Server) adminAuthStillValid(r *http.Request) bool {
+	if c, err := r.Cookie(adminCookieName); err == nil && s.admin.valid(c.Value) {
+		return true
+	}
+	tok := bearerToken(r)
+	return tok != "" && constantTimeEqual(tok, s.adminTokens.current())
+}
+
 // handleEvents SSE 状态流：订阅 → 立即快照 → 周期帧 + 通知帧直到断开。
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	fl, ok := w.(http.Flusher)
@@ -93,6 +103,11 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "streaming unsupported"})
 		return
 	}
+	// SSE 是长连接：清除 http.Server 的读写 deadline，避免 WriteTimeout/ReadTimeout
+	// 在流存活期间触发。其他普通 handler 仍受服务器级超时保护。
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Time{})
+	_ = rc.SetWriteDeadline(time.Time{})
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
@@ -118,10 +133,16 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case b := <-ch:
+			if !s.adminAuthStillValid(r) {
+				return
+			}
 			if !write(b) {
 				return
 			}
 		case <-tick.C:
+			if !s.adminAuthStillValid(r) {
+				return
+			}
 			if !write(s.stateJSON()) {
 				return
 			}

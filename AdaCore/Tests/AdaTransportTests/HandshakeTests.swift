@@ -144,12 +144,34 @@ final class HandshakeTests: XCTestCase {
         XCTAssertEqual(
             try Handshake.endpointURL(URL(string: "HTTPS://relay.test")!, "agent").absoluteString,
             "wss://relay.test/agent")
-        // 明文端：http/ws 映射到 ws。
+        // 明文端：http/ws 映射到 ws；回环地址默认允许。
         XCTAssertEqual(
-            try Handshake.endpointURL(URL(string: "http://relay.test/")!, "client").absoluteString,
+            try Handshake.endpointURL(URL(string: "http://127.0.0.1:8080/")!, "client").absoluteString,
+            "ws://127.0.0.1:8080/client")
+        XCTAssertEqual(
+            try Handshake.endpointURL(URL(string: "ws://localhost:8080/")!, "client").absoluteString,
+            "ws://localhost:8080/client")
+        XCTAssertEqual(
+            try Handshake.endpointURL(URL(string: "ws://[::1]:8080/")!, "client").absoluteString,
+            "ws://[::1]:8080/client")
+        // 非回环明文默认拒绝，显式放行后仍按 ws 映射。
+        do {
+            _ = try Handshake.endpointURL(
+                URL(string: "http://relay.test/")!, "client", allowInsecure: false)
+            XCTFail("非回环明文地址应被拒绝")
+        } catch let error as HandshakeError {
+            guard case .protocolError(let message) = error else {
+                return XCTFail("错误类型: \(error)")
+            }
+            XCTAssertTrue(message.contains("ADA_ALLOW_INSECURE"), message)
+        }
+        XCTAssertEqual(
+            try Handshake.endpointURL(
+                URL(string: "http://relay.test/")!, "client", allowInsecure: true).absoluteString,
             "ws://relay.test/client")
         XCTAssertEqual(
-            try Handshake.endpointURL(URL(string: "ws://relay.test/")!, "client").absoluteString,
+            try Handshake.endpointURL(
+                URL(string: "ws://relay.test/")!, "client", allowInsecure: true).absoluteString,
             "ws://relay.test/client")
         XCTAssertEqual(
             try Handshake.endpointURL(URL(string: "https://relay.test/base/")!, "agent").absoluteString,

@@ -143,3 +143,74 @@ func TestRotationLimiterRejectionNotRecorded(t *testing.T) {
 		}
 	}
 }
+
+func TestLoginLimiterBlocksAfterLimit(t *testing.T) {
+	t0 := rotationTestBase()
+	l := newLoginLimiter()
+	const ip = "192.0.2.60"
+
+	for i := 0; i < loginFailLimit; i++ {
+		if l.blocked(ip, t0) {
+			t.Fatalf("第 %d 次失败前不应被限制", i+1)
+		}
+		l.fail(ip, t0)
+	}
+	if !l.blocked(ip, t0) {
+		t.Fatalf("%d 次失败后应被限制", loginFailLimit)
+	}
+	// 其他 IP 不受影响。
+	if l.blocked("192.0.2.61", t0) {
+		t.Fatal("不同 IP 不应被连带限制")
+	}
+}
+
+func TestLoginLimiterWindowExpires(t *testing.T) {
+	t0 := rotationTestBase()
+	l := newLoginLimiter()
+	const ip = "192.0.2.70"
+
+	for i := 0; i < loginFailLimit; i++ {
+		l.fail(ip, t0)
+	}
+	if !l.blocked(ip, t0) {
+		t.Fatal("窗口内应被限制")
+	}
+	// 固定窗口从首次失败起算，窗口外自动解除并删除条目。
+	if l.blocked(ip, t0.Add(loginFailWindow)) {
+		t.Fatal("窗口过期后应解除限制")
+	}
+	if _, ok := l.perIP[ip]; ok {
+		t.Fatal("过期条目应被删除")
+	}
+}
+
+func TestLoginLimiterSuccessResets(t *testing.T) {
+	t0 := rotationTestBase()
+	l := newLoginLimiter()
+	const ip = "192.0.2.80"
+
+	for i := 0; i < loginFailLimit; i++ {
+		l.fail(ip, t0)
+	}
+	if !l.blocked(ip, t0) {
+		t.Fatal("应先处于限制状态")
+	}
+	l.succeed(ip)
+	if l.blocked(ip, t0) {
+		t.Fatal("成功登录应清零失败计数")
+	}
+}
+
+func TestLoginLimiterSweepsExpiredIPs(t *testing.T) {
+	t0 := rotationTestBase()
+	l := newLoginLimiter()
+
+	for i := 0; i < loginPerIPMapLimit+1; i++ {
+		l.perIP[fmt.Sprintf("198.51.100.%d", i)] = &loginRecord{fails: 1, reset: t0}
+	}
+	// 推进到窗口外，再记录一次失败触发清扫。
+	l.fail("203.0.113.9", t0.Add(loginFailWindow))
+	if got := len(l.perIP); got > 2 {
+		t.Fatalf("清扫后条目数 = %d, want <= 2", got)
+	}
+}

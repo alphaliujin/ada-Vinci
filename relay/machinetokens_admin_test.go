@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func startMachineTokenRelay(t *testing.T) *testRelay {
@@ -80,11 +81,19 @@ func TestMachineTokensLifecycle(t *testing.T) {
 		t.Fatalf("列表内容不符: %+v", listed)
 	}
 
+	// 删除前先建立一条使用该动态 token 的 agent 连接，验证删除会撤销既有连接。
+	sess, _ := dialAgent(t, r, "dynamic-host", created.Token)
+
 	// 删除后同一 token 不能再通过存储认证。
 	resp, _ = adminReq(t, r, http.MethodDelete, "/api/machine-tokens/"+created.ID,
 		testAdminToken, nil, "")
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("删除 = %d, want 204", resp.StatusCode)
+	}
+	select {
+	case <-sess.Done():
+	case <-time.After(testTimeout):
+		t.Fatal("删除被控端 token 后既有 agent 连接应被关闭")
 	}
 	store, err := r.srv.machineTokenStore()
 	if err != nil {

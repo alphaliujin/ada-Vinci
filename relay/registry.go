@@ -22,8 +22,11 @@ type machineEntry struct {
 	agentVersion string
 	sess         *proto.Session
 	connID       string // 本条目归属的连接实例；清理时校验归属
+	tokenHash    string // 注册所用 token 的 SHA-256；删除动态 token 时关闭连接
 	remoteAddr   string
 	connectedAt  time.Time
+
+	channels atomic.Int64 // 本机当前桥接通道总数（跨所有 client，限额用）
 
 	lastPongAt    atomic.Int64  // UnixNano；0 = 尚未收到 PONG
 	bytesToAgent  atomic.Uint64 // client → agent 方向字节
@@ -130,6 +133,7 @@ type clientEntry struct {
 	id          string
 	clientType  string // 展示类型：controller | helper（可选，仅仪表盘展示）
 	sess        *proto.Session
+	tokenHash   string // 握手所用 token 的 SHA-256；删除动态 token 时关闭连接
 	remoteAddr  string
 	connectedAt time.Time
 
@@ -274,6 +278,29 @@ func (r *Registry) Client(id string) *clientEntry {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.clients[id]
+}
+
+// SessionsByTokenHash 返回由指定 token 建立的机器/控制端会话。
+// 调用方在锁外关闭这些会话，避免会话清理路径（RemoveMachine/RemoveClient）
+// 与注册表锁相互等待。
+func (r *Registry) SessionsByTokenHash(tokenHash string) []*proto.Session {
+	if tokenHash == "" {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []*proto.Session
+	for _, m := range r.machines {
+		if m.tokenHash == tokenHash {
+			out = append(out, m.sess)
+		}
+	}
+	for _, c := range r.clients {
+		if c.tokenHash == tokenHash {
+			out = append(out, c.sess)
+		}
+	}
+	return out
 }
 
 // Snapshot 返回按名字/ID 排序的两份快照（管理 API 与 SSE 的唯一数据出口）。

@@ -26,13 +26,18 @@ func newOutputDecoder(r io.Reader, encoding string) io.Reader {
 }
 
 // buildCmdline 命令字符串 + MSVCRT 转义的 args 拼接。
-func buildCmdline(command string, args []string) string {
+// cmd.exe 按行解析命令行，args 内的 CR/LF 无法用引号安全表示（可能拆出
+// 额外命令），因此直接拒绝而不是转义。
+func buildCmdline(command string, args []string) (string, error) {
 	parts := make([]string, 0, len(args)+1)
 	parts = append(parts, command)
 	for _, a := range args {
+		if strings.ContainsAny(a, "\r\n") {
+			return "", fmt.Errorf("args 含换行，Windows 命令行无法安全转义")
+		}
 		parts = append(parts, windowsQuote(a))
 	}
-	return strings.Join(parts, " ")
+	return strings.Join(parts, " "), nil
 }
 
 // newShellCommand cmd /d /s /c：/d 跳过 AutoRun 注册表命令，/s 固定引号剥离

@@ -94,6 +94,48 @@ func TestWSTransportRoundtrip(t *testing.T) {
 	}
 }
 
+// TestUpgradeClearsServerTimeouts 升级后清除 http.Server 的读写 deadline：
+// 即使服务器配置了远短于连接寿命的超时，长连接仍能继续收发。
+func TestUpgradeClearsServerTimeouts(t *testing.T) {
+	const timeout = 150 * time.Millisecond
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tr, err := Upgrade(w, r)
+		if err != nil {
+			t.Errorf("Upgrade: %v", err)
+			return
+		}
+		defer tr.Close()
+		b, err := tr.Recv()
+		if err != nil {
+			t.Errorf("Recv: %v", err)
+			return
+		}
+		if err := tr.Send(b); err != nil {
+			t.Errorf("Send: %v", err)
+		}
+	})
+	srv := httptest.NewUnstartedServer(h)
+	srv.Config.ReadTimeout = timeout
+	srv.Config.WriteTimeout = timeout
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	tr := dial(t, wsURL(srv), nil)
+	time.Sleep(3 * timeout)
+
+	frame := proto.Frame{Kind: proto.KindPing}.Encode()
+	if err := tr.Send(frame); err != nil {
+		t.Fatalf("Send after timeout: %v", err)
+	}
+	got, err := tr.Recv()
+	if err != nil {
+		t.Fatalf("Recv after timeout: %v", err)
+	}
+	if !bytes.Equal(got, frame) {
+		t.Fatalf("Recv 字节不一致")
+	}
+}
+
 // TestWSTransportDrainThenEOF 对端先发两条再正常关闭：两条都收到，之后才是 io.EOF（排空优先）。
 func TestWSTransportDrainThenEOF(t *testing.T) {
 	errCh := make(chan error, 1)

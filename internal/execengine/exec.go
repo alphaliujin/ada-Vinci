@@ -129,7 +129,11 @@ func (e *engine) execTool(ctx context.Context, args json.RawMessage) (any, *rpcE
 	default:
 		return nil, &rpcError{Code: -32602, Message: "encoding 必须是 gbk 或 utf8"}
 	}
-	cmd := newShellCommand(buildCmdline(p.Command, p.Args))
+	line, berr := buildCmdline(p.Command, p.Args)
+	if berr != nil {
+		return nil, &rpcError{Code: -32602, Message: berr.Error()}
+	}
+	cmd := newShellCommand(line)
 	cmd.Dir = p.Cwd
 	cmd.Env = os.Environ()
 	for k, v := range p.Env {

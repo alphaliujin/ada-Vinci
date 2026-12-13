@@ -27,6 +27,9 @@ public actor Session {
     private var closed = false
     private var failure: Error?
     private var pendingEvents: [Data] = []
+    /// 无等待者时可缓存的事件上限；正常 client 只有一个消费循环，恶意
+    /// relay 无法用无限 EVENT 撑大内存。
+    private static let maxPendingEvents = 1024
 
     // 每个等待调用持有独立 token：超时或 PONG 只能恢复属于本次调用的等待者，
     // 不会跨调用恢复或丢失 continuation。预期用法仍是单个事件消费循环，
@@ -211,6 +214,9 @@ public actor Session {
                 waiter.timer?.cancel()
                 waiter.continuation.resume(returning: .event(frame.payload))
             } else {
+                guard pendingEvents.count < Self.maxPendingEvents else {
+                    throw ProtocolError.violation("未消费的 EVENT 超过上限")
+                }
                 pendingEvents.append(frame.payload)
             }
         }

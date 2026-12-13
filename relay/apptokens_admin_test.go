@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alpha/ada-vinci/internal/proto"
 	"github.com/alpha/ada-vinci/internal/transport"
@@ -62,6 +64,68 @@ func TestAppTokenModeRejectsStaticClientToken(t *testing.T) {
 func TestAppTokenModeKeepsAgentTokens(t *testing.T) {
 	r := startAppTokenRelay(t)
 	dialAgent(t, r, testMachineName, testMachineToken)
+}
+
+// TestTokenConnectionQuota 单个 token 不能占满全局连接池；释放后名额可复用。
+func TestTokenConnectionQuota(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "app-tokens.json")
+	r := startRelay(t, func(cfg *Config) {
+		cfg.Auth.Mode = AuthModeAppToken
+		cfg.Auth.ClientToken = ""
+		cfg.Auth.AppTokensFile = file
+		cfg.Limits.MaxConnectionsPerToken = 2
+	})
+	token := newAppToken(t, r)
+	first := dialWS(t, r.wsURL+"/client", token)
+	_ = dialWS(t, r.wsURL+"/client", token)
+
+	dial := func() (*transport.WSTransport, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+		defer cancel()
+		return transport.Dial(ctx, r.wsURL+"/client", transport.DialOptions{
+			Header: http.Header{"Authorization": []string{"Bearer " + token}},
+		})
+	}
+	if _, err := dial(); err == nil {
+		t.Fatal("超过 per-token 上限的连接应被拒绝")
+	} else {
+		var he *transport.HandshakeError
+		if !errors.As(err, &he) || he.Status != http.StatusTooManyRequests {
+			t.Fatalf("超限连接错误 = %v, want HTTP 429", err)
+		}
+	}
+
+	first.Close()
+	deadline := time.Now().Add(testTimeout)
+	for {
+		tr, err := dial()
+		if err == nil {
+			t.Cleanup(func() { tr.Close() })
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("释放连接后名额未恢复: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestStaticModeTokenManagementDisabled(t *testing.T) {
+	r := startRelay(t, nil) // 缺省 static 模式
+	resp, body := adminReq(t, r, http.MethodGet, "/api/tokens", testAdminToken, nil, "")
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"disabled":true`) {
+		t.Fatalf("static 列表 = %d %s, want 200 disabled", resp.StatusCode, body)
+	}
+	resp, body = adminReq(t, r, http.MethodPost, "/api/tokens", testAdminToken, nil,
+		`{"label":"x"}`)
+	if resp.StatusCode != http.StatusConflict ||
+		!strings.Contains(string(body), "token_management_disabled") {
+		t.Fatalf("static 创建 = %d %s, want 409", resp.StatusCode, body)
+	}
+	resp, _ = adminReq(t, r, http.MethodDelete, "/api/tokens/x", testAdminToken, nil, "")
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("static 删除 = %d, want 409", resp.StatusCode)
+	}
 }
 
 func TestAdminTokenLifecycle(t *testing.T) {
@@ -132,6 +196,12 @@ func TestAdminTokenLifecycle(t *testing.T) {
 		testAdminToken, nil, "")
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("删除 = %d, want 204", resp.StatusCode)
+	}
+	// 删除必须撤销既有连接，而不只是阻止新连接。
+	select {
+	case <-sess.Done():
+	case <-time.After(testTimeout):
+		t.Fatal("删除 token 后既有控制端连接应被关闭")
 	}
 	resp, _ = adminReq(t, r, http.MethodDelete, "/api/tokens/"+created.ID,
 		testAdminToken, nil, "")

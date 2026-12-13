@@ -31,6 +31,8 @@ var (
 	errNotRegistered  = errors.New("relay: 注册前收到 OPEN")
 	errUnknownMachine = errors.New("relay: 目标机器未注册或离线")
 	errChannelLimit   = errors.New("relay: 连接通道数超限")
+	errAgentChannels  = errors.New("relay: 单机通道数超限")
+	errGlobalChannels = errors.New("relay: 全局通道数超限")
 )
 
 // connState 一条 client 连接的会话级状态（注册后填充 entry）。
@@ -38,6 +40,7 @@ type connState struct {
 	sess       *proto.Session
 	registered atomic.Bool
 	entry      *clientEntry
+	tokenHash  string // 握手所用 token 的 SHA-256；删除 token 时据此关闭既有连接
 
 	// sessMu 串行化 sess 的写入（连接建立，handleWS）与读取（入站 OPEN 处理器
 	// goroutine）。proto.NewSession 返回前即启动读循环，流水线 OPEN 可令读循环
@@ -76,14 +79,27 @@ type Server struct {
 	mailSettings  *mailSettingsStore
 	metrics       hostMetricsSampler
 	rotateLimiter *rotationLimiter
+	rotationCodes *pendingRotationStore
+	loginLimiter  *loginLimiter
 	now           func() time.Time
 
 	conns atomic.Int64 // 当前连接数（全局上限）
+
+	// tokenConns 每 token 连接数：防止单个泄露令牌占满全局连接池。
+	tokenConnsMu sync.Mutex
+	tokenConns   map[string]int
+	// totalChannels 全局桥接通道数（跨所有 agent/client）。
+	totalChannels atomic.Int64
 
 	mu       sync.Mutex
 	sessions map[*proto.Session]struct{}
 	srvWS    *http.Server
 	srvAdmin *http.Server // Task 8 起赋值
+
+	// authed 记录所有已认证连接（含尚未完成 register 的会话），
+	// 删除动态 token 时据此关闭，避免握手期连接绕过撤销。
+	authedMu sync.Mutex
+	authed   map[*proto.Session]string // session → tokenHash
 
 	hub           *eventHub
 	notifyMu      sync.Mutex
@@ -134,11 +150,15 @@ func newServer(cfg *Config, logger *slog.Logger, deps ServerDeps) *Server {
 		admin:         newAdminStore(adminSessionTTL),
 		hub:           newEventHub(),
 		sessions:      map[*proto.Session]struct{}{},
+		authed:        map[*proto.Session]string{},
+		tokenConns:    map[string]int{},
 		adminTokens:   deps.AdminTokens,
 		mail:          deps.Mail,
 		mailSettings:  deps.MailSettings,
 		metrics:       deps.Metrics,
 		rotateLimiter: newRotationLimiter(),
+		rotationCodes: newPendingRotationStore(),
+		loginLimiter:  newLoginLimiter(),
 		now:           deps.Now,
 	}
 	s.sseTick.Store(int64(5 * time.Second))
@@ -155,6 +175,43 @@ func (s *Server) untrackSession(sess *proto.Session) {
 	s.mu.Lock()
 	delete(s.sessions, sess)
 	s.mu.Unlock()
+}
+
+func (s *Server) trackAuthed(tokenHash string, sess *proto.Session) {
+	if tokenHash == "" {
+		return
+	}
+	s.authedMu.Lock()
+	s.authed[sess] = tokenHash
+	s.authedMu.Unlock()
+}
+
+func (s *Server) untrackAuthed(sess *proto.Session) {
+	s.authedMu.Lock()
+	delete(s.authed, sess)
+	s.authedMu.Unlock()
+}
+
+// acquireTokenConn 为 token 占用一个连接配额；超过 per-token 上限返回 false。
+func (s *Server) acquireTokenConn(tokenHash string) bool {
+	s.tokenConnsMu.Lock()
+	defer s.tokenConnsMu.Unlock()
+	if limit := s.cfg.Limits.MaxConnectionsPerToken; limit > 0 &&
+		s.tokenConns[tokenHash] >= limit {
+		return false
+	}
+	s.tokenConns[tokenHash]++
+	return true
+}
+
+func (s *Server) releaseTokenConn(tokenHash string) {
+	s.tokenConnsMu.Lock()
+	if n := s.tokenConns[tokenHash] - 1; n > 0 {
+		s.tokenConns[tokenHash] = n
+	} else {
+		delete(s.tokenConns, tokenHash)
+	}
+	s.tokenConnsMu.Unlock()
 }
 
 // Close 优雅关停：停收新连接、关闭全部会话、等待 HTTP 服务退出。
@@ -191,7 +248,14 @@ func (s *Server) ServeWS(ln net.Listener) error {
 	mux.HandleFunc("GET /agent", s.handleWS(roleAgent))
 	mux.HandleFunc("GET /client", s.handleWS(roleClient))
 	s.registerAdminRoutes(mux, true)
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{
+		Handler:           s.securityHeaders(mux),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 20,
+	}
 	s.mu.Lock()
 	s.srvWS = srv
 	s.mu.Unlock()
@@ -238,9 +302,10 @@ func (s *Server) machineTokenStore() (*hashedTokenStore, error) {
 // classify 按 token 前缀判定角色与归属机器（常量时间比较，§2）。
 // 只接受带前缀的令牌：C- 为控制端，A- 为被控端；其余一律拒绝。
 // A- 先匹配静态 machines（绑定机器名），未命中再查动态存储（不绑定机器名）。
-func (s *Server) classify(token string) (role, machineName string, ok bool) {
+// tokenHash 用于把会话绑定到 token，删除动态 token 时关闭既有连接。
+func (s *Server) classify(token string) (role, machineName, tokenHash string, ok bool) {
 	if token == "" {
-		return "", "", false
+		return "", "", "", false
 	}
 	switch {
 	case strings.HasPrefix(token, appTokenPrefix):
@@ -249,37 +314,37 @@ func (s *Server) classify(token string) (role, machineName string, ok bool) {
 			// 仅接受管理面生成的 app token；静态 client_token 不再生效。
 			store, err := s.tokens()
 			if err != nil {
-				return "", "", false
+				return "", "", "", false
 			}
 			if used, saveErr := store.authenticate(token); used {
 				if saveErr != nil {
 					s.log.Warn("app token 使用记录写入失败", "err", saveErr)
 				}
-				return roleClient, "", true
+				return roleClient, "", hashToken(token), true
 			}
 		default:
 			if constantTimeEqual(token, s.cfg.Auth.ClientToken) {
-				return roleClient, "", true
+				return roleClient, "", hashToken(token), true
 			}
 		}
 	case strings.HasPrefix(token, machineTokenPrefix):
 		for name, tok := range s.cfg.Auth.Machines {
 			if constantTimeEqual(token, tok) {
-				return roleAgent, name, true
+				return roleAgent, name, hashToken(token), true
 			}
 		}
 		store, err := s.machineTokenStore()
 		if err != nil {
-			return "", "", false
+			return "", "", "", false
 		}
 		if used, saveErr := store.authenticate(token); used {
 			if saveErr != nil {
 				s.log.Warn("被控端 token 使用记录写入失败", "err", saveErr)
 			}
-			return roleAgent, "", true
+			return roleAgent, "", hashToken(token), true
 		}
 	}
-	return "", "", false
+	return "", "", "", false
 }
 
 func constantTimeEqual(a, b string) bool {
@@ -290,7 +355,7 @@ func constantTimeEqual(a, b string) bool {
 func (s *Server) handleWS(endpointRole string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		token := bearerToken(r)
-		role, machineName, ok := s.classify(token)
+		role, machineName, tokenHash, ok := s.classify(token)
 		if !ok {
 			http.Error(w, "invalid token", http.StatusUnauthorized)
 			return
@@ -305,6 +370,11 @@ func (s *Server) handleWS(endpointRole string) http.HandlerFunc {
 			return
 		}
 		defer s.conns.Add(-1)
+		if !s.acquireTokenConn(tokenHash) {
+			http.Error(w, "too many connections for token", http.StatusTooManyRequests)
+			return
+		}
+		defer s.releaseTokenConn(tokenHash)
 
 		tr, err := transport.Upgrade(w, r)
 		if err != nil {
@@ -318,7 +388,7 @@ func (s *Server) handleWS(endpointRole string) http.HandlerFunc {
 		var cs *connState
 		if endpointRole == roleClient {
 			sessRole = proto.RoleAcceptor
-			cs = &connState{}
+			cs = &connState{tokenHash: tokenHash}
 		}
 		// client 连接挂桥接处理器（nil handler：底库对入站 OPEN 自动回 CLOSE(0x0003)）。
 		var handler proto.Handler
@@ -336,11 +406,13 @@ func (s *Server) handleWS(endpointRole string) http.HandlerFunc {
 		}
 		s.trackSession(sess)
 		defer s.untrackSession(sess)
+		s.trackAuthed(tokenHash, sess)
+		defer s.untrackAuthed(sess)
 
 		connID := randomID()
 		s.log.Info("连接建立", "role", endpointRole, "remote", remoteAddr, "conn", connID)
 
-		registeredMachine, err := s.awaitRegister(sess, endpointRole, machineName, connID, remoteAddr, cs)
+		registeredMachine, err := s.awaitRegister(sess, endpointRole, machineName, tokenHash, connID, remoteAddr, cs)
 		if err != nil {
 			s.log.Info("注册失败", "role", endpointRole, "remote", remoteAddr, "err", err)
 			return
@@ -376,9 +448,57 @@ func normalizeMachineName(name string) (string, error) {
 	return name, nil
 }
 
+// securityHeaders 为所有 HTTP 响应加基础安全头；HSTS 仅在直连 TLS 时发送。
+func (s *Server) securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Content-Security-Policy",
+			"default-src 'self'; script-src 'self' 'unsafe-inline'; "+
+				"style-src 'self' 'unsafe-inline'; img-src 'self' data:; "+
+				"connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; "+
+				"form-action 'self'")
+		if r.TLS != nil {
+			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// disconnectToken 关闭由指定 token 建立的既有会话；返回关闭数量。
+// 删除动态 token 时调用，确保撤销立即生效而不只是阻止新连接。
+func (s *Server) disconnectToken(tokenHash string) int {
+	s.authedMu.Lock()
+	sessions := make([]*proto.Session, 0, len(s.authed))
+	for sess, hash := range s.authed {
+		if hash == tokenHash {
+			sessions = append(sessions, sess)
+		}
+	}
+	s.authedMu.Unlock()
+	// 注册表查询兜底；已注册会话同时在 authed 中，下面按会话去重。
+	sessions = append(sessions, s.reg.SessionsByTokenHash(tokenHash)...)
+	seen := make(map[*proto.Session]struct{}, len(sessions))
+	closed := 0
+	for _, sess := range sessions {
+		if _, ok := seen[sess]; ok {
+			continue
+		}
+		seen[sess] = struct{}{}
+		sess.Close()
+		closed++
+	}
+	if closed > 0 {
+		s.notifyState()
+	}
+	return closed
+}
+
 // awaitRegister 等待并校验首条 register 事件（§5）。失败路径统一：发 error 事件（尽力）后关闭会话。
 // 返回注册表唯一键（主机名（私网IP）），供断开清理；client 连接返回空串。
-func (s *Server) awaitRegister(sess *proto.Session, role, tokenMachine, connID, remoteAddr string, cs *connState) (string, error) {
+func (s *Server) awaitRegister(sess *proto.Session, role, tokenMachine, tokenHash, connID, remoteAddr string, cs *connState) (string, error) {
 	timer := time.NewTimer(s.cfg.Keepalive.RegisterTimeout.Std())
 	defer timer.Stop()
 
@@ -428,6 +548,7 @@ func (s *Server) awaitRegister(sess *proto.Session, role, tokenMachine, connID, 
 		}
 
 		entry := newMachineEntry(machineName, sess, connID, remoteAddr, ev)
+		entry.tokenHash = tokenHash
 		if old := s.reg.AddMachine(entry); old != nil {
 			// 同一台机器（唯一键相同）重连顶替：新连接获胜，旧连接踢下线
 			// （旧通道全部作废 → client 侧收 0x0001）。同组不同机器互不影响。
@@ -451,6 +572,7 @@ func (s *Server) awaitRegister(sess *proto.Session, role, tokenMachine, connID, 
 
 	entry := newClientEntry(buildClientID(ev.Hostname, ev.PrivateIP), sess, remoteAddr)
 	entry.clientType = strings.TrimSpace(ev.ClientType)
+	entry.tokenHash = tokenHash
 	s.reg.AddClient(entry)
 	cs.entry = entry
 	s.notifyState()
@@ -481,7 +603,7 @@ func (s *Server) sendEvent(sess *proto.Session, v any) {
 
 // randomID 8 字节随机 hex：连接实例标识与会话 token。
 func randomID() string {
-	b := make([]byte, 8)
+	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
 		panic(err) // crypto/rand 故障属系统级，panic 即让进程退出
 	}

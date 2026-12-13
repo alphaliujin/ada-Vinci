@@ -91,3 +91,70 @@ func (l *rotationLimiter) sweepExpiredLocked(now time.Time) {
 		}
 	}
 }
+
+// 管理登录失败限流：每 IP 固定窗口计数，登录成功即清零。
+// 管理 token 本身是高熵随机串，限流只做纵深防御，不参与授权判断；
+// 按 IP 计数可避免全局锁死让匿名者挡住真正的管理员。
+const (
+	loginFailWindow    = 10 * time.Minute
+	loginFailLimit     = 10
+	loginPerIPMapLimit = 1024
+)
+
+type loginLimiter struct {
+	mu    sync.Mutex
+	perIP map[string]*loginRecord
+}
+
+type loginRecord struct {
+	fails int
+	reset time.Time
+}
+
+func newLoginLimiter() *loginLimiter {
+	return &loginLimiter{perIP: make(map[string]*loginRecord)}
+}
+
+// blocked 报告该 IP 是否因失败过多而被暂时拒绝。
+func (l *loginLimiter) blocked(ip string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	rec := l.perIP[ip]
+	if rec == nil {
+		return false
+	}
+	if !now.Before(rec.reset) {
+		delete(l.perIP, ip)
+		return false
+	}
+	return rec.fails >= loginFailLimit
+}
+
+// fail 记录一次失败；窗口从首次失败起算，不给连续尝试无限续期。
+func (l *loginLimiter) fail(ip string, now time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	rec := l.perIP[ip]
+	if rec == nil || !now.Before(rec.reset) {
+		rec = &loginRecord{reset: now.Add(loginFailWindow)}
+		l.perIP[ip] = rec
+	}
+	rec.fails++
+	if len(l.perIP) > loginPerIPMapLimit {
+		l.sweepLocked(now)
+	}
+}
+
+func (l *loginLimiter) succeed(ip string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.perIP, ip)
+}
+
+func (l *loginLimiter) sweepLocked(now time.Time) {
+	for ip, rec := range l.perIP {
+		if !now.Before(rec.reset) {
+			delete(l.perIP, ip)
+		}
+	}
+}

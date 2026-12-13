@@ -83,14 +83,10 @@ func (g *gopsutilCollector) ListProcesses(ctx context.Context) ([]ProcessInfo, e
 	return out, nil
 }
 
-func (g *gopsutilCollector) KillProcess(ctx context.Context, pid int) error {
-	found, err := process.PidExistsWithContext(ctx, int32(pid))
-	if err != nil {
-		return err
-	}
-	if !found {
-		return errProcNotFound
-	}
+func (g *gopsutilCollector) KillProcess(_ context.Context, pid int) error {
+	// 不再先 PidExists 再 Kill：两步之间 PID 可能退出并被复用，反而会误杀
+	// 无关进程。直接 Kill 是原子的；ESRCH/ERROR_INVALID_PARAMETER 由平台层
+	// 映射为 errProcNotFound。
 	return killProcessOS(pid)
 }
 

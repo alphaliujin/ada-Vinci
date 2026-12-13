@@ -196,6 +196,21 @@ func TestRenderLogLineKeepsValidUTF8AtNarrowWidths(t *testing.T) {
 	}
 }
 
+// TestRenderLogLineSanitizesControlChars 远端错误/拨号地址可能带 ESC/BEL；
+// 日志渲染必须替换控制字符，不能在终端执行 OSC/CSI 转义。
+func TestRenderLogLineSanitizesControlChars(t *testing.T) {
+	e := agent.LogEntry{Time: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+		Level: agent.LogInfo, Text: "x\x1b]52;c;evil\x07y\nz"}
+	out := renderLogLine(e, 200)
+	visible := stripSGR(out)
+	if strings.ContainsAny(visible, "\x1b\x07\n\r") {
+		t.Fatalf("渲染结果仍含控制字符: %q", visible)
+	}
+	if !strings.Contains(visible, "x?]52;c;evil?y?z") {
+		t.Fatalf("控制字符未按预期替换: %q", visible)
+	}
+}
+
 func TestModelWindowSizeUpdatesViewport(t *testing.T) {
 	m := newModel(&agent.Config{Name: "box"}, nil, nil, "")
 	m.logs.append(logsWithText(

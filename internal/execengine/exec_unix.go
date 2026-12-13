@@ -14,13 +14,13 @@ import (
 func newOutputDecoder(r io.Reader, encoding string) io.Reader { return r }
 
 // buildCmdline 命令字符串 + 平台转义的 args 拼接。
-func buildCmdline(command string, args []string) string {
+func buildCmdline(command string, args []string) (string, error) {
 	parts := make([]string, 0, len(args)+1)
 	parts = append(parts, command)
 	for _, a := range args {
 		parts = append(parts, shellQuote(a))
 	}
-	return strings.Join(parts, " ")
+	return strings.Join(parts, " "), nil
 }
 
 func newShellCommand(line string) *exec.Cmd {

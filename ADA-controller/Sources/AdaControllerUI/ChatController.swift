@@ -631,6 +631,40 @@ public final class ChatController: ObservableObject {
         if hadSession {
             log(.info, "claude", "会话已停止")
         }
+        // helper-config.json 含 client token 副本：切会话/退出后不再需要，
+        // 立即删除；下次打开会话会重新生成。
+        if invalidateStartup {
+            removeAllSessionConfigs()
+        } else {
+            removeSessionConfigs(for: activeSession?.id)
+        }
+    }
+
+    /// 删除单个会话的 MCP/helper 配置目录（含 client token 副本）。
+    private func removeSessionConfigs(for id: UUID?) {
+        guard let id else { return }
+        let directory = AppPaths.mcpDirectory
+            .appendingPathComponent(id.uuidString.lowercased(), isDirectory: true)
+        guard FileManager.default.fileExists(atPath: directory.path) else { return }
+        do {
+            try FileManager.default.removeItem(at: directory)
+        } catch {
+            log(.warn, "会话", "清理会话配置失败：\(directory.path)：\(error.localizedDescription)")
+        }
+    }
+
+    /// 退出时清理全部会话配置目录，避免历史 helper 配置长期残留 token 副本。
+    private func removeAllSessionConfigs() {
+        let directory = AppPaths.mcpDirectory
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: nil) else { return }
+        for entry in entries {
+            do {
+                try FileManager.default.removeItem(at: entry)
+            } catch {
+                log(.warn, "会话", "清理会话配置失败：\(entry.path)：\(error.localizedDescription)")
+            }
+        }
     }
 
     /// 删除会话前的同步准备。

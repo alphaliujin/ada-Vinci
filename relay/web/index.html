@@ -146,6 +146,8 @@ label { display: flex; flex-direction: column; gap: 4px; font-size: 14px; color:
 #login .err { color: var(--color-error); font-size: 12px; line-height: 20px; min-height: 20px; }
 #login .hint { color: var(--font-secondary); font-size: 12px; line-height: 20px; min-height: 20px; }
 #login .btn-secondary { height: auto; min-height: 32px; padding: 8px 16px; }
+#login #rotateConfirm { display: grid; gap: 8px; }
+#login #rotateNewToken { font-family: ui-monospace, monospace; }
 
 @media (max-width: 720px) {
   .topnav { flex-wrap: wrap; height: auto; min-height: 48px; padding: 8px 0 0; }
@@ -292,7 +294,12 @@ label { display: flex; flex-direction: column; gap: 4px; font-size: 14px; color:
   <input id="token" type="password" placeholder="admin token" autocomplete="current-password" required>
   <div class="err" id="loginErr"></div>
   <button class="btn-primary" type="submit">登录</button>
-  <button class="btn-secondary" type="button" id="rotateToken">生成新 token 并发送到邮箱</button>
+  <button class="btn-secondary" type="button" id="rotateToken">发送轮换确认码到邮箱</button>
+  <div id="rotateConfirm" style="display:none">
+    <input id="rotateCode" type="text" placeholder="邮件确认码" autocomplete="one-time-code">
+    <button class="btn-secondary" type="button" id="rotateConfirmBtn">确认轮换</button>
+  </div>
+  <input id="rotateNewToken" type="text" readonly style="display:none" autocomplete="off" aria-label="新的管理员 token">
   <div class="hint" id="rotateHint"></div>
 </form></div>
 <script>
@@ -442,8 +449,13 @@ async function loadTokens(cfg) {
   }
   if (!resp.ok) { $(cfg.limitId).textContent = "加载失败，请刷新"; return; }
   const data = await resp.json();
+  if (data.disabled) {
+    $(cfg.limitId).textContent = data.message || "当前认证模式不支持令牌管理";
+    $(cfg.createId).disabled = true;
+    $(cfg.listId).innerHTML = "";
+    return;
+  }
   $(cfg.limitId).textContent = "";
-  $(cfg.createId).disabled = false;
   renderTokens(cfg, data.tokens || [], data.limit || 100);
 }
 
@@ -704,15 +716,19 @@ $("mailTest").addEventListener("click", async () => {
 });
 
 $("rotateToken").addEventListener("click", async () => {
-  if (!confirm("当前 admin token 将立即失效，新 token 会发送到预设邮箱。继续？")) return;
+  if (!confirm("将向预设邮箱发送一次性确认码；确认前当前 admin token 仍然有效。继续？")) return;
   const btn = $("rotateToken");
   const hint = $("rotateHint");
+  const out = $("rotateNewToken");
   btn.disabled = true;
   hint.textContent = "";
+  out.value = "";
+  out.style.display = "none";
   try {
     const resp = await fetch("/api/admin-token/rotate", { method: "POST" });
-    if (resp.status === 204) {
-      hint.textContent = "已发送到预设邮箱，请查收；旧 token 已失效";
+    if (resp.status === 202) {
+      $("rotateConfirm").style.display = "grid";
+      hint.textContent = "确认码已发送到预设邮箱，请在 10 分钟内输入";
     } else if (resp.status === 429) {
       const n = parseInt(resp.headers.get("Retry-After"), 10);
       hint.textContent = "请 " + (isNaN(n) ? 1 : n) + " 秒后再试";
@@ -723,6 +739,50 @@ $("rotateToken").addEventListener("click", async () => {
     }
   } catch {
     hint.textContent = "发送失败，请稍后再试";
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("rotateCode").addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter") {
+    ev.preventDefault();
+    $("rotateConfirmBtn").click();
+  }
+});
+
+$("rotateConfirmBtn").addEventListener("click", async () => {
+  const btn = $("rotateConfirmBtn");
+  const hint = $("rotateHint");
+  const code = $("rotateCode").value.trim();
+  if (!code) {
+    hint.textContent = "请输入邮件中的确认码";
+    return;
+  }
+  btn.disabled = true;
+  hint.textContent = "";
+  try {
+    const resp = await fetch("/api/admin-token/rotate/confirm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code }),
+    });
+    if (resp.status === 200) {
+      const data = await resp.json();
+      const out = $("rotateNewToken");
+      out.value = data.token || "";
+      out.style.display = "block";
+      out.select();
+      $("rotateCode").value = "";
+      $("rotateConfirm").style.display = "none";
+      hint.textContent = "轮换成功，请立即保存新 token；旧 token 与登录会话已失效";
+    } else if (resp.status === 400) {
+      hint.textContent = "确认码无效或已过期";
+    } else {
+      hint.textContent = "确认失败，请稍后再试";
+    }
+  } catch {
+    hint.textContent = "确认失败，请稍后再试";
   } finally {
     btn.disabled = false;
   }

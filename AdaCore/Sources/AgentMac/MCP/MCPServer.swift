@@ -9,6 +9,8 @@ public actor MCPServer {
     private var inFlight: [String: Task<Void, Never>] = [:]
     private var waiter: CheckedContinuation<RPCRequest?, Never>?
     private var inputEnded = false
+    /// 待办请求上限：读端不能无限缓存 tools/call，避免恶意/异常对端撑内存。
+    private static let maxPendingRequests = 64
 
     public init(channel: Channel, registry: ToolRegistry, lineLimit: Int = maxLineBytes) {
         self.channel = channel
@@ -64,6 +66,9 @@ public actor MCPServer {
             if let waiter {
                 self.waiter = nil
                 waiter.resume(returning: req)
+            } else if requests.count >= Self.maxPendingRequests {
+                await writer.sendObject(["jsonrpc": "2.0", "id": req.id ?? NSNull(),
+                                         "error": ["code": -32603, "message": "请求队列已满"]])
             } else {
                 requests.append(req)
             }
@@ -125,6 +130,8 @@ public actor MCPServer {
             }
             inFlight[req.idKey] = task
             await task.value
+            // 任务自身也会清理；这里再删一次，防止极快任务在赋值前完成留下陈旧条目。
+            inFlight.removeValue(forKey: req.idKey)
         default:
             await sendError(req, RPCError(code: -32601, message: "未知方法 \(req.method)"))
         }

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +23,10 @@ import (
 const (
 	tokenFileVersion = 1
 	tokenHexLen      = 64 // 32 字节随机数的十六进制长度
+
+	// tokenUsePersistInterval 使用记录的落盘节流：每个成功握手都 fsync 会
+	// 把认证变成磁盘写放大；last_used/use_count 允许最多滞后一个间隔。
+	tokenUsePersistInterval = time.Minute
 )
 
 var errTokenLimit = errors.New("token 数量已达上限")
@@ -49,15 +54,26 @@ type hashedTokenStore struct {
 	kind   string // 用于错误信息，例如 "app token"
 	prefix string // token 明文前缀，例如 "C-"
 	tokens []tokenEntry
+
+	lastPersist time.Time // 上次使用记录落盘时间；节流 fsync
 }
 
 // loadHashedTokenStore 读取存储文件；文件不存在时返回空存储。
 func loadHashedTokenStore(path string, max int, kind, prefix string) (*hashedTokenStore, error) {
 	store := &hashedTokenStore{path: path, max: max, kind: kind, prefix: prefix}
-	raw, err := os.ReadFile(path)
+	st, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return store, nil
 	}
+	if err != nil {
+		return nil, fmt.Errorf("读取 %s 文件 %s: %w", kind, path, err)
+	}
+	// 文件含令牌摘要，仍应限制为 0600（Windows 无 POSIX 权限位）。
+	if runtime.GOOS != "windows" && st.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("%s 文件 %s 权限过宽（%04o）：请执行 chmod 600 %s",
+			kind, path, st.Mode().Perm(), path)
+	}
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("读取 %s 文件 %s: %w", kind, path, err)
 	}
@@ -137,7 +153,14 @@ func (s *hashedTokenStore) authenticate(token string) (bool, error) {
 		now := time.Now().UTC()
 		s.tokens[i].LastUsedAt = &now
 		s.tokens[i].UseCount++
-		return true, s.saveLocked()
+		if now.Sub(s.lastPersist) < tokenUsePersistInterval {
+			return true, nil
+		}
+		if err := s.saveLocked(); err != nil {
+			return true, err
+		}
+		s.lastPersist = now
+		return true, nil
 	}
 	return false, nil
 }
@@ -169,6 +192,13 @@ func (s *hashedTokenStore) list() []tokenEntry {
 
 // delete 按 id 删除；返回是否命中。
 func (s *hashedTokenStore) delete(id string) (bool, error) {
+	_, deleted, err := s.deleteEntry(id)
+	return deleted, err
+}
+
+// deleteEntry 按 id 删除并返回被删除的记录（含 hash）；删除动态 token 的
+// 管理接口据此关闭既有连接。未命中返回零值与 false。
+func (s *hashedTokenStore) deleteEntry(id string) (tokenEntry, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	index := -1
@@ -179,15 +209,16 @@ func (s *hashedTokenStore) delete(id string) (bool, error) {
 		}
 	}
 	if index < 0 {
-		return false, nil
+		return tokenEntry{}, false, nil
 	}
+	entry := s.tokens[index]
 	previous := s.tokens
 	s.tokens = append(append([]tokenEntry{}, s.tokens[:index]...), s.tokens[index+1:]...)
 	if err := s.saveLocked(); err != nil {
 		s.tokens = previous
-		return false, err
+		return tokenEntry{}, false, err
 	}
-	return true, nil
+	return entry, true, nil
 }
 
 // count 返回当前记录数。

@@ -103,7 +103,7 @@ auth:
 		{"machine token 缺少 A- 前缀", strings.Replace(validAutocertYAML,
 			"A-machine-token-0123456789abcdef", "machine-token-0123456789abcdef", 1), "auth.machines"},
 		{"machines 为空", `
-listen: ":443"
+listen: "127.0.0.1:443"
 tls: {mode: off}
 auth:
   client_token: "C-client-token-0123456789abcdef"
@@ -140,6 +140,29 @@ func TestLoadConfigRejectsGroupReadableTokens(t *testing.T) {
 	_, err := LoadConfig(p)
 	if err == nil || !strings.Contains(err.Error(), "chmod 600") {
 		t.Fatalf("0644 配置应被拒绝并提示 chmod 600，实际: %v", err)
+	}
+}
+
+func TestConfigPlaintextTransportPolicy(t *testing.T) {
+	const base = `
+listen: "0.0.0.0:443"
+tls: {mode: off}
+auth:
+  client_token: "C-client-token-0123456789abcdef"
+  admin_token: "admin-token-0123456789abcdef"
+  machines: {web: "A-machine-token-0123456789abcdef"}
+`
+	t.Setenv("ADA_ALLOW_INSECURE", "")
+	if _, err := LoadConfig(writeCfg(t, base)); err == nil || !strings.Contains(err.Error(), "ADA_ALLOW_INSECURE") {
+		t.Fatalf("非回环明文监听应被拒绝并提示 ADA_ALLOW_INSECURE，实际: %v", err)
+	}
+	loopback := strings.Replace(base, `"0.0.0.0:443"`, `"[::1]:443"`, 1)
+	if _, err := LoadConfig(writeCfg(t, loopback)); err != nil {
+		t.Fatalf("回环明文监听应通过: %v", err)
+	}
+	t.Setenv("ADA_ALLOW_INSECURE", "1")
+	if _, err := LoadConfig(writeCfg(t, base)); err != nil {
+		t.Fatalf("ADA_ALLOW_INSECURE=1 应放行非回环明文监听: %v", err)
 	}
 }
 
@@ -336,5 +359,59 @@ log: {level: info}
 	}
 	if _, err := LoadConfig(writeCfg(t, strings.Replace(base, `machine_tokens_file: "/tmp/shared.json"`, `machine_tokens_file: "/tmp/other.json"`, 1))); err != nil {
 		t.Fatalf("不同路径应通过: %v", err)
+	}
+}
+
+func TestConfigRejectsPlaceholderTokens(t *testing.T) {
+	const base = `
+listen: "127.0.0.1:0"
+admin_listen: "127.0.0.1:8080"
+tls: {mode: off}
+auth:
+  mode: static
+  client_token: "C-0123456789abcdef0123456789abcdef"
+  admin_token: "0123456789abcdef0123456789abcdef"
+  machines: {}
+limits: {max_connections: 1, max_channels_per_conn: 1}
+keepalive: {interval: 1s, timeout: 1s, register_timeout: 1s}
+log: {level: info}
+`
+	const clientPlaceholder = "C-REPLACE_openssl_rand_hex_32"
+	tests := []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{
+			"client placeholder",
+			strings.Replace(base, `C-0123456789abcdef0123456789abcdef`, clientPlaceholder, 1),
+			"client_token 含示例占位符",
+		},
+		{
+			"admin placeholder",
+			strings.Replace(base,
+				`admin_token: "0123456789abcdef0123456789abcdef"`,
+				`admin_token: "REPLACE_openssl_rand_hex_32"`, 1),
+			"admin_token 含示例占位符",
+		},
+		{
+			"machine placeholder",
+			strings.Replace(base, "machines: {}", `machines:
+    web: "A-REPLACE_openssl_rand_hex_32"`, 1),
+			"auth.machines[web] token 含示例占位符",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := LoadConfig(writeCfg(t, tt.yaml)); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("期望错误含 %q，实际: %v", tt.want, err)
+			}
+		})
+	}
+}
+
+func TestAdminTokenFileRejectsPlaceholder(t *testing.T) {
+	if err := validateAdminToken("REPLACE_openssl_rand_hex_32"); err == nil {
+		t.Fatal("admin token 占位符应被拒绝")
 	}
 }

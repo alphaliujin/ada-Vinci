@@ -21,6 +21,17 @@ func TestShellQuote(t *testing.T) {
 	}
 }
 
+func TestWindowsQuoteQuotesNewlines(t *testing.T) {
+	// CR/LF 由 buildCmdline 在 Windows 上直接拒绝；这里钉死 quote 本身也会
+	// 加引号，避免未来有人只删掉拒绝逻辑后裸传换行。
+	for _, in := range []string{"a\nb", "a\rb"} {
+		got := windowsQuote(in)
+		if len(got) < 2 || got[0] != '"' || got[len(got)-1] != '"' {
+			t.Fatalf("windowsQuote(%q)=%q，应加双引号", in, got)
+		}
+	}
+}
+
 func TestWindowsQuote(t *testing.T) {
 	// MSVCRT 规则：空、含空格/制表/引号、或尾部 \ 时加引号；引号前反斜杠翻倍、
 	// 引号以 \" 转义；尾部 \ 翻倍；其余反斜杠原样。Task 8 的引号翻倍（""）

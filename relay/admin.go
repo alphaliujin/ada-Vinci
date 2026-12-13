@@ -8,7 +8,9 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -73,11 +75,77 @@ func (a *adminStore) clearAll() {
 	a.mu.Unlock()
 }
 
-// writeJSON 统一 JSON 响应。
+// writeJSON 统一 JSON 响应；管理面响应可能含令牌明文，禁止缓存。
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// requestIsHTTPS 判断请求是否经 TLS 到达；反代终止 TLS 时信任 X-Forwarded-Proto
+// 仅用于把 cookie 标记为 Secure（误判只会更严格，不会放宽）。
+func requestIsHTTPS(r *http.Request) bool {
+	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+}
+
+// crossSiteRequest 识别浏览器跨站/同站跨源请求：Sec-Fetch-Site 优先（反代无关），
+// 缺失时回退 Origin 与 Host 比较。非浏览器客户端（无这些头）不受影响。
+func crossSiteRequest(r *http.Request) bool {
+	switch strings.ToLower(r.Header.Get("Sec-Fetch-Site")) {
+	case "", "same-origin", "none":
+	default:
+		return true
+	}
+	if origin := r.Header.Get("Origin"); origin != "" {
+		u, err := url.Parse(origin)
+		if err != nil || !strings.EqualFold(u.Host, r.Host) {
+			return true
+		}
+	}
+	return false
+}
+
+// rejectCrossSite 对跨站状态变更请求回 403；返回 true 表示已拒绝。
+func rejectCrossSite(w http.ResponseWriter, r *http.Request) bool {
+	if !crossSiteRequest(r) {
+		return false
+	}
+	writeJSON(w, http.StatusForbidden, map[string]string{"error": "cross-site request rejected"})
+	return true
+}
+
+// ensureJSON 对携带 Content-Type 的 JSON API 请求要求 application/json；
+// 空 Content-Type 保持兼容（测试/命令行客户端），跨站简单请求的 text/plain
+// 会被拒绝，从而无法绕过预检。
+func ensureJSON(w http.ResponseWriter, r *http.Request) bool {
+	ct := strings.TrimSpace(r.Header.Get("Content-Type"))
+	if ct == "" || strings.HasPrefix(strings.ToLower(ct), "application/json") {
+		return false
+	}
+	writeJSON(w, http.StatusUnsupportedMediaType,
+		map[string]string{"error": "content-type must be application/json"})
+	return true
+}
+
+// protectState 包装状态变更 handler：先拒绝跨站请求。
+func (s *Server) protectState(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if rejectCrossSite(w, r) {
+			return
+		}
+		next(w, r)
+	}
+}
+
+// protectJSON 在 protectState 基础上要求 JSON Content-Type。
+func (s *Server) protectJSON(next http.HandlerFunc) http.HandlerFunc {
+	return s.protectState(func(w http.ResponseWriter, r *http.Request) {
+		if ensureJSON(w, r) {
+			return
+		}
+		next(w, r)
+	})
 }
 
 // adminAuth 管理面鉴权：Bearer admin token（常量时间）或登录 cookie。
@@ -97,6 +165,11 @@ func (s *Server) adminAuth(next http.HandlerFunc) http.HandlerFunc {
 
 // handleLogin 校验管理 token 并建立 cookie 会话。
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	ip := clientIP(r)
+	if s.loginLimiter.blocked(ip, s.now()) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many login attempts"})
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1024)
 	var req struct {
 		Token string `json:"token"`
@@ -106,16 +179,27 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !constantTimeEqual(req.Token, s.adminTokens.current()) {
+		s.loginLimiter.fail(ip, s.now())
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid token"})
 		return
 	}
+	id := s.admin.create()
+	// 会话创建后再复核一次当前 token：轮换可能恰好在两次读取之间完成，
+	// 此时 clearAll 可能已先于本次 create，必须撤销刚创建的会话。
+	if !constantTimeEqual(req.Token, s.adminTokens.current()) {
+		s.admin.remove(id)
+		s.loginLimiter.fail(ip, s.now())
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid token"})
+		return
+	}
+	s.loginLimiter.succeed(ip)
 	http.SetCookie(w, &http.Cookie{
 		Name:     adminCookieName,
-		Value:    s.admin.create(),
+		Value:    id,
 		Path:     "/",
 		MaxAge:   int(s.admin.ttl / time.Second),
 		HttpOnly: true,
-		Secure:   r.TLS != nil,
+		Secure:   requestIsHTTPS(r),
 		SameSite: http.SameSiteLaxMode,
 	})
 	w.WriteHeader(http.StatusNoContent)
@@ -128,7 +212,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name: adminCookieName, Value: "", Path: "/", MaxAge: -1,
-		HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode,
+		HttpOnly: true, Secure: requestIsHTTPS(r), SameSite: http.SameSiteLaxMode,
 	})
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -142,15 +226,16 @@ func clientIP(r *http.Request) string {
 	return host
 }
 
-// adminTokenMailBody 构造轮换通知邮件正文；token 只出现在正文中。
-func adminTokenMailBody(token string, now time.Time, ip string) string {
-	return fmt.Sprintf("你的 ada-relay 管理员令牌：\n\n%s\n\n生成时间：%s\n来源 IP：%s\n\n此令牌已替换旧令牌，旧令牌立即失效。请勿转发此邮件。\n",
-		token, now.Format(time.RFC3339), ip)
+// adminTokenRotationMailBody 构造轮换确认邮件正文；确认码只出现在正文中。
+func adminTokenRotationMailBody(code string, now time.Time, ip string) string {
+	return fmt.Sprintf("有人请求轮换 ada-relay 管理员令牌。\n\n确认码（%s 内有效，仅可使用一次）：\n\n%s\n\n请在 relay 仪表盘的登录窗口输入确认码并点击「确认轮换」。确认成功后页面会显示新的管理员令牌。\n\n如果这不是你发起的请求，请忽略本邮件：当前管理员令牌不会被替换。\n\n请求时间：%s\n来源 IP：%s\n",
+		rotationCodeTTL, code, now.Format(time.RFC3339), ip)
 }
 
-// handleAdminTokenRotate 匿名轮换 admin token（邮件找回）：
-// 限流 → 邮件未配置 503 → 生成新 token → 发信 → 落盘并替换内存 → 清空会话 → 204。
-// 发信或落盘失败时旧 token 保持有效；日志与响应体绝不包含 token。
+// handleAdminTokenRotate 匿名发起 admin token 轮换（邮件找回）第一步：
+// 限流 → 邮件未配置 503 → 生成新 token 与确认码 → 发信 → 202。
+// 此步不改变当前 token；只有确认码经第二步确认后才落盘替换，匿名请求无法
+// 直接使现有管理员令牌失效。
 func (s *Server) handleAdminTokenRotate(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
 	now := s.now()
@@ -196,24 +281,58 @@ func (s *Server) handleAdminTokenRotate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	code, err := s.rotationCodes.create(token, now)
+	if err != nil {
+		s.log.Error("admin token 轮换", "ip", ip, "ok", false, "reason", "code", "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "confirmation generation failed"})
+		return
+	}
+
 	// 独立 context 限制发信时长（与 SMTP 整体预算一致），不随客户端断开取消。
 	ctx, cancel := context.WithTimeout(context.Background(), mailTotalTimeout)
 	defer cancel()
-	if err := sender.send(ctx, from, to, "ada-relay 管理员令牌", adminTokenMailBody(token, now, ip)); err != nil {
+	if err := sender.send(ctx, from, to, "ada-relay 管理员令牌轮换", adminTokenRotationMailBody(code, now, ip)); err != nil {
+		s.rotationCodes.clear()
 		s.log.Warn("admin token 轮换", "ip", ip, "ok", false, "reason", "smtp", "err", err)
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "mail send failed"})
 		return
 	}
 
+	s.log.Info("admin token 轮换", "ip", ip, "ok", true, "stage", "confirmation_sent")
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "confirmation_sent"})
+}
+
+// handleAdminTokenRotateConfirm 轮换第二步：校验邮件确认码并落盘替换 token。
+// 确认成功前旧 token 一直有效；响应体仅在此时返回一次新 token，服务端不记录。
+func (s *Server) handleAdminTokenRotateConfirm(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	var req struct {
+		Code string `json:"code"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
+		return
+	}
+	code := strings.TrimSpace(req.Code)
+	if code == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "code required"})
+		return
+	}
+	token, ok := s.rotationCodes.take(code, s.now())
+	if !ok {
+		s.log.Info("admin token 轮换确认", "ip", clientIP(r), "ok", false, "reason", "invalid_code")
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid or expired code"})
+		return
+	}
 	if err := s.adminTokens.rotate(token); err != nil {
-		s.log.Error("admin token 轮换", "ip", ip, "ok", false, "reason", "persist", "err", err)
+		s.log.Error("admin token 轮换确认", "ip", clientIP(r), "ok", false, "reason", "persist", "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "persist failed"})
 		return
 	}
-
+	s.rotationCodes.clear()
 	s.admin.clearAll()
-	s.log.Info("admin token 轮换", "ip", ip, "ok", true)
-	w.WriteHeader(http.StatusNoContent)
+	s.log.Info("admin token 轮换确认", "ip", clientIP(r), "ok", true)
+	writeJSON(w, http.StatusOK, map[string]string{"token": token})
 }
 
 // handleMailSettingsGet 返回完整邮件配置摘要（不含密码）；settings 缺失时 503。
@@ -318,8 +437,8 @@ func (s *Server) handleKick(w http.ResponseWriter, r *http.Request) {
 // registerAdminRoutes 注册管理路由；readOnly 时不挂 kick（公网监听用）。
 func (s *Server) registerAdminRoutes(mux *http.ServeMux, readOnly bool) {
 	mux.HandleFunc("GET /{$}", s.handleDashboard)
-	mux.HandleFunc("POST /api/login", s.handleLogin)
-	mux.HandleFunc("POST /api/logout", s.handleLogout)
+	mux.HandleFunc("POST /api/login", s.protectJSON(s.handleLogin))
+	mux.HandleFunc("POST /api/logout", s.protectState(s.handleLogout))
 	mux.HandleFunc("GET /api/machines", s.adminAuth(s.handleMachines))
 	mux.HandleFunc("GET /api/host-metrics", s.adminAuth(s.handleHostMetrics))
 	mux.HandleFunc("GET /api/clients", s.adminAuth(s.handleClients))
@@ -327,24 +446,32 @@ func (s *Server) registerAdminRoutes(mux *http.ServeMux, readOnly bool) {
 	// 控制端自动发现：只读、控制端令牌鉴权（本地与公网都开放）。
 	mux.HandleFunc("GET /api/discovery/machines", s.handleDiscoveryMachines)
 	if !readOnly {
-		mux.HandleFunc("POST /api/machines/{name}/kick", s.adminAuth(s.handleKick))
+		mux.HandleFunc("POST /api/machines/{name}/kick",
+			s.protectState(s.adminAuth(s.handleKick)))
 	}
 	// 令牌管理在公网只读仪表盘也开放（仍须 admin token/login）；公网无踢人。
 	mux.HandleFunc("GET /api/tokens", s.adminAuth(s.handleTokensList))
-	mux.HandleFunc("POST /api/tokens", s.adminAuth(s.handleTokenCreate))
-	mux.HandleFunc("DELETE /api/tokens/{id}", s.adminAuth(s.handleTokenDelete))
+	mux.HandleFunc("POST /api/tokens", s.protectJSON(s.adminAuth(s.handleTokenCreate)))
+	mux.HandleFunc("DELETE /api/tokens/{id}", s.protectState(s.adminAuth(s.handleTokenDelete)))
 	// 被控端令牌管理：与 app token 同构，公网只读仪表盘也可管理（仍须 admin 鉴权）。
 	mux.HandleFunc("GET /api/machine-tokens", s.adminAuth(s.handleMachineTokensList))
-	mux.HandleFunc("POST /api/machine-tokens", s.adminAuth(s.handleMachineTokensCreate))
-	mux.HandleFunc("DELETE /api/machine-tokens/{id}", s.adminAuth(s.handleMachineTokensDelete))
-	// admin token 轮换匿名可用（找回流程在登录之前），安全边界由限流与邮件交付承担。
-	mux.HandleFunc("POST /api/admin-token/rotate", s.handleAdminTokenRotate)
+	mux.HandleFunc("POST /api/machine-tokens",
+		s.protectJSON(s.adminAuth(s.handleMachineTokensCreate)))
+	mux.HandleFunc("DELETE /api/machine-tokens/{id}",
+		s.protectState(s.adminAuth(s.handleMachineTokensDelete)))
+	// admin token 轮换匿名可用（找回流程在登录之前）：第一步只发送确认码，
+	// 第二步凭确认码才替换 token，匿名请求无法直接使现有令牌失效。
+	// 两步都拒绝跨站请求，避免任意网页驱动访客浏览器触发。
+	mux.HandleFunc("POST /api/admin-token/rotate", s.protectState(s.handleAdminTokenRotate))
+	mux.HandleFunc("POST /api/admin-token/rotate/confirm",
+		s.protectJSON(s.handleAdminTokenRotateConfirm))
 	// 完整 SMTP 配置（主机/端口/账号/密码）与发件/收件地址只允许已鉴权的 admin
 	// 修改；轮换请求方不能指定地址。
 	mux.HandleFunc("GET /api/mail-settings", s.adminAuth(s.handleMailSettingsGet))
-	mux.HandleFunc("PUT /api/mail-settings", s.adminAuth(s.handleMailSettingsPut))
+	mux.HandleFunc("PUT /api/mail-settings", s.protectJSON(s.adminAuth(s.handleMailSettingsPut)))
 	// 测试发送只允许 admin 触发，收件地址固定为已保存的 to。
-	mux.HandleFunc("POST /api/mail-settings/test", s.adminAuth(s.handleMailSettingsTest))
+	mux.HandleFunc("POST /api/mail-settings/test",
+		s.protectState(s.adminAuth(s.handleMailSettingsTest)))
 }
 
 // AdminHandler 本机管理面路由（全量，含 kick）。
@@ -356,7 +483,14 @@ func (s *Server) AdminHandler() http.Handler {
 
 // ServeAdmin 在 ln 上服务管理面（生产绑 127.0.0.1，配置可改）。阻塞直到监听器关闭。
 func (s *Server) ServeAdmin(ln net.Listener) error {
-	srv := &http.Server{Handler: s.AdminHandler(), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{
+		Handler:           s.securityHeaders(s.AdminHandler()),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 20,
+	}
 	s.mu.Lock()
 	s.srvAdmin = srv
 	s.mu.Unlock()

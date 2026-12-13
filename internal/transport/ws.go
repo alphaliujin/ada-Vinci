@@ -44,6 +44,12 @@ type WSTransport struct {
 // Upgrade 将已通过认证的 HTTP 升级请求转为 WSTransport（服务端）。
 // 认证必须在调用本函数之前完成；调用后不得再写 w。
 func Upgrade(w http.ResponseWriter, r *http.Request) (*WSTransport, error) {
+	// WebSocket 是长连接：清除 http.Server 为升级请求设置的读写 deadline，
+	// 之后由应用层 Keepalive 管理存活；否则 ReadTimeout/WriteTimeout 会在
+	// 升级后继续生效并误杀正常连接。
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Time{})
+	_ = rc.SetWriteDeadline(time.Time{})
 	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		// 保留默认 Origin 校验（非浏览器客户端无 Origin 头，不受影响）；
 		// 关闭压缩：一条消息 = 一帧，不做多余变换。

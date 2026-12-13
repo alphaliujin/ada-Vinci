@@ -154,6 +154,44 @@ func TestLoadConfigRejectsInvalidRelayURL(t *testing.T) {
 	}
 }
 
+func TestLoadConfigPlaintextRelayPolicy(t *testing.T) {
+	t.Run("远程明文拒绝", func(t *testing.T) {
+		for _, url := range []string{
+			"http://relay.example.com",
+			"ws://relay.example.com:8080",
+			"http://10.0.0.8:8080",
+		} {
+			dir := t.TempDir()
+			writeCfg(t, dir, `{"relayURL":"`+url+`","token":"t"}`)
+			if _, err := LoadConfig(dir, "agent-win", Overrides{}); err == nil ||
+				!strings.Contains(err.Error(), "明文") {
+				t.Fatalf("%s 应因明文非回环被拒绝，得到 %v", url, err)
+			}
+		}
+	})
+	t.Run("回环明文允许", func(t *testing.T) {
+		for _, url := range []string{
+			"http://127.0.0.1:8080",
+			"ws://localhost:8080",
+			"http://[::1]:8080",
+		} {
+			dir := t.TempDir()
+			writeCfg(t, dir, `{"relayURL":"`+url+`","token":"t"}`)
+			if _, err := LoadConfig(dir, "agent-win", Overrides{}); err != nil {
+				t.Fatalf("%s 应允许回环明文，得到 %v", url, err)
+			}
+		}
+	})
+	t.Run("显式覆盖", func(t *testing.T) {
+		t.Setenv("ADA_ALLOW_INSECURE", "1")
+		dir := t.TempDir()
+		writeCfg(t, dir, `{"relayURL":"http://relay.example.com","token":"t"}`)
+		if _, err := LoadConfig(dir, "agent-win", Overrides{}); err != nil {
+			t.Fatalf("ADA_ALLOW_INSECURE=1 应允许远程明文，得到 %v", err)
+		}
+	})
+}
+
 func TestLoadConfigOverrideRelayMustBeValid(t *testing.T) {
 	dir := t.TempDir()
 	writeCfg(t, dir, `{"relayURL":"https://r.example.com","token":"t"}`)

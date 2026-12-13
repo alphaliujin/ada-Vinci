@@ -16,6 +16,9 @@ public actor LocalMCPServer {
     private let maxPendingRequests = 64
 
     private let router: MachineRouting
+    /// 本地配置中的机器允许清单；nil 表示未配置（保持旧行为），
+    /// 非 nil 时 tools/call 只能访问清单内的机器。
+    private let allowedMachines: Set<String>?
     private let write: @Sendable (Data) async throws -> Void
     private var inFlight: [String: Task<Void, Never>] = [:]
     private var requestMachines: [String: String] = [:]
@@ -42,8 +45,10 @@ public actor LocalMCPServer {
     private var progressContinuation: AsyncStream<[String: Any]>.Continuation?
 
     public init(router: MachineRouting,
+                allowedMachines: Set<String>? = nil,
                 write: @escaping @Sendable (Data) async throws -> Void) {
         self.router = router
+        self.allowedMachines = allowedMachines
         self.write = write
     }
 
@@ -64,7 +69,13 @@ public actor LocalMCPServer {
         }
         while true {
             let line: Data?
-            do { line = try await readLine() } catch { break }
+            do { line = try await readLine() }
+            catch UnixSocketError.lineTooLong {
+                // 超长请求回 JSON-RPC 错误后结束会话；静默断连会让调用方
+                // 只看到 EOF，无法区分「参数过大」与网络故障。
+                await sendError(id: NSNull(), code: -32603, message: "请求超过单行上限")
+                break
+            } catch { break }
             guard let line else { break }
             guard let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
                   object["jsonrpc"] as? String == "2.0",
@@ -153,6 +164,11 @@ public actor LocalMCPServer {
         var arguments = params["arguments"] as? [String: Any] ?? [:]
         guard let machine = arguments.removeValue(forKey: "machine") as? String, !machine.isEmpty else {
             await sendError(id: req.id ?? NSNull(), code: -32602, message: "machine 必填")
+            return nil
+        }
+        if let allowed = allowedMachines, !allowed.contains(machine) {
+            await sendError(id: req.id ?? NSNull(), code: -32602,
+                            message: "machine 不在本地配置清单内")
             return nil
         }
         let key = req.idKey
@@ -266,8 +282,11 @@ public actor LocalMCPServer {
                     ])
                 }
                 let resultObject = (try? JSONSerialization.jsonObject(with: result)) as? [String: Any] ?? [:]
-                let text = renderText(tool: call.name, result: resultObject,
+                var text = renderText(tool: call.name, result: resultObject,
                                       stdout: box.stdout, stderr: box.stderr)
+                if box.isTruncated {
+                    text += "\n[输出超过 16 MiB，已截断]"
+                }
                 var content: [String: Any] = [
                     "content": [["type": "text", "text": text]],
                     "isError": false,
@@ -337,18 +356,37 @@ public actor LocalMCPServer {
 /// 与主 worker 可能并发，故用锁保护。
 private final class OutputBox: @unchecked Sendable {
     private let lock = NSLock()
+    /// 与 agent 侧 exec 输出预算一致；恶意/异常 agent 超出预算时丢弃后续通知，
+    /// 防止本机 daemon 被无限流式输出 OOM。
+    private let maxBytes = 16 << 20
     private var out = Data()
     private var err = Data()
+    private var truncated = false
 
     func append(_ stream: String, _ data: Data) {
         lock.lock()
-        if stream == "ada/stderr" { err.append(data) } else { out.append(data) }
-        lock.unlock()
+        defer { lock.unlock() }
+        guard !truncated else { return }
+        let total = out.count + err.count
+        guard total < maxBytes else {
+            truncated = true
+            return
+        }
+        let allowed = min(data.count, maxBytes - total)
+        if stream == "ada/stderr" {
+            err.append(contentsOf: data.prefix(allowed))
+        } else {
+            out.append(contentsOf: data.prefix(allowed))
+        }
+        if allowed < data.count {
+            truncated = true
+        }
     }
 
     var stdout: Data { lock.lock(); defer { lock.unlock() }; return out }
     var stderr: Data { lock.lock(); defer { lock.unlock() }; return err }
     var totalBytes: Int { lock.lock(); defer { lock.unlock() }; return out.count + err.count }
+    var isTruncated: Bool { lock.lock(); defer { lock.unlock() }; return truncated }
 }
 
 /// 结果 → 文本 content：exec 拼接流式 stdout/stderr 与退出信息，

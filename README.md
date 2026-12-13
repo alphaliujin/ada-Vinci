@@ -13,27 +13,38 @@
 client 与 agent 都只对 relay 发起出站 WebSocket 连接；relay 对通道做盲桥接，
 仅消费 OPEN 的路由字段与控制事件。
 
+控制端的 relay 连接有两条：App 自身的监控连接（`clientType=controller`，负责状态与
+自动发现）和每个聊天会话的 `ada-mcp` helper 连接（`clientType=helper`，负责远程工具）。
+控制端还可绕过 relay，直接用系统 SSH 连接被控机（直连通道）。relay 注册表以
+「主机名（私网IP）」作为机器唯一身份，agent 配置里的 `name` 仅作分组；控制端通过
+`GET /api/discovery/machines` 自动发现在线被控机。
+
 ```mermaid
 flowchart LR
     AI["AI 工具<br/>Claude Code / Codex / Hermes"]
     subgraph MAC["本地 macOS"]
         LOCAL["AdaLocal.app<br/>MCP stdio 桥 · 端口转发"]
-        CTRL["ADA-controller.app<br/>原生聊天界面"]
+        CTRL["ADA-controller.app<br/>原生聊天界面<br/>监控 + 会话 helper"]
     end
     subgraph VPS["ada-relay · 公网 VPS"]
         WSC["/client 端点"]
         WSA["/agent 端点"]
+        DISC["发现接口<br/>/api/discovery/machines"]
         CORE["注册表 · 盲桥接 · 管理面/仪表盘"]
         WSC --- CORE
         WSA --- CORE
+        DISC --- CORE
     end
     subgraph REMOTE["远端计算机 · 零入站"]
-        AGENT["agent-win / agent-linux / agent-mac"]
+        AGENT["agent-win / agent-linux / agent-mac<br/>分组 name + 机器身份"]
         TARGET["本地服务<br/>127.0.0.1:port"]
+        SSHD["SSH 服务<br/>直连目标（可选）"]
     end
     AI -->|"MCP stdio"| LOCAL
     LOCAL -->|"wss + client token"| WSC
-    CTRL -->|"wss + client token"| WSC
+    CTRL -->|"wss ×2 + client token"| WSC
+    CTRL -.->|"HTTPS + client token"| DISC
+    CTRL -.->|"ssh 直连（可选）"| SSHD
     AGENT -->|"wss + 机器 token"| WSA
     AGENT --> TARGET
 ```
@@ -42,9 +53,9 @@ flowchart LR
 |---|---|---|
 | relay | Go，单二进制，内嵌 Web 仪表盘 | `ada-relay`（Linux VPS） |
 | agent | Windows：Go + Win32 原生窗口；Linux：Go + Bubble Tea TUI；macOS：Swift + SwiftUI | `agent-win.exe` / `agent-linux` / `agent-mac.app` |
-| client | AdaLocal.app（Swift，MCP 桥 + 端口转发）；ADA-controller.app（Swift，Claude Code 图形控制端） | macOS 应用 |
+| client | AdaLocal.app（Swift，MCP 桥 + 端口转发）；ADA-controller.app（Swift，Claude Code 图形控制端，含监控/helper 两条 relay 连接与可选 SSH 直连） | macOS 应用 |
 
-更完整的结构图（含三端内部模块、两条控制端 relay 连接与数据流）：
+更完整的结构图（含三端内部模块、监控/helper 两条控制端 relay 连接、自动发现与 SSH 直连数据流）：
 `docs/architecture-overview.html`，Mermaid 源见 `docs/architecture-overview.mmd`。
 
 ## 仓库结构
@@ -92,11 +103,11 @@ ada-vinci/
 │   └── Sources/AdaLocalApp/     #   应用入口（GUI 内嵌 daemon；另有 CLI 子命令与 mcp stdio shim）
 │
 ├── ADA-controller/              # ADA-controller.app：macOS 原生 AI 控制端（详见其 README）
-│   ├── Sources/AdaControllerCore/   # 模型、relay 监控、Claude 子进程、控制通道、
-│   │                                # 权限协调、配置/密钥/转录/日志、MCP server
+│   ├── Sources/AdaControllerCore/   # 模型、relay 监控与自动发现、Claude 子进程、
+│   │                                # 控制通道、直连 SSH、权限协调、配置/密钥/转录/日志
 │   ├── Sources/AdaControllerUI/     # 聊天界面、侧栏、设置、权限 sheet
 │   ├── Sources/AdaControllerApp/    # 应用入口 / 菜单 / Asset Catalog
-│   ├── Sources/ada-mcp/             # 随包 stdio MCP helper（独立 relay 连接）
+│   ├── Sources/ada-mcp/             # 随包 stdio MCP helper（独立 relay 连接，clientType=helper）
 │   ├── Tests/                       # 核心层单元测试
 │   └── scripts/                     # 构建、发布、公证、产物校验
 │
@@ -133,17 +144,23 @@ ada-vinci/
 
 - 端点：`/agent`（`A-` 被控端令牌）、`/client`（`C-` 控制端令牌），均 `Authorization: Bearer`。
   所有无前缀的 WS 令牌一律拒绝（admin 管理令牌无前缀，仅管理面使用，不受影响）。
-- 被控端认证两种方式并存：`auth.machines` 静态配置（令牌须 `A-` 开头、绑定机器名），
+- 被控端认证两种方式并存：`auth.machines` 静态配置（令牌须 `A-` 开头、绑定分组名），
   或仪表盘「被控端令牌」生成动态 `A-` 令牌（最多 100 个，只存 SHA-256 摘要、
-  不绑定机器名，机器名由 agent 注册时提供）。
+  不绑定分组名，分组名由 agent 注册时提供）。
 - 控制端认证支持两种模式（`auth.mode`）：
   - `static`（默认）：所有控制端共用一个静态 `client_token`（须 `C-` 开头）；
   - `app_token`：在管理面或公网仪表盘「控制端令牌」生成随机令牌（最多 100 个），
-    明文只在生成时显示一次，服务器只保存 SHA-256 摘要与使用记录；删除后立即失效。
-    控制端把令牌填入「设置 → 一般 → 客户端令牌」并保存在本机钥匙串。
-- 注册表按 `machineName` 路由；display identity 为「主机名（私网IP）」，重名追加 `-2/-3`。
-- 桥接层剥离 OPEN 的 `target`，在目标连接上重新分配通道 ID，双向泵字节并透传 WINDOW。
-- 管理面 `admin_listen`（默认 `127.0.0.1:8080`）提供列表/kick + SSE；公网 443 上复用列表 API 与仪表盘（登录 cookie 会话），并开放控制端令牌管理，踢人仍仅限本机。
+    明文只在生成时显示一次，服务器只保存 SHA-256 摘要与使用记录；删除后既有连接
+    立即断开且无法重连。控制端把令牌填入「设置 → 一般 → 客户端令牌」并保存在本机钥匙串。
+- 注册表按机器唯一身份「主机名（私网IP）」路由；agent 上报的 `name` 仅作分组，
+  同组多台机器可同时在线。`MachineInfo`/发现接口同时返回 `key`（唯一身份）与 `name`
+  （分组），仪表盘主列显示身份、副行显示分组。
+- 控制端可通过 `GET /api/discovery/machines`（`C-` 令牌鉴权、不记用量）自动发现在线
+  被控机；返回精简字段（key/name/identity/os/arch/版本/在线时长）。
+- client 注册可携带 `clientType`（`controller` / `helper`），仅用于仪表盘区分连接类型。
+- 桥接层剥离 OPEN 的 `target`（机器唯一身份；分组名仅在无歧义时回退），在目标连接上
+  重新分配通道 ID，双向泵字节并透传 WINDOW。
+- 管理面 `admin_listen`（默认 `127.0.0.1:8080`）提供列表/kick + SSE；公网 443 上复用列表 API 与仪表盘（登录 cookie 会话），并在 `app_token` 模式下开放控制端令牌管理（`static` 模式显示禁用提示），踢人仍仅限本机。
 - 概览页展示中转服务器整机状态（CPU/负载、内存、根磁盘、网络速率与累计、运行时长），
   数据来自 `GET /api/host-metrics`（admin 鉴权，gopsutil 采集，页面每 5 秒刷新）。
 - 管理员令牌二选一：`auth.admin_token`（静态，不支持轮换）或 `auth.admin_token_file`
@@ -180,13 +197,16 @@ ada-vinci/
   必填 `machine` 参数做跨机器路由；`ForwardManager` 用 NWListener 只在
   `127.0.0.1:<port>` 监听并拨号到远端；unix socket 连接 daemon 与 shim。
 - `AdaLocalUI`：菜单栏状态面板（中继/机器/转发/日志）。
-- 配置：`~/Library/Application Support/AdaLocal/config.json`（600）。
+- 配置：`~/Library/Application Support/AdaLocal/config.json`（600）。`machines`
+  非空时同时作为 MCP `tools/call` 的机器允许清单，清单外的 machine 直接回 -32602。
 
 ### ADA-controller/ —— 原生 AI 控制端
 
 macOS 14+ SwiftUI 应用：原生聊天界面内嵌 Claude Code CLI（stream-json + stdio 控制协议），
-随包 `ada-mcp` helper 以独立 relay 连接执行 10 个远程工具；本机工具权限经原生 sheet
-fail-closed 把关；密钥只进 Keychain。细节（安全模型、构建/公证、验收清单）见
+随包 `ada-mcp` helper 以独立 relay 连接执行 10 个远程工具；App 自身另有一条监控连接
+（状态 + 自动发现）。本机工具权限经原生 sheet fail-closed 把关；密钥只进 Keychain。
+另支持 SSH 直连被控机：App 独立探活与执行，读取类工具直通，执行/写入/删除类操作逐次
+审批，helper 不持有 SSH 凭据。细节（安全模型、构建/公证、验收清单）见
 [`ADA-controller/README.md`](ADA-controller/README.md)。
 
 ## 协议速览（完整见 `protocol.md`）
@@ -249,10 +269,12 @@ go run ./relay -config relay.yaml
 控制端令牌二选一：
 
 - `auth.mode: static`：填写 `auth.client_token`（须 `C-` 开头），所有控制端共用；
+  仪表盘「控制端令牌」区域显示禁用提示，创建/删除接口返回 409（静态模式不产生
+  可用的动态令牌）；
 - `auth.mode: app_token`：访问仪表盘（`https://relay.zaowu.team/` 或本机
   `http://127.0.0.1:8080`）的「控制端令牌」区域生成令牌（最多 100 个），把明文
   填入控制端设置并保存。服务器只在 `auth.app_tokens_file` 保存摘要；删除令牌后
-  对应控制端立即无法连接。
+  既有连接立即断开，对应控制端无法重连。
 
 ### 2. 配置并启动 agent
 
@@ -289,7 +311,7 @@ ADA-controller：打开 App，在设置中填入 relay 地址与 client token；
 
 - `auth.admin_token`：写在 yaml 里的静态令牌，不支持轮换（旧行为）；
 - `auth.admin_token_file`：独立文件保存令牌（0600）；文件缺失时 relay 自动生成，
-  登录页轮换接口会原子更新它，重启后仍是新值。
+  登录页的轮换确认流程会原子更新它，重启后仍是新值。
 
 启用邮件找回需配置 `mail:` 段（整段缺省即未启用；一旦填写任一字段，
 `mail.settings_file` 必填，且必须使用 `auth.admin_token_file`）。其余 SMTP 字段
@@ -307,15 +329,21 @@ mail:
   username: relay@example.com
   password_file: /etc/ada-relay/smtp-password   # 可选；0600，权限过宽会拒绝启动
   from: relay@example.com            # 初始发件地址；settings 文件缺失时使用
-  to: admin@example.com              # 初始收件地址；新 token 只发往已保存的预设地址
+  to: admin@example.com              # 初始收件地址；轮换确认码只发往已保存的预设地址
 ```
 
-公网仪表盘登录页的「生成新 token 并发送到邮箱」按钮：
+公网仪表盘登录页的「发送轮换确认码到邮箱」按钮（两步确认）：
 
-- 每次点击都轮换 admin token：新 token 只发送到预设收件地址；轮换成功后旧 token
-  与所有 admin 登录会话立即失效。发信失败时旧 token 保持有效，重试是安全的；但失败的
-  那次已计入限流（发信前即记账），同样受 5 分钟冷却与每 IP 每小时 3 次配额约束，
-  登录页会显示需要等待的秒数；重启 relay 可清零内存计数。
+- 第一步只发送一次性确认码到预设收件地址，**当前 admin token 与登录会话仍然有效**；
+  匿名请求无法直接使现有令牌失效，避免被他人反复轮换造成锁死。
+- 第二步在登录窗口输入邮件中的确认码并点击「确认轮换」：确认成功后新 token 只在
+  页面显示一次，旧 token 与所有 admin 登录会话立即失效。服务器只落盘新 token，
+  不记录确认码或明文 token。
+- 确认码 10 分钟内有效、仅可使用一次；每次重新请求都会使上一封邮件的确认码失效。
+  落盘失败时确认码不会被消费，可修复磁盘问题后重试。
+- 发信失败时旧 token 保持有效，重试是安全的；但失败的那次已计入限流（发信前即
+  记账），同样受 5 分钟冷却与每 IP 每小时 3 次配额约束，登录页会显示需要等待的
+  秒数；重启 relay 可清零内存计数。
 - 限流：全局 5 分钟冷却 + 每 IP 每小时 3 次，超限返回 429（`Retry-After` 秒数；
   计数在内存中，重启清零）。
 - 邮件未配置时接口返回 503，按钮提示「邮件未配置」，不影响既有登录。
@@ -336,8 +364,10 @@ version 1 的旧版 relay 启动时会因版本不受支持而拒绝启动。如
 **发件地址必须与 `mail.username` 的 SMTP 账号匹配**，否则可能被发信服务器拒绝，
 或被收件方判为伪造。轮换请求本身不能指定地址，只能使用这里保存的预设值。
 
-**安全提示**：邮件中的 admin token 是明文长期凭据；SMTP 密码建议使用专用账号或
-应用密码；邮箱被入侵等同于 admin 被接管。每次轮换都会让旧邮件中的 token 作废。
+**安全提示**：确认码是 10 分钟有效的一次性凭据；能读取管理员邮箱并在有效期内提交
+确认码的人可以完成轮换。SMTP 密码建议使用专用账号或应用密码；邮箱被入侵的风险仍
+等同 admin 被接管。新 token 只在确认成功的页面显示一次，邮件本身不会长期保留可用
+凭据。
 
 **找回兜底**：若轮换后邮件丢失，服务器上的 `ada-relay` 用户或 root 可直接读取
 `/var/lib/ada-relay/admin-token`，该文件即 `auth.admin_token_file` 的部署路径。
@@ -392,7 +422,9 @@ version 1 的旧版 relay 启动时会因版本不受支持而拒绝启动。如
 | macOS（universal） | `agent-mac-5347aa7-universal.zip` |
 
 包内配置为 `*.json.example` 占位符：复制为正式配置文件后填入 relay 地址、`A-`
-被控端令牌与机器名。**发布包不含任何 token。** 当前 agent 最新版本号为 `V0.9.0.1`。
+被控端令牌与分组名。**发布包不含任何 token。** 当前 agent 最新版本号为 `V0.9.0.1`。
+发布前运行 `scripts/check-release-artifacts.sh`：若 `dist/` 中出现真实配置、非示例
+JSON 或真实格式 token，检查会失败并阻止打包上传。
 
 ## 项目状态
 

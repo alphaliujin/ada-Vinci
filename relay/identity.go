@@ -30,17 +30,25 @@ func buildMachineID(privateIP, hostname string) string {
 	return id
 }
 
-// sanitizeHostname 去首尾空白；空白与控制字符替换为 '-'；按 rune 截断到 100 字符；
-// 结果为空返回 "unknown-host"。
+// sanitizeHostname 去首尾空白；空白、控制/格式字符替换为 '-'；全角括号替换为
+// ASCII 括号，防止主机名伪造身份分隔符（"host（1.2.3.4）" 与本机 IP 段撞键）；
+// 按 rune 截断到 100 字符；结果为空返回 "unknown-host"。
 func sanitizeHostname(s string) string {
 	s = strings.TrimSpace(s)
 	var b strings.Builder
 	for _, r := range s {
-		if unicode.IsSpace(r) || unicode.IsControl(r) {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			b.WriteByte('-')
 			continue
 		}
-		b.WriteRune(r)
+		switch r {
+		case '（':
+			b.WriteByte('(')
+		case '）':
+			b.WriteByte(')')
+		default:
+			b.WriteRune(r)
+		}
 	}
 	out := b.String()
 	if runes := []rune(out); len(runes) > 100 {
