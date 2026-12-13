@@ -18,11 +18,28 @@ public struct LocalFileConfig: Codable, Equatable, Sendable {
     public var clientToken: String
     public var machines: [String]
     public var forwards: [ForwardConfig]
-    public init(relayURL: String, clientToken: String, machines: [String], forwards: [ForwardConfig]) {
+    /// 已导入的被控端原始 token；旧配置缺失时默认为空。
+    public var machineTokens: [String]
+    public init(relayURL: String, clientToken: String, machines: [String],
+                forwards: [ForwardConfig], machineTokens: [String] = []) {
         self.relayURL = relayURL
         self.clientToken = clientToken
         self.machines = machines
         self.forwards = forwards
+        self.machineTokens = machineTokens
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case relayURL, clientToken, machines, forwards, machineTokens
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        relayURL = try container.decode(String.self, forKey: .relayURL)
+        clientToken = try container.decode(String.self, forKey: .clientToken)
+        machines = try container.decode([String].self, forKey: .machines)
+        forwards = try container.decode([ForwardConfig].self, forKey: .forwards)
+        machineTokens = try container.decodeIfPresent([String].self, forKey: .machineTokens) ?? []
     }
 }
 
@@ -78,7 +95,7 @@ public enum LocalConfigStore {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
-    private static func validate(_ cfg: LocalFileConfig, url: URL) throws {
+    static func validate(_ cfg: LocalFileConfig, url: URL) throws {
         guard let parsed = URL(string: cfg.relayURL),
               parsed.host?.isEmpty == false,
               let scheme = parsed.scheme?.lowercased(),
@@ -90,6 +107,20 @@ public enum LocalConfigStore {
                 url, "relayURL 使用明文且主机非回环：请改用 https/wss，或设置 ADA_ALLOW_INSECURE=1")
         }
         guard !cfg.clientToken.isEmpty else { throw LocalConfigError.invalid(url, "clientToken 必填") }
+        guard cfg.machineTokens.count <= MachineTokenScope.maxTokens else {
+            throw LocalConfigError.invalid(
+                url, "machineTokens 过多（最多 \(MachineTokenScope.maxTokens) 个）")
+        }
+        var seenHashes = Set<String>()
+        for token in cfg.machineTokens {
+            guard MachineTokenScope.isValidToken(token) else {
+                throw LocalConfigError.invalid(
+                    url, "machineTokens 含非法 token（应以 A- 开头且长度至少 16）")
+            }
+            guard seenHashes.insert(MachineTokenScope.hash(token)).inserted else {
+                throw LocalConfigError.invalid(url, "machineTokens 含重复 token")
+            }
+        }
         var seenMachines = Set<String>()
         for machine in cfg.machines {
             guard !machine.isEmpty, seenMachines.insert(machine).inserted else {

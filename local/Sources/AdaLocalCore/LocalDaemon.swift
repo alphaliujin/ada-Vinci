@@ -32,7 +32,8 @@ public actor LocalDaemon {
         self.configURL = configURL
         self.housekeepingInterval = housekeepingInterval
         let relay = relay ?? RelayConnection(
-            relayURL: URL(string: config.relayURL)!, token: config.clientToken)
+            relayURL: URL(string: config.relayURL)!, token: config.clientToken,
+            machineTokenHashes: MachineTokenScope.hashes(config.machineTokens))
         self.relay = relay
         // 会话由 MCP ping 保活；reap 仅作长期空闲兜底，避免空闲一分钟就
         // 反复关闭/重建会话造成 attach/detach 抖动。

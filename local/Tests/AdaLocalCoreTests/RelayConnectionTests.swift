@@ -20,9 +20,11 @@ final class RelayConnectionTests: XCTestCase {
         func close() async { await inner.close() }
     }
 
-    private func makeConnection(_ transport: PipeTransport) -> RelayConnection {
+    private func makeConnection(_ transport: PipeTransport,
+                                machineTokenHashes: [String] = []) -> RelayConnection {
         RelayConnection(
             relayURL: URL(string: "https://relay.test")!, token: "tok",
+            machineTokenHashes: machineTokenHashes,
             dialer: { _, _ in transport }, statusProbe: { _, _ in nil },
             privateIPProvider: { "192.168.1.23" },
             registerTimeout: .seconds(2), backoffBase: .milliseconds(20),
@@ -56,6 +58,26 @@ final class RelayConnectionTests: XCTestCase {
             let reg = await relay.nextRegister()
             XCTAssertEqual(reg?.role, "client")
             XCTAssertEqual(reg?.privateIP, "192.168.1.23")
+            try? await relay.sendRegistered()
+            registered.fulfill()
+        }
+        let runTask = Task { await conn.run() }
+        await fulfillment(of: [registered], timeout: 3)
+        await conn.stop()
+        runTask.cancel()
+        await relay.close()
+    }
+
+    func testRegisterCarriesMachineTokenHashes() async {
+        let (clientTr, relayTr) = await PipeTransport.pair()
+        let relay = ScriptedRelay(transport: relayTr)
+        let hashes = [String(repeating: "a", count: 64), String(repeating: "b", count: 64)]
+        let conn = makeConnection(clientTr, machineTokenHashes: hashes)
+        let registered = expectation(description: "registered")
+        Task {
+            let reg = await relay.nextRegister()
+            XCTAssertEqual(reg?.role, "client")
+            XCTAssertEqual(reg?.machineTokenHashes, hashes)
             try? await relay.sendRegistered()
             registered.fulfill()
         }

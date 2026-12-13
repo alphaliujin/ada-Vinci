@@ -84,6 +84,75 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(try LocalConfigStore.load(from: url), cfg)
     }
 
+    func testLegacyConfigWithoutMachineTokensLoadsEmpty() throws {
+        let url = tempURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        try write(#"{"relayURL":"https://x.test","clientToken":"tok-123456","machines":["m"],"forwards":[]}"#, to: url)
+        let cfg = try LocalConfigStore.load(from: url)
+        XCTAssertEqual(cfg.machineTokens, [], "旧配置缺少 machineTokens 时应默认为空")
+    }
+
+    func testInvalidMachineTokenRejected() throws {
+        let url = tempURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let cfg = LocalFileConfig(relayURL: "https://x.test", clientToken: "tok-123456",
+                                  machines: ["m"], forwards: [],
+                                  machineTokens: ["not-a-token"])
+        try LocalConfigStore.save(cfg, to: url)
+        XCTAssertThrowsError(try LocalConfigStore.load(from: url)) { error in
+            guard case .invalid(_, let reason)? = error as? LocalConfigError else {
+                return XCTFail("期望 LocalConfigError.invalid，实际 \(error)")
+            }
+            XCTAssertTrue(reason.contains("machineTokens"), "原因应指出 machineTokens：\(reason)")
+            XCTAssertFalse(reason.contains("not-a-token"), "错误消息不得回显 token 值")
+        }
+    }
+
+    func testDuplicateMachineTokensRejectedByHash() throws {
+        let url = tempURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let token = "A-duplicate-token-0123456789"
+        let cfg = LocalFileConfig(relayURL: "https://x.test", clientToken: "tok-123456",
+                                  machines: ["m"], forwards: [],
+                                  machineTokens: [token, " \(token) "])
+        try LocalConfigStore.save(cfg, to: url)
+        XCTAssertThrowsError(try LocalConfigStore.load(from: url)) { error in
+            guard case .invalid(_, let reason)? = error as? LocalConfigError else {
+                return XCTFail("期望 LocalConfigError.invalid，实际 \(error)")
+            }
+            XCTAssertTrue(reason.contains("重复"), "原因应说明重复：\(reason)")
+            XCTAssertFalse(reason.contains(token), "错误消息不得回显 token 值")
+        }
+    }
+
+    func testTooManyMachineTokensRejected() throws {
+        let url = tempURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let tokens = (0..<257).map { "A-token-\($0)-0123456789" }
+        let cfg = LocalFileConfig(relayURL: "https://x.test", clientToken: "tok-123456",
+                                  machines: ["m"], forwards: [], machineTokens: tokens)
+        try LocalConfigStore.save(cfg, to: url)
+        XCTAssertThrowsError(try LocalConfigStore.load(from: url)) { error in
+            guard case .invalid(_, let reason)? = error as? LocalConfigError else {
+                return XCTFail("期望 LocalConfigError.invalid，实际 \(error)")
+            }
+            XCTAssertTrue(reason.contains("256") || reason.contains("过多"),
+                          "原因应说明数量上限：\(reason)")
+        }
+    }
+
+    func testMachineTokensRoundtripAndPermissions() throws {
+        let url = tempURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let tokens = ["A-token-one-0123456789", "A-token-two-0123456789"]
+        let cfg = LocalFileConfig(relayURL: "https://x.test", clientToken: "tok-123456",
+                                  machines: ["m"], forwards: [], machineTokens: tokens)
+        try LocalConfigStore.save(cfg, to: url)
+        let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+        XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        XCTAssertEqual(try LocalConfigStore.load(from: url).machineTokens, tokens)
+    }
+
     func testForwardSpecParsing() throws {
         let cfg = try ForwardSpec.parse(localPort: "3000", target: "win-pc:5432")
         XCTAssertEqual(cfg.listenPort, 3000)
