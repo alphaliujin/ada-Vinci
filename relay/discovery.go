@@ -42,7 +42,18 @@ func (s *Server) handleDiscoveryMachines(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
-	machines, _ := s.reg.Snapshot()
+	var machines []MachineInfo
+	if s.cfg.Access.MachineVisibility == machineVisibilityAll {
+		machines, _ = s.reg.Snapshot()
+	} else {
+		allowed, err := parseMachineTokenHashes(r.Header.Values(machineTokenHashesHeader))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest,
+				map[string]string{"error": "invalid machine token hashes"})
+			return
+		}
+		machines = s.reg.VisibleMachines(allowed)
+	}
 	views := make([]discoveredMachineView, 0, len(machines))
 	for _, m := range machines {
 		views = append(views, discoveredMachineView{

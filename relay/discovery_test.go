@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -185,4 +186,98 @@ func waitUntil(t *testing.T, cond func() bool) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("条件未在超时内满足")
+}
+
+func startScopedRelay(t *testing.T) *testRelay {
+	t.Helper()
+	return startRelay(t, func(c *Config) {
+		c.Access.MachineVisibility = machineVisibilityScoped
+	})
+}
+
+func getDiscoveryWithHashes(t *testing.T, r *testRelay, token, hashes string) (*http.Response, []byte) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, r.adminURL+"/api/discovery/machines", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	if hashes != "" {
+		req.Header.Set(machineTokenHashesHeader, hashes)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp, body
+}
+
+func TestDiscoveryScopedFiltersByImportedHash(t *testing.T) {
+	r := startScopedRelay(t)
+	dialAgent(t, r, testMachineName, testMachineToken)
+	dialAgentAs(t, r, testOtherMachineName, testOtherMachineToken, "web-02", "10.9.9.9")
+
+	resp, body := getDiscoveryWithHashes(t, r, testClientToken, hashToken(testMachineToken))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("发现接口 = %d（%s）", resp.StatusCode, body)
+	}
+	got := mustParse(t, body)
+	if len(got.Machines) != 1 || got.Machines[0].Name != testMachineName {
+		t.Fatalf("只应返回导入 token 的机器，得到 %+v", got.Machines)
+	}
+}
+
+func TestDiscoveryScopedMissingHeaderReturnsNone(t *testing.T) {
+	r := startScopedRelay(t)
+	dialAgent(t, r, testMachineName, testMachineToken)
+
+	resp, body := getDiscovery(t, r, r.adminURL, testClientToken)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("发现接口 = %d（%s）", resp.StatusCode, body)
+	}
+	if got := mustParse(t, body); len(got.Machines) != 0 {
+		t.Fatalf("未导入 token 应返回空清单，得到 %+v", got.Machines)
+	}
+}
+
+func TestDiscoveryScopedSharedTokenReturnsAll(t *testing.T) {
+	r := startScopedRelay(t)
+	dialAgent(t, r, testMachineName, testMachineToken)
+	dialAgentAs(t, r, testMachineName, testMachineToken, "web-02", "10.9.9.9")
+
+	resp, body := getDiscoveryWithHashes(t, r, testClientToken, hashToken(testMachineToken))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("发现接口 = %d（%s）", resp.StatusCode, body)
+	}
+	if got := mustParse(t, body); len(got.Machines) != 2 {
+		t.Fatalf("共用 token 的两台机器都应返回，得到 %+v", got.Machines)
+	}
+}
+
+func TestDiscoveryScopedInvalidHeaderReturns400(t *testing.T) {
+	r := startScopedRelay(t)
+	dialAgent(t, r, testMachineName, testMachineToken)
+
+	resp, body := getDiscoveryWithHashes(t, r, testClientToken, "not-a-hash")
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("非法哈希头 = %d, want 400（%s）", resp.StatusCode, body)
+	}
+}
+
+func TestDiscoveryAllIgnoresHeader(t *testing.T) {
+	r := startRelay(t, nil) // testConfig 为 all
+	dialAgent(t, r, testMachineName, testMachineToken)
+
+	resp, body := getDiscoveryWithHashes(t, r, testClientToken, "not-a-hash")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("all 模式应忽略非法头，得到 %d（%s）", resp.StatusCode, body)
+	}
+	if got := mustParse(t, body); len(got.Machines) != 1 {
+		t.Fatalf("all 模式应返回全部机器，得到 %+v", got.Machines)
+	}
 }

@@ -15,11 +15,13 @@ import (
 )
 
 const (
-	testClientToken  = "C-client-token-0123456789abcdef"
-	testAdminToken   = "admin-token-0123456789abcdef"
-	testMachineName  = "web-server"
-	testMachineToken = "A-machine-token-0123456789abcdef"
-	testTimeout      = 5 * time.Second
+	testClientToken       = "C-client-token-0123456789abcdef"
+	testAdminToken        = "admin-token-0123456789abcdef"
+	testMachineName       = "web-server"
+	testMachineToken      = "A-machine-token-0123456789abcdef"
+	testOtherMachineName  = "other-server"
+	testOtherMachineToken = "A-other-token-0123456789abcdef"
+	testTimeout           = 5 * time.Second
 )
 
 // testConfig 返回指向本地测试的合法配置（applyDefaults+Validate 在 startRelay 中执行）。
@@ -31,8 +33,12 @@ func testConfig() *Config {
 		Auth: AuthConfig{
 			ClientToken: testClientToken,
 			AdminToken:  testAdminToken,
-			Machines:    map[string]string{testMachineName: testMachineToken},
+			Machines: map[string]string{
+				testMachineName:      testMachineToken,
+				testOtherMachineName: testOtherMachineToken,
+			},
 		},
+		Access: AccessConfig{MachineVisibility: machineVisibilityAll},
 		Keepalive: KeepaliveConfig{
 			Interval:        Duration(30 * time.Second),
 			Timeout:         Duration(60 * time.Second),

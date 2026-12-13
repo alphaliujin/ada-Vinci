@@ -329,3 +329,22 @@ func (r *Registry) Snapshot() ([]MachineInfo, []ClientInfo) {
 	sort.Slice(clients, func(i, j int) bool { return clients[i].ID < clients[j].ID })
 	return machines, clients
 }
+
+// VisibleMachines 只返回注册 token 哈希在 allowed 中的机器；allowed 为空返回空清单。
+func (r *Registry) VisibleMachines(allowed map[string]struct{}) []MachineInfo {
+	r.mu.Lock()
+	ms := make([]*machineEntry, 0, len(r.machines))
+	for _, m := range r.machines {
+		if _, ok := allowed[m.tokenHash]; ok {
+			ms = append(ms, m)
+		}
+	}
+	r.mu.Unlock()
+
+	machines := make([]MachineInfo, 0, len(ms))
+	for _, m := range ms {
+		machines = append(machines, m.snapshot())
+	}
+	sort.Slice(machines, func(i, j int) bool { return machines[i].Key < machines[j].Key })
+	return machines
+}
