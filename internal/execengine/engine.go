@@ -24,6 +24,10 @@ type Options struct {
 	// 对端只发请求不读响应时，响应写会卡在流控上；超时后异步 abort 通道，
 	// 避免 worker/通道/响应缓冲永久滞留。0 = 30 秒。
 	ResponseDrainTimeout time.Duration
+
+	// keepAwake 是进程级 system_keep_awake 控制器；生产默认共享同一实例，
+	// 仅包内测试可通过此字段注入假后端。
+	keepAwake *keepAwakeController
 }
 
 // DefaultOptions 全部取缺省值的 Options。
@@ -38,6 +42,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.ResponseDrainTimeout <= 0 {
 		o.ResponseDrainTimeout = 30 * time.Second
+	}
+	if o.keepAwake == nil {
+		o.keepAwake = defaultKeepAwake
 	}
 	return o
 }
