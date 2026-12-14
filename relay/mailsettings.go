@@ -279,6 +279,20 @@ func (s *mailSettingsStore) mailer() (mailSender, string, string, error) {
 	return s.sender, s.from, s.to, nil
 }
 
+// resolveMailer 返回当前生效的发信器与发件/默认收件地址。
+// 轮换、测试与令牌邮件都经此解析，确保共用同一份 SMTP 配置和发件人；
+// 测试注入的 ServerDeps.Mail 仅覆盖发信器，from/to 仍来自邮件设置。
+func (s *Server) resolveMailer() (mailSender, string, string, error) {
+	if s.mailSettings == nil {
+		return nil, "", "", errMailNotConfigured
+	}
+	if s.mail != nil {
+		from, to := s.mailSettings.current()
+		return s.mail, from, to, nil
+	}
+	return s.mailSettings.mailer()
+}
+
 // save 校验完整 SMTP 配置并原子落盘；落盘成功后才更新内存并重建 sender，
 // 失败时内存保持旧值。Password 为空表示沿用当前密码（非空则原样替换）。
 // 校验失败返回包装 errInvalidMailSettings 的错误，落盘失败原样返回。

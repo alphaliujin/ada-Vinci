@@ -135,6 +135,10 @@ label { display: flex; flex-direction: column; gap: 4px; font-size: 14px; color:
   border: 1px solid var(--border-divider); border-radius: 2px; padding: 4px 8px;
   margin-right: 8px; display: inline-block;
 }
+.once-tools { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-left: 8px; vertical-align: middle; }
+.once-tools input { height: 24px; min-width: 200px; width: 220px; font-size: 12px; padding: 0 8px; }
+.once-hint { font-size: 12px; color: var(--font-secondary); }
+.once-hint.err { color: var(--color-error); }
 
 #login { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(0, 0, 0, .4); z-index: 10; }
 #login form {
@@ -420,6 +424,7 @@ const appTokenUI = {
   section: "tokensSection", limitId: "tokenLimit", labelId: "tokenLabel",
   createId: "tokenCreate", onceId: "tokenOnce", listId: "tokens",
   api: "/api/tokens",
+  mailApi: "/api/tokens/email",
   onceLabel: "新令牌（只显示这一次，请立即复制到控制端）：",
   limitMsg: "最多保存 100 个 token，请先删除不再使用的令牌",
   deleteConfirm: "删除这个令牌？使用它的控制端将立即无法连接。",
@@ -428,6 +433,7 @@ const machineTokenUI = {
   section: "machineTokensSection", limitId: "machineTokenLimit", labelId: "machineTokenLabel",
   createId: "machineTokenCreate", onceId: "machineTokenOnce", listId: "machineTokens",
   api: "/api/machine-tokens",
+  mailApi: "/api/machine-tokens/email",
   onceLabel: "新令牌（只显示这一次，请立即填入被控端配置）：",
   limitMsg: "最多保存 100 个被控端令牌，请先删除不再使用的令牌",
   deleteConfirm: "删除这个被控端令牌？使用它的被控端将立即无法连接。",
@@ -603,7 +609,79 @@ async function createToken(cfg) {
     catch { copy.textContent = "复制失败，请手动选择"; }
   });
   box.appendChild(copy);
+  const tools = document.createElement("span");
+  tools.className = "once-tools";
+  const emailInput = document.createElement("input");
+  emailInput.type = "email";
+  emailInput.className = "once-mail-input";
+  emailInput.placeholder = "输入邮箱地址发送令牌";
+  emailInput.setAttribute("aria-label", "邮箱地址");
+  emailInput.maxLength = 254;
+  const sendMail = document.createElement("button");
+  sendMail.type = "button";
+  sendMail.className = "btn-secondary btn-sm once-mail-btn";
+  sendMail.textContent = "发送到邮箱";
+  const mailHint = document.createElement("span");
+  mailHint.className = "once-hint";
+  sendMail.addEventListener("click", () => sendTokenEmail(cfg, data, emailInput, sendMail, mailHint));
+  emailInput.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      sendMail.click();
+    }
+  });
+  tools.append(emailInput, sendMail, mailHint);
+  box.appendChild(tools);
   await loadTokens(cfg);
+}
+
+async function sendTokenEmail(cfg, data, input, btn, hint) {
+  const email = input.value.trim();
+  hint.className = "once-hint";
+  if (!email) {
+    hint.className = "once-hint err";
+    hint.textContent = "请输入邮箱地址";
+    input.focus();
+    return;
+  }
+  btn.disabled = true;
+  hint.textContent = "发送中…";
+  try {
+    const resp = await fetch(cfg.mailApi, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: data.token, email }),
+    });
+    if (resp.status === 200) {
+      hint.textContent = "已发送到 " + email;
+    } else if (resp.status === 400) {
+      hint.className = "once-hint err";
+      hint.textContent = "邮箱地址无效";
+    } else if (resp.status === 401) {
+      hint.className = "once-hint err";
+      hint.textContent = "登录已失效，请刷新页面";
+    } else if (resp.status === 404) {
+      hint.className = "once-hint err";
+      hint.textContent = "令牌不存在或已删除";
+    } else if (resp.status === 409) {
+      hint.className = "once-hint err";
+      hint.textContent = "当前认证模式不支持令牌管理";
+    } else if (resp.status === 502) {
+      hint.className = "once-hint err";
+      hint.textContent = "发送失败，请检查 SMTP 配置";
+    } else if (resp.status === 503) {
+      hint.className = "once-hint err";
+      hint.textContent = "邮件未配置，请先在「邮件设置」中配置 SMTP";
+    } else {
+      hint.className = "once-hint err";
+      hint.textContent = "发送失败，请稍后再试";
+    }
+  } catch {
+    hint.className = "once-hint err";
+    hint.textContent = "发送失败，请稍后再试";
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 async function deleteToken(cfg, id) {

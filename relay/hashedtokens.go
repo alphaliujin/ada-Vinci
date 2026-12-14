@@ -167,18 +167,24 @@ func (s *hashedTokenStore) authenticate(token string) (bool, error) {
 
 // verify 校验 token 是否有效；不记录 last_used_at / use_count，不写盘。
 func (s *hashedTokenStore) verify(token string) bool {
+	_, ok := s.lookup(token)
+	return ok
+}
+
+// lookup 按明文查找记录（不修改使用统计）；前缀不符或未命中返回 false。
+func (s *hashedTokenStore) lookup(token string) (tokenEntry, bool) {
 	if token == "" || !strings.HasPrefix(token, s.prefix) {
-		return false
+		return tokenEntry{}, false
 	}
 	hash := hashToken(token)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.tokens {
 		if subtle.ConstantTimeCompare([]byte(s.tokens[i].Hash), []byte(hash)) == 1 {
-			return true
+			return s.tokens[i], true
 		}
 	}
-	return false
+	return tokenEntry{}, false
 }
 
 // list 返回记录副本（按创建顺序）。

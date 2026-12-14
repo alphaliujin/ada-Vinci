@@ -97,6 +97,17 @@ func (s *Server) handleMachineTokensCreate(w http.ResponseWriter, r *http.Reques
 	})
 }
 
+// handleMachineTokenEmail 把刚生成的被控端 token 明文发送到指定邮箱。
+func (s *Server) handleMachineTokenEmail(w http.ResponseWriter, r *http.Request) {
+	s.sendTokenEmail(w, r, tokenEmailKind{
+		name:         "被控端令牌（Machine Token）",
+		subject:      "ada-relay 被控端令牌（Machine Token）",
+		instructions: "请把以下令牌（以 A- 开头）填入被控端配置的 token 字段；机器名由被控端自己填写。令牌不绑定机器名，请只在可信设备上使用。",
+		storeErrMsg:  "被控端令牌存储不可用",
+		store:        s.machineTokenStore,
+	})
+}
+
 // handleMachineTokensDelete 按 id 删除；未知 id 返回 404。
 func (s *Server) handleMachineTokensDelete(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")

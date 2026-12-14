@@ -20,7 +20,7 @@ const (
 	mailTotalTimeout = 20 * time.Second
 )
 
-// mailSender 是轮换处理器依赖的邮件发送抽象，便于测试注入。
+// mailSender 是管理面所有邮件（轮换、测试、令牌发送）依赖的发送抽象，便于测试注入。
 // from/to 由调用方（当前邮件设置）传入，不固化在 SMTP 配置中。
 type mailSender interface {
 	send(ctx context.Context, from, to, subject, body string) error

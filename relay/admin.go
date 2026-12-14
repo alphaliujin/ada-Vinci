@@ -251,27 +251,12 @@ func (s *Server) handleAdminTokenRotate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if s.mailSettings == nil {
+	// 所有邮件共用邮件设置中的 SMTP 配置与发件人；保存设置后无需重启即生效。
+	sender, from, to, err := s.resolveMailer()
+	if err != nil {
 		s.log.Info("admin token 轮换", "ip", ip, "ok", false, "reason", "mail_unconfigured")
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "mail not configured"})
 		return
-	}
-
-	// 注入的测试 mailer 优先；生产路径每次按当前保存的配置取发信器，
-	// 保存邮件设置后无需重启即可生效。
-	var sender mailSender
-	var from, to string
-	if s.mail != nil {
-		sender = s.mail
-		from, to = s.mailSettings.current()
-	} else {
-		var err error
-		sender, from, to, err = s.mailSettings.mailer()
-		if err != nil {
-			s.log.Info("admin token 轮换", "ip", ip, "ok", false, "reason", "mail_unconfigured")
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "mail not configured"})
-			return
-		}
 	}
 
 	token, err := generateAdminToken()
@@ -380,24 +365,11 @@ const mailTestBody = "这是一封来自 ada-relay 仪表盘的测试邮件。\n
 // handleMailSettingsTest 发送一封测试邮件到已保存的收件地址。
 // 收件人不可由调用方指定；发信失败只返回通用错误，日志不含密码（smtpSender 已脱敏）。
 func (s *Server) handleMailSettingsTest(w http.ResponseWriter, _ *http.Request) {
-	if s.mailSettings == nil {
+	// 与轮换、令牌邮件共用同一份 SMTP 配置与发件人。
+	sender, from, to, err := s.resolveMailer()
+	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "mail not configured"})
 		return
-	}
-
-	// 与轮换相同的 sender 选择：注入的测试 mailer 优先，否则按当前保存配置构造。
-	var sender mailSender
-	var from, to string
-	if s.mail != nil {
-		sender = s.mail
-		from, to = s.mailSettings.current()
-	} else {
-		var err error
-		sender, from, to, err = s.mailSettings.mailer()
-		if err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "mail not configured"})
-			return
-		}
 	}
 
 	// 独立 context 限制发信时长，不随客户端断开取消。
@@ -452,11 +424,15 @@ func (s *Server) registerAdminRoutes(mux *http.ServeMux, readOnly bool) {
 	// 令牌管理在公网只读仪表盘也开放（仍须 admin token/login）；公网无踢人。
 	mux.HandleFunc("GET /api/tokens", s.adminAuth(s.handleTokensList))
 	mux.HandleFunc("POST /api/tokens", s.protectJSON(s.adminAuth(s.handleTokenCreate)))
+	// 令牌邮件发送：明文由调用方凭据中的 admin 权限提交，服务端校验令牌存在后发信。
+	mux.HandleFunc("POST /api/tokens/email", s.protectJSON(s.adminAuth(s.handleAppTokenEmail)))
 	mux.HandleFunc("DELETE /api/tokens/{id}", s.protectState(s.adminAuth(s.handleTokenDelete)))
 	// 被控端令牌管理：与 app token 同构，公网只读仪表盘也可管理（仍须 admin 鉴权）。
 	mux.HandleFunc("GET /api/machine-tokens", s.adminAuth(s.handleMachineTokensList))
 	mux.HandleFunc("POST /api/machine-tokens",
 		s.protectJSON(s.adminAuth(s.handleMachineTokensCreate)))
+	mux.HandleFunc("POST /api/machine-tokens/email",
+		s.protectJSON(s.adminAuth(s.handleMachineTokenEmail)))
 	mux.HandleFunc("DELETE /api/machine-tokens/{id}",
 		s.protectState(s.adminAuth(s.handleMachineTokensDelete)))
 	// admin token 轮换匿名可用（找回流程在登录之前）：第一步只发送确认码，

@@ -88,7 +88,7 @@ type AuthConfig struct {
 	Machines          map[string]string `yaml:"machines"`            // 机器名 → 设备 token
 }
 
-// MailConfig 轮换邮件通知的 SMTP 配置；整段缺省表示未启用邮件。
+// MailConfig 平台所有邮件的 SMTP 配置（轮换通知、测试邮件、令牌发送）；整段缺省表示未启用邮件。
 type MailConfig struct {
 	SMTPHost     string `yaml:"smtp_host"`
 	SMTPPort     int    `yaml:"smtp_port"` // 仅 465（隐式 TLS）或 587（STARTTLS）

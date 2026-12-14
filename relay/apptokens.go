@@ -122,6 +122,24 @@ func (s *Server) handleTokenCreate(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleAppTokenEmail 把刚生成的控制端 token 明文发送到指定邮箱。
+func (s *Server) handleAppTokenEmail(w http.ResponseWriter, r *http.Request) {
+	if !s.appTokenManagementEnabled() {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":   "token_management_disabled",
+			"message": appTokenStaticModeMessage,
+		})
+		return
+	}
+	s.sendTokenEmail(w, r, tokenEmailKind{
+		name:         "控制端令牌（App Token）",
+		subject:      "ada-relay 控制端令牌（App Token）",
+		instructions: "请把以下令牌填入控制端「设置 → 一般 → 客户端令牌」。",
+		storeErrMsg:  "app token 存储不可用",
+		store:        s.tokens,
+	})
+}
+
 // handleTokenDelete 按 id 删除；未知 id 返回 404。
 func (s *Server) handleTokenDelete(w http.ResponseWriter, r *http.Request) {
 	if !s.appTokenManagementEnabled() {
