@@ -179,6 +179,7 @@ relay → agent，channel 0 EVENT：
 **system_info** `{}` → `{"os":"string","arch":"string","hostname":"string","loadAvg":[float]?,"uptimeSec":int}`
 **system_keep_awake** `{"action":"on"|"off"|"status"|"wake","durationSec":int?}` → `{"enabled":bool,"locked":bool,"expiresAt":"RFC3339"|null,"remainingSec":int}`
 - 仅 Windows agent 实现；非 Windows agent 与直连 SSH 返回 `-32603`“system_keep_awake 仅 Windows agent 支持”。
+- 仅在 Windows 交互式用户会话内生效；服务会话或无法确认 `Default` 桌面时按已锁屏处理。
 - `durationSec` 缺省 1800，合法范围 1..86400，非法参数返回 `-32602`。
 - 仅输入桌面为 `Default` 时视为未锁屏；锁屏时 `on`/`wake` 返回 `-32603` 明确错误且不发送输入，`off` 仍幂等成功。
 - `on` 立即唤醒显示器并开启/续期防休眠与防自动锁屏，自动到期（最长 24 小时）或检测到锁屏时自动释放执行状态；`wake` 仅唤醒显示器，不改变开启状态与到期时间。

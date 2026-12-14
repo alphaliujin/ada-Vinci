@@ -442,6 +442,84 @@ func TestKeepAwakePulseAndEnterErrors(t *testing.T) {
 	}
 }
 
+// gatedEnterBackend 让第一次 EnterExecutionState 阻塞，用于暴露启动期间并发 on 的竞态。
+type gatedEnterBackend struct {
+	*fakeKeepAwakeBackend
+	enterStarted chan struct{}
+	enterRelease chan struct{}
+	enterErr     error
+}
+
+func (g *gatedEnterBackend) EnterExecutionState() error {
+	select {
+	case g.enterStarted <- struct{}{}:
+	default:
+	}
+	<-g.enterRelease
+	if g.enterErr != nil {
+		return g.enterErr
+	}
+	return g.fakeKeepAwakeBackend.EnterExecutionState()
+}
+
+func TestKeepAwakeConcurrentOnDuringFailedStartDoesNotReportEnabled(t *testing.T) {
+	base := &fakeKeepAwakeBackend{}
+	gate := &gatedEnterBackend{
+		fakeKeepAwakeBackend: base,
+		enterStarted:         make(chan struct{}, 1),
+		enterRelease:         make(chan struct{}),
+		enterErr:             errors.New("enter failed"),
+	}
+	ctrl := newKeepAwakeController(gate)
+
+	firstErr := make(chan error, 1)
+	go func() {
+		_, err := ctrl.on(time.Second)
+		firstErr <- err
+	}()
+	select {
+	case <-gate.enterStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("EnterExecutionState 未开始")
+	}
+
+	secondErr := make(chan error, 1)
+	go func() {
+		_, err := ctrl.on(time.Second)
+		secondErr <- err
+	}()
+	select {
+	case err := <-secondErr:
+		if err == nil {
+			t.Fatal("首个会话尚未启动成功，第二个 on 不得成功续期")
+		}
+	case <-time.After(30 * time.Millisecond):
+		// 期望：等待首个启动流程结束后再决定续期或重新启动。
+	}
+
+	close(gate.enterRelease)
+	for i, ch := range []chan error{firstErr, secondErr} {
+		select {
+		case err := <-ch:
+			if err == nil {
+				t.Fatalf("第 %d 个 on 应返回启动失败", i+1)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("第 %d 个 on 未返回", i+1)
+		}
+	}
+	st, err := ctrl.status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Enabled {
+		t.Fatalf("启动失败后不应 enabled: %+v", st)
+	}
+	if snap := base.snapshot(); snap.enters != 0 || snap.leaves != 0 {
+		t.Fatalf("Enter 失败不应记录进入/释放: %+v", snap)
+	}
+}
+
 func TestKeepAwakeConcurrentSharedController(t *testing.T) {
 	fake := &fakeKeepAwakeBackend{}
 	ctrl := newKeepAwakeController(fake)

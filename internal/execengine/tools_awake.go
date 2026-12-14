@@ -66,6 +66,9 @@ type keepAwakeController struct {
 	pollEvery     time.Duration
 	idleThreshold time.Duration
 
+	// onMu 串行化 on 的启动/续期，避免首个会话 Enter 失败前被并发 on 误续期。
+	onMu sync.Mutex
+
 	mu     sync.Mutex
 	active *awakeSession
 }
@@ -81,6 +84,8 @@ func newKeepAwakeController(backend keepAwakeBackend) *keepAwakeController {
 }
 
 func (c *keepAwakeController) on(duration time.Duration) (keepAwakeStatus, error) {
+	c.onMu.Lock()
+	defer c.onMu.Unlock()
 	if !c.backend.Supported() {
 		return keepAwakeStatus{}, errKeepAwakeUnsupported
 	}
@@ -210,6 +215,7 @@ func (c *keepAwakeController) runSession(s *awakeSession, ready chan<- error) {
 	defer runtime.UnlockOSThread()
 
 	if err := c.backend.EnterExecutionState(); err != nil {
+		c.clearActive(s)
 		ready <- err
 		close(s.done)
 		return

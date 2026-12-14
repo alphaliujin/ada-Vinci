@@ -64,6 +64,18 @@ type winInput struct {
 	Mi   winMouseInput
 }
 
+// 编译期校验 Windows amd64 C ABI 布局，避免字段/对齐漂移只在运行期暴露。
+var (
+	winInputProbe         winInput
+	winMouseInputProbe    winMouseInput
+	winLastInputInfoProbe winLastInputInfo
+	_                     [unsafe.Sizeof(winInputProbe) - 40]byte
+	_                     [unsafe.Offsetof(winInputProbe.Mi) - 8]byte
+	_                     [unsafe.Sizeof(winMouseInputProbe) - 32]byte
+	_                     [unsafe.Offsetof(winMouseInputProbe.DwExtraInfo) - 24]byte
+	_                     [unsafe.Sizeof(winLastInputInfoProbe) - 8]byte
+)
+
 type win32KeepAwakeBackend struct{}
 
 func newPlatformKeepAwakeBackend() keepAwakeBackend {
