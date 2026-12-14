@@ -3,7 +3,7 @@
 ADA-controller 是 ada Vinci 项目面向 macOS 的原生控制端（macOS 14+，SwiftUI，
 Universal 二进制）。它通过 ada-relay 监控被控机器状态，并在应用内以子进程方式
 驱动 Claude Code CLI：用户用自然语言对话，Claude 经由随包的 `ada-mcp` helper
-调用 10 个远程工具（exec / 文件 / 进程 / 系统信息），也可以使用本机工具，
+调用 11 个远程工具（exec / 文件 / 进程 / 系统信息 / Windows 保持唤醒），也可以使用本机工具，
 本机工具的权限确认由原生 sheet 把关。
 
 - 连接：App 自己维持一条 relay client 连接（状态监控与机器探活）。
@@ -23,6 +23,8 @@ Universal 二进制）。它通过 ada-relay 监控被控机器状态，并在�
   不经过 relay；读取类操作（file_read / file_list / file_stat / process_list /
   system_info）直接放行，其余操作（exec、写入/编辑/删除、结束进程）在 App 内
   逐次确认（审批界面用一句中文说明这次操作会做什么），helper 不持有 SSH 凭据。
+  `system_keep_awake` 仅 Windows agent 支持，直连 SSH（Linux/macOS）调用会返回
+  明确的不支持错误。
   侧栏机器行右键可「重新连接」（直连会清除暂停并立即探活）或「删除机器」
   （直连同时清理钥匙串密码与主机密钥；中继机器从清单移除）。
 - 权限：控制端固定以 `bypassPermissions` 启动 Claude CLI（本机工具全部自动放行）；
@@ -42,7 +44,7 @@ Universal 二进制）。它通过 ada-relay 监控被控机器状态，并在�
 │   │    └─ ControlChannel（can_use_tool 权限 / interrupt / set_model）       │    │
 │   ├─ PermissionCoordinator（一次一个权限 sheet，fail closed）                │    │
 │   └─ MCPConfigBuilder / ClaudeArgumentsBuilder / ClaudeBinaryLocator         │    │
-│ Contents/Helpers/ada-mcp ──► 独立 relay 连接 ──► 10 个远程工具               │    │
+│ Contents/Helpers/ada-mcp ──► 独立 relay 连接 ──► 11 个远程工具               │    │
 └─────────────────────────────────────────────────────────────────────────────┼────┘
                                                                               ▼
                                              relay.zaowu.team ──► 被控 agent（win-pc 等）
@@ -73,7 +75,7 @@ ADA-controller/
 │   │   ├── Models/              # AppConfig、ChatModels、ClaudeEvent、MonitorModels
 │   │   ├── Services/            # relay 监控、Claude 进程、控制通道、权限、配置、
 │   │   │                        # 密钥、会话转录、日志、MCP 配置、CLI 定位
-│   │   ├── MCP/                 # MCPServer、ToolCatalog（10 个工具）、MCPHelperConfig
+│   │   ├── MCP/                 # MCPServer、ToolCatalog（11 个工具）、MCPHelperConfig
 │   │   └── Utilities/           # ProcessRunner、JSONLineCodec、路径、格式化、密钥掩码
 │   └── ada-mcp/                 # 随包 stdio MCP helper（嵌入 Contents/Helpers/ada-mcp）
 │   └── ada-ssh-askpass/         # 随包 SSH askpass helper（密码只经 0600 FIFO）
@@ -98,7 +100,7 @@ ADA-controller/
 | `Sources/AdaControllerUI` | 全部视图与视图模型：`AppState` 装配核心服务，`ChatController` 把进程事件归约为消息/流式文本/工具进度/状态；视图不直接触碰进程或网络。 |
 | `AdaControllerCore/Models` | 纯值类型（`Codable` + `Sendable`）：配置、会话消息、Claude 事件、监控快照。 |
 | `AdaControllerCore/Services` | relay 连接与 15 秒周期探活、Claude 子进程生命周期、stdio 控制通道、权限串行协调、配置/密钥/转录/日志存储、MCP 配置生成、CLI 定位与启动参数组装。 |
-| `AdaControllerCore/MCP` | `MCPServer`（NDJSON JSON-RPC，跨机器并行、有界队列）、`ToolCatalog`（10 个工具，均含必填 `machine` 参数）、helper 配置加载。 |
+| `AdaControllerCore/MCP` | `MCPServer`（NDJSON JSON-RPC，跨机器并行、有界队列）、`ToolCatalog`（11 个工具，均含必填 `machine` 参数；`system_keep_awake` 仅 Windows agent 支持）、helper 配置加载。 |
 | `AdaControllerCore/Utilities` | `ProcessRunner`（超时/终止兜底）、行切分、`AppPaths`、格式化、`ClaudeEnvironment`（剔除嵌套会话变量）、`SecretMasker`（日志全局掩码）。 |
 | `Sources/ada-mcp` | helper 入口：`ada-mcp --config <path>`，stdout 只写 MCP 协议行，日志/错误走 stderr；缺参数或配置非法退出码 2，运行期错误退出 1，stdin EOF 退出 0。 |
 | `../AdaCore` | 仓库内 Swift Package：AdaProtocol / AdaTransport / AdaClient，relay 协议实现。 |
@@ -449,7 +451,7 @@ Debug 构建与测试于 2026-12-09 重跑（直连功能）；Release 检查来
 - [x] `xcodebuild ... test`：288 个核心层测试 + 5 个 UI 测试全部通过（0 failures）。
       覆盖直连配置/校验/Keychain 账户、登录验证与指纹确认、独立探活、审批门闩
       （拒绝/超时/重放/会话切换/删除机器均零执行）、本机 Unix socket 通道、
-      10 个工具结果的 Linux/Darwin fixture，以及 MCP 对直连 exec 输出的渲染。
+      11 个工具结果的 Linux/Darwin fixture（含 `system_keep_awake` 直连不支持错误），以及 MCP 对直连 exec 输出的渲染。
 - [x] `./scripts/build.sh`：Debug 构建成功，ad-hoc 签名校验通过。
 - [x] `./scripts/release.sh`：Release 归档成功，`ADA-controller`、`ada-mcp` 与
       `ada-ssh-askpass` 均含 `x86_64 arm64`；输出 `dist/ADA-controller.app` 与

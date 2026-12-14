@@ -177,6 +177,11 @@ relay → agent，channel 0 EVENT：
 **process_list** `{}` → `{"processes":[{"pid":int,"name":"string","cpu":float,"memBytes":int}]}`
 **process_kill** `{"pid":int}` → `{"killed":true}`
 **system_info** `{}` → `{"os":"string","arch":"string","hostname":"string","loadAvg":[float]?,"uptimeSec":int}`
+**system_keep_awake** `{"action":"on"|"off"|"status"|"wake","durationSec":int?}` → `{"enabled":bool,"locked":bool,"expiresAt":"RFC3339"|null,"remainingSec":int}`
+- 仅 Windows agent 实现；非 Windows agent 与直连 SSH 返回 `-32603`“system_keep_awake 仅 Windows agent 支持”。
+- `durationSec` 缺省 1800，合法范围 1..86400，非法参数返回 `-32602`。
+- 仅输入桌面为 `Default` 时视为未锁屏；锁屏时 `on`/`wake` 返回 `-32603` 明确错误且不发送输入，`off` 仍幂等成功。
+- `on` 立即唤醒显示器并开启/续期防休眠与防自动锁屏，自动到期（最长 24 小时）或检测到锁屏时自动释放执行状态；`wake` 仅唤醒显示器，不改变开启状态与到期时间。
 
 ### 10.2 工具（AdaLocal 暴露给 AI 工具）
 

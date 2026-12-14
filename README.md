@@ -198,7 +198,7 @@ ada-vinci/
 一个二进制：GUI（内嵌常驻 daemon）、CLI 子命令（`machines` / `status` / `forward` /
 `tokens`）、`mcp` stdio shim：
 
-- `AdaLocalCore`：常驻 daemon 维持 relay 连接；本地 MCP server 暴露 10 个工具，
+- `AdaLocalCore`：常驻 daemon 维持 relay 连接；本地 MCP server 暴露 11 个工具，
   必填 `machine` 参数做跨机器路由；`ForwardManager` 用 NWListener 只在
   `127.0.0.1:<port>` 监听并拨号到远端；unix socket 连接 daemon 与 shim。
 - `AdaLocalUI`：菜单栏状态面板（中继/机器/转发/日志）。
@@ -211,7 +211,7 @@ ada-vinci/
 ### ADA-controller/ —— 原生 AI 控制端
 
 macOS 14+ SwiftUI 应用：原生聊天界面内嵌 Claude Code CLI（stream-json + stdio 控制协议），
-随包 `ada-mcp` helper 以独立 relay 连接执行 10 个远程工具；App 自身另有一条监控连接
+随包 `ada-mcp` helper 以独立 relay 连接执行 11 个远程工具；App 自身另有一条监控连接
 （状态 + 自动发现）。本机工具权限经原生 sheet fail-closed 把关；密钥只进 Keychain。
 另支持 SSH 直连被控机：App 独立探活与执行，读取类工具直通，执行/写入/删除类操作逐次
 审批，helper 不持有 SSH 凭据。细节（安全模型、构建/公证、验收清单）见
@@ -224,8 +224,9 @@ macOS 14+ SwiftUI 应用：原生聊天界面内嵌 Claude Code CLI（stream-jso
 - 帧类型：`OPEN 0x01`、`DATA 0x02`、`CLOSE 0x03`、`PING 0x04`、`PONG 0x05`、`WINDOW 0x06`、`EVENT 0x07`。
 - 流控：每通道每方向独立滑动窗口，初始信用 256 KiB；消费后回 WINDOW 归还。
 - exec 通道 = NDJSON 承载的 MCP（JSON-RPC 2.0）；文件内容与输出块一律 base64。
-- 工具集（10 个）：`exec`（流式）/ `file_read` / `file_write` / `file_edit` / `file_list` /
-  `file_stat` / `file_delete` / `process_list` / `process_kill` / `system_info`。
+- 工具集（11 个）：`exec`（流式）/ `file_read` / `file_write` / `file_edit` / `file_list` /
+  `file_stat` / `file_delete` / `process_list` / `process_kill` / `system_info` /
+  `system_keep_awake`（仅 Windows agent 支持，按需防锁屏/唤醒显示器）。
 - 版本协商：注册时带 `protoVersion`，不兼容回 `VERSION_MISMATCH`；加字段兼容，改语义需递增版本。
 
 ## 构建与测试

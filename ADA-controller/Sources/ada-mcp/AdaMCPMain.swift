@@ -6,7 +6,7 @@
 //   1. 读取 App 在启动 claude 前写入的 helper 配置（relayURL / clientToken / machines）；
 //   2. 建立一条独立于 App 监控连接的 relay client 连接，MachineRouter 按
 //      tools/call 参数里的 machine 路由到对应被控机器的 exec 通道；
-//   3. MCPServer 从 stdin 读 NDJSON 请求，把 10 个远程工具的应答写回 stdout。
+//   3. MCPServer 从 stdin 读 NDJSON 请求，把 11 个远程工具的应答写回 stdout。
 //
 // 契约（设计文档 §6.6）：
 // - stdout 是 MCP 协议专用通道：只允许 MCPServer 写 NDJSON，其他输出一律 stderr；

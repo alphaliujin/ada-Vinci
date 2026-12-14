@@ -1,7 +1,8 @@
 // ApprovedDirectActionService.swift
 // 直连工具的真实执行：只接受用户在 App 内批准过的不可变操作。
 //
-// 覆盖 10 个工具，结果 JSON 与 internal/execengine 的契约一致。
+// 覆盖 11 个工具（system_keep_awake 仅 Windows agent 支持，直连返回不支持），
+// 结果 JSON 与 internal/execengine 的契约一致。
 // 后台探活不会调用本类型；它只消费 ApprovedDirectAction（由审批门闩一次性产出）。
 // 所有远端命令都经 DirectSSHRunner（应用自有 known_hosts、密码 FIFO）执行。
 
