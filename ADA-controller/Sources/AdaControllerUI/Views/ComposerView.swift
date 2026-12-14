@@ -193,7 +193,7 @@ struct ComposerView: View {
 /// - 带修饰键的 Return 与组字中的 Return 全部交回文本系统，保留原生语义；
 /// - 滚动视图在 layout 中把文本视图宽度对齐可见区、高度至少铺满可见区，
 ///   点击编辑框任意位置都能聚焦（与 SwiftUI TextEditor 的行为一致）。
-private struct ComposerTextEditor: NSViewRepresentable {
+struct ComposerTextEditor: NSViewRepresentable {
     @Binding var text: String
     /// 是否允许编辑；输入区始终为 true，发送与否由 ComposerView 控制。
     var isEditable: Bool
@@ -240,29 +240,43 @@ private struct ComposerTextEditor: NSViewRepresentable {
         context.coordinator.text = $text
         textView.onSubmit = onSubmit
         textView.isEditable = isEditable
-        // 只在外部改动草稿（发送清空、示例填入）时回写，避免打断正在输入的光标。
-        if textView.string != text {
-            textView.string = text
-            textView.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+        // 只在绑定被外部改写（发送清空、示例填入）时回写；
+        // 本地输入尚未异步提交到绑定时，旧绑定值不能覆盖输入框。
+        if let external = context.coordinator.externalText(forBinding: text) {
+            textView.string = external
+            textView.setSelectedRange(NSRange(location: (external as NSString).length, length: 0))
         }
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var text: Binding<String>
+        private var sync = ComposerDraftSynchronizer(initial: "")
+        private var localEditGeneration = 0
 
         init(text: Binding<String>) {
             self.text = text
         }
 
+        func externalText(forBinding value: String) -> String? {
+            guard let external = sync.externalText(forBinding: value) else { return nil }
+            localEditGeneration += 1
+            return external
+        }
+
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
             let value = textView.string
+            localEditGeneration += 1
+            let generation = localEditGeneration
             // AppKit 在文本存储更新途中同步回调；此时 SwiftUI 可能正处于视图更新，
             // 直接写 @Binding 会触发 “Modifying state during view update”。异步
             // 合并到主队列再写，并跳过内容未变化的重复回调。
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.text.wrappedValue != value else { return }
-                self.text.wrappedValue = value
+                guard let self, generation == self.localEditGeneration else { return }
+                self.sync.markBindingUpdated(value)
+                if self.text.wrappedValue != value {
+                    self.text.wrappedValue = value
+                }
             }
         }
     }
@@ -305,5 +319,25 @@ private struct ComposerTextEditor: NSViewRepresentable {
             }
             (textView as? NSTextView)?.minSize = NSSize(width: 0, height: visibleSize.height)
         }
+    }
+}
+
+/// 区分“本地输入异步写回绑定”与“绑定被外部改写”：
+/// 只有绑定值离开上次已知值时才回写 NSTextView，避免流式刷新用旧草稿覆盖正在输入的内容。
+struct ComposerDraftSynchronizer {
+    private var lastBindingText: String
+
+    init(initial: String) {
+        lastBindingText = initial
+    }
+
+    mutating func markBindingUpdated(_ value: String) {
+        lastBindingText = value
+    }
+
+    mutating func externalText(forBinding value: String) -> String? {
+        guard value != lastBindingText else { return nil }
+        lastBindingText = value
+        return value
     }
 }
