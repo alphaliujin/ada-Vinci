@@ -128,6 +128,7 @@ enum ToolDisplayName {
         case "process_list": return "进程列表"
         case "process_kill": return "结束进程"
         case "system_info": return "系统信息"
+        case "system_keep_awake": return "保持唤醒"
         // Claude 本机常用工具
         case "Bash": return "终端命令"
         case "BashOutput": return "命令输出"

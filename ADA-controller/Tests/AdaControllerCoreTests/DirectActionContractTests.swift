@@ -407,6 +407,19 @@ final class DirectActionContractTests: XCTestCase {
         XCTAssertEqual(darwinJSON["loadAvg"] as? [Double], [1.5, 2.0, 2.5])
     }
 
+    func testSystemKeepAwakeUnsupportedOnDirectMachines() async throws {
+        let fixture = makeFixture(results: [])
+        do {
+            _ = try await perform(fixture, tool: "system_keep_awake",
+                                  arguments: ["action": "on", "durationSec": 60])
+            XCTFail("system_keep_awake 不应在直连主机执行")
+        } catch let error as DirectToolError {
+            XCTAssertEqual(error, .unsupportedTool("system_keep_awake"))
+            XCTAssertTrue(error.localizedDescription.contains("仅 Windows agent 支持"))
+        }
+        XCTAssertTrue(fixture.runner.calls.isEmpty, "不得发起平台探测或 SSH")
+    }
+
     func testMissingPasswordFailsBeforeExecution() async throws {
         let fixture = makeFixture(results: [], usesPassword: true, password: nil)
         do {

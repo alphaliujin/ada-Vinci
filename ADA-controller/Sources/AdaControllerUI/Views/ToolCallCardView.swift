@@ -324,6 +324,9 @@ struct ToolCallCardView: View {
             return "xmark.octagon"
         case "system_info":
             return "desktopcomputer"
+        // iconName 的 switch 对象是中文 displayName，需按中文展示名匹配。
+        case "保持唤醒":
+            return "sun.max"
         default:
             return "wrench.and.screwdriver"
         }

@@ -558,11 +558,12 @@ final class MCPServerTests: XCTestCase {
         XCTAssertEqual(router.cancelledMachines, [])
     }
 
-    func testToolCatalogHasTenToolsWithRequiredMachineFirst() throws {
-        XCTAssertEqual(ToolCatalog.tools.count, 10)
+    func testToolCatalogHasElevenToolsWithRequiredMachineFirst() throws {
+        XCTAssertEqual(ToolCatalog.tools.count, 11)
         XCTAssertEqual(ToolCatalog.tools.map(\.name), [
             "exec", "file_read", "file_write", "file_edit", "file_list",
-            "file_stat", "file_delete", "process_list", "process_kill", "system_info",
+            "file_stat", "file_delete", "process_list", "process_kill",
+            "system_info", "system_keep_awake",
         ])
         for tool in ToolCatalog.tools {
             let schema = try XCTUnwrap(
@@ -572,6 +573,17 @@ final class MCPServerTests: XCTestCase {
             let properties = schema["properties"] as? [String: Any]
             XCTAssertNotNil(properties?["machine"], "\(tool.name) 应声明 machine 属性")
         }
+        let keepAwake = try XCTUnwrap(ToolCatalog.tools.first { $0.name == "system_keep_awake" })
+        let schema = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(keepAwake.schemaJSON.utf8)) as? [String: Any])
+        XCTAssertEqual(schema["required"] as? [String], ["machine", "action"])
+        let properties = try XCTUnwrap(schema["properties"] as? [String: Any])
+        XCTAssertEqual((properties["action"] as? [String: Any])?["enum"] as? [String],
+                       ["on", "off", "status", "wake"])
+        let duration = try XCTUnwrap(properties["durationSec"] as? [String: Any])
+        XCTAssertEqual(duration["minimum"] as? Int, 1)
+        XCTAssertEqual(duration["maximum"] as? Int, 86400)
+        XCTAssertEqual(duration["default"] as? Int, 1800)
     }
 
     func testPingAndUnknownMethod() async throws {

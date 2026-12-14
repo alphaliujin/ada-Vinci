@@ -49,6 +49,15 @@ final class DirectActionExplanationTests: XCTestCase {
         XCTAssertTrue(explain("system_info", "{}").contains("系统"))
     }
 
+    func testSystemKeepAwakeExplainsActions() {
+        let on = explain("system_keep_awake", #"{"action":"on","durationSec":60}"#)
+        XCTAssertTrue(on.contains("保持"), on)
+        XCTAssertTrue(on.contains("60"), on)
+        XCTAssertTrue(explain("system_keep_awake", #"{"action":"off"}"#).contains("停止"))
+        XCTAssertTrue(explain("system_keep_awake", #"{"action":"wake"}"#).contains("唤醒"))
+        XCTAssertTrue(explain("system_keep_awake", #"{"action":"status"}"#).contains("状态"))
+    }
+
     /// 未知工具与非法参数都必须给出可读回退，不能为空或崩溃。
     func testUnknownToolAndInvalidJSONFallBack() {
         let unknown = explain("some_custom_tool", #"{"a":1}"#)

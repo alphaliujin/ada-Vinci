@@ -22,6 +22,7 @@ public enum DirectToolError: Error, Equatable, Sendable {
     case machineRemoved
     case passwordMissing(String)
     case unsupportedPlatform(String)
+    case unsupportedTool(String)
     case notFound(String)
     case notRegular(String)
     case directoryNotEmpty(String)
@@ -39,6 +40,8 @@ extension DirectToolError: LocalizedError {
             return "直连机器「\(name)」使用密码认证，但钥匙串中没有密码"
         case .unsupportedPlatform(let platform):
             return "暂不支持该直连主机平台（\(platform)）：目前仅支持 Linux 与 macOS"
+        case .unsupportedTool(let tool):
+            return "\(tool) 仅 Windows agent 支持"
         case .notFound(let path): return "目标不存在: \(path)"
         case .notRegular(let path): return "仅支持普通文件: \(path)"
         case .directoryNotEmpty(let path):
@@ -102,6 +105,9 @@ public struct ApprovedDirectActionService: Sendable {
         guard let machine = machineProvider(action.machineID),
               machine.id == action.machineID else {
             throw DirectToolError.machineRemoved
+        }
+        if action.tool == "system_keep_awake" {
+            throw DirectToolError.unsupportedTool(action.tool)
         }
         let password: String?
         if machine.usesPassword {

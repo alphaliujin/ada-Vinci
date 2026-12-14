@@ -48,6 +48,20 @@ public enum DirectActionExplanation {
             return "结束进程：PID \(pid)（仅该进程，不含子进程树）"
         case "system_info":
             return "获取系统信息（系统、架构、内核等）"
+        case "system_keep_awake":
+            switch object?["action"] as? String {
+            case "on":
+                let duration = (object?["durationSec"] as? NSNumber)?.intValue ?? 1800
+                return "保持 Windows 主机唤醒并防止自动锁屏（\(duration) 秒，仅 Windows agent 支持）"
+            case "off":
+                return "停止保持 Windows 主机唤醒"
+            case "wake":
+                return "唤醒 Windows 主机显示器"
+            case "status":
+                return "查询 Windows 主机保持唤醒状态"
+            default:
+                return "保持 Windows 主机唤醒（仅 Windows agent 支持）"
+            }
         default:
             return fallback(tool: tool)
         }

@@ -289,7 +289,8 @@ final class DirectActionApprovalTests: XCTestCase {
         let pending = await fixture.gate.currentRequest()
         XCTAssertNil(pending, "只读授权不得产生审批请求")
 
-        for tool in ["exec", "file_write", "file_edit", "file_delete", "process_kill"] {
+        for tool in ["exec", "file_write", "file_edit", "file_delete", "process_kill",
+                     "system_keep_awake"] {
             let action = await fixture.gate.authorizeReadOnly(
                 sessionID: fixture.sessionID, machineID: fixture.machineID,
                 machineName: fixture.machineName, tool: tool,

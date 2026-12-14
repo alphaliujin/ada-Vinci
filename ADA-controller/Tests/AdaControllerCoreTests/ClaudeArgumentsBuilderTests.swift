@@ -5,11 +5,11 @@
 // - ask 模式 + model/effort/session-id + 远程工具自动放行：完整数组断言；
 // - bypass 模式：--permission-mode bypassPermissions，仍启用 --permission-prompt-tool stdio
 //   （控制协议是 interrupt / set_model 的唯一通道）；
-// - remoteToolsRequireApproval == true：省略 --allowedTools 与其后的 10 个工具名；
+// - remoteToolsRequireApproval == true：省略 --allowedTools 与其后的 11 个工具名；
 // - inheritUserSettings == false：追加 --setting-sources project；
 // - resumeID 优先于 sessionID；空白可选值省略，非空值去首尾空白后原样传入；
 // - binary 只作为可执行文件，不出现在参数数组中；
-// - remoteToolNames 恰为 10 个 mcp__ada__* 名称；
+// - remoteToolNames 恰为 11 个 mcp__ada__* 名称；
 // - systemPrompt：控制端角色、machine 参数要求、机器清单/未配置提示、
 //   自定义提示另起一行。
 
@@ -25,7 +25,7 @@ final class ClaudeArgumentsBuilderTests: XCTestCase {
     private static let sessionID = "11111111-2222-3333-4444-555555555555"
     private static let binaryPath = "/Applications/ADA-controller.app/Contents/Helpers/claude"
 
-    /// 10 个远程工具名的期望值（与 ToolCatalog 的顺序一致）。
+    /// 11 个远程工具名的期望值（与 ToolCatalog 的顺序一致）。
     private static let toolNames = [
         "mcp__ada__exec",
         "mcp__ada__file_read",
@@ -37,6 +37,7 @@ final class ClaudeArgumentsBuilderTests: XCTestCase {
         "mcp__ada__process_list",
         "mcp__ada__process_kill",
         "mcp__ada__system_info",
+        "mcp__ada__system_keep_awake",
     ]
 
     /// 构造测试用启动选项；默认值对应「ask 模式 + model/effort/session-id +
@@ -75,7 +76,7 @@ final class ClaudeArgumentsBuilderTests: XCTestCase {
     /// --include-partial-messages, --mcp-config <p>, --strict-mcp-config,
     /// --append-system-prompt <prompt>, --permission-mode manual,
     /// --permission-prompts host, --permission-prompt-tool stdio,
-    /// --allowedTools <10 tools>, --model opus, --effort high, --session-id <uuid>
+    /// --allowedTools <11 tools>, --model opus, --effort high, --session-id <uuid>
     func testAskModeFullArgumentArray() {
         let options = makeOptions()
         let prompt = ClaudeArgumentsBuilder.systemPrompt(for: options)
@@ -137,7 +138,7 @@ final class ClaudeArgumentsBuilderTests: XCTestCase {
         XCTAssertEqual(ClaudeArgumentsBuilder.arguments(for: options), expected)
     }
 
-    /// remoteToolsRequireApproval == true：省略 --allowedTools 与全部 10 个工具名。
+    /// remoteToolsRequireApproval == true：省略 --allowedTools 与全部 11 个工具名。
     func testRemoteToolsRequireApprovalOmitsAllowedTools() {
         let options = makeOptions(remoteToolsRequireApproval: true)
         let prompt = ClaudeArgumentsBuilder.systemPrompt(for: options)
@@ -264,10 +265,10 @@ final class ClaudeArgumentsBuilderTests: XCTestCase {
 
     // MARK: - 远程工具名
 
-    /// remoteToolNames 恰为工具目录中的 10 个名称，顺序一致，统一 mcp__ada__ 前缀。
+    /// remoteToolNames 恰为工具目录中的 11 个名称，顺序一致，统一 mcp__ada__ 前缀。
     func testRemoteToolNames() {
         XCTAssertEqual(ClaudeArgumentsBuilder.remoteToolNames, Self.toolNames)
-        XCTAssertEqual(ClaudeArgumentsBuilder.remoteToolNames.count, 10)
+        XCTAssertEqual(ClaudeArgumentsBuilder.remoteToolNames.count, 11)
         for name in ClaudeArgumentsBuilder.remoteToolNames {
             XCTAssertTrue(name.hasPrefix("mcp__ada__"), "工具名应带 mcp__ada__ 前缀：\(name)")
         }
