@@ -85,6 +85,28 @@ final class SysToolsTests: XCTestCase {
         XCTAssertEqual(result["uptimeSec"] as? Int, 123)
     }
 
+    func testSystemKeepAwakeUnsupportedStub() async throws {
+        var registry = ToolRegistry()
+        registerSystemTools(&registry, collector: FakeCollector())
+        let tool = try XCTUnwrap(registry.tool(named: "system_keep_awake"))
+        let schema = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(tool.schemaJSON.utf8)) as? [String: Any])
+        XCTAssertEqual(schema["required"] as? [String], ["action"])
+        let properties = try XCTUnwrap(schema["properties"] as? [String: Any])
+        XCTAssertEqual((properties["action"] as? [String: Any])?["enum"] as? [String],
+                       ["on", "off", "status", "wake"])
+
+        for args in [["action": "status"], ["action": "on", "durationSec": 60]] {
+            do {
+                _ = try await call("system_keep_awake", args, collector: FakeCollector())
+                XCTFail("macOS stub 应抛出不支持错误: \(args)")
+            } catch let e as RPCError {
+                XCTAssertEqual(e.code, -32603)
+                XCTAssertTrue(e.message.contains("仅 Windows agent 支持"), "\(e)")
+            }
+        }
+    }
+
     func testDarwinCollectorRealProcess() async throws {
         let collector = DarwinSystemCollector()
         let procs = try await collector.listProcesses()

@@ -231,4 +231,12 @@ public func registerSystemTools(_ registry: inout ToolRegistry,
             throw RPCError(code: -32603, message: "采集失败: \(error)")
         }
     })
+
+    registry.register(Tool(
+        name: "system_keep_awake",
+        description: "保持 Windows 唤醒并防止自动锁屏（仅 Windows agent 支持）",
+        schemaJSON: #"{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["on","off","status","wake"]},"durationSec":{"type":"integer","minimum":1,"maximum":86400,"default":1800}}}"#
+    ) { _, _ in
+        throw RPCError(code: -32603, message: "system_keep_awake 仅 Windows agent 支持")
+    })
 }
