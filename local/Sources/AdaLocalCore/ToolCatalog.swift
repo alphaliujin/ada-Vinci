@@ -36,5 +36,7 @@ public enum ToolCatalog {
               schemaJSON: #"{"type":"object","required":["machine","pid"],"properties":{"machine":{"type":"string"},"pid":{"type":"integer"}}}"#),
         .init(name: "system_info", description: "系统信息",
               schemaJSON: #"{"type":"object","required":["machine"],"properties":{"machine":{"type":"string"}}}"#),
+        .init(name: "system_keep_awake", description: "保持 Windows 唤醒并防止自动锁屏（仅 Windows agent 支持）",
+              schemaJSON: #"{"type":"object","required":["machine","action"],"properties":{"machine":{"type":"string"},"action":{"type":"string","enum":["on","off","status","wake"]},"durationSec":{"type":"integer","minimum":1,"maximum":86400,"default":1800}}}"#),
     ]
 }
