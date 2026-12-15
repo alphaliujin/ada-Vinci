@@ -56,6 +56,7 @@ func (h *eventHub) broadcast(b []byte) {
 // stateJSON 当前状态快照（管理 API 与 SSE 的同一载荷）。
 func (s *Server) stateJSON() []byte {
 	machines, clients := s.reg.Snapshot()
+	machines = s.applyAliases(machines)
 	b, err := json.Marshal(map[string]any{
 		"machines": machines,
 		"clients":  clients,

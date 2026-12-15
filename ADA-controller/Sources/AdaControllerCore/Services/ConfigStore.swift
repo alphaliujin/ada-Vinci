@@ -115,6 +115,8 @@ public struct ConfigStore: Sendable {
         try validateDirectMachines(config.directMachines, relayNames: relayNames)
         try validateEffort(config.effort)
         try validateWorkspacePath(config.workspacePath)
+        try validateSessionLogPath(config.sessionLogPath)
+        try validateMachineAliases(config.machineAliases)
     }
 
     // MARK: - 私有实现
@@ -286,6 +288,40 @@ public struct ConfigStore: Sendable {
             throw ConfigError.invalid(
                 "workspacePath 无效：路径去除首尾空白后不能为空，"
                 + "请填写绝对路径或留空使用默认工作目录")
+        }
+    }
+
+    /// sessionLogPath 为 nil（停用）或去空白后为非空绝对路径/`~` 开头且无控制字符。
+    private static func validateSessionLogPath(_ path: String?) throws {
+        guard let path else { return }
+        let value = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else {
+            throw ConfigError.invalid(
+                "sessionLogPath 无效：路径去除首尾空白后不能为空，"
+                + "请填写绝对路径（/ 开头）或以 ~ 开头，留空则不启用会话日志")
+        }
+        guard !containsControlCharacter(value) else {
+            throw ConfigError.invalid("sessionLogPath 无效：路径不能包含控制字符")
+        }
+        guard value.hasPrefix("/") || value.hasPrefix("~") else {
+            throw ConfigError.invalid(
+                "sessionLogPath 无效：「\(path)」必须是绝对路径（/ 开头）或以 ~ 开头，"
+                + "例如 ~/Documents/ADA-logs")
+        }
+    }
+
+    /// machineAliases：键（机器标识）与别名都必须非空、无控制字符；别名 ≤ 64 字符。
+    private static func validateMachineAliases(_ aliases: [String: String]) throws {
+        for (key, rawAlias) in aliases {
+            let machine = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !machine.isEmpty, !containsControlCharacter(machine) else {
+                throw ConfigError.invalid(
+                    "machineAliases 含非法机器标识：「\(key)」。机器标识必须非空且不含控制字符")
+            }
+            if let error = MachineAliases.validationError(rawAlias) {
+                throw ConfigError.invalid(
+                    "machineAliases 中机器「\(machine)」的别名无效：\(error)")
+            }
         }
     }
 }

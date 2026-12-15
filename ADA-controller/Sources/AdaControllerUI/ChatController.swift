@@ -41,7 +41,9 @@ public final class ChatController: ObservableObject {
     /// 子进程生命周期状态。
     @Published public private(set) var state: ClaudeProcessState = .idle
     /// 当前轮次是否仍在执行：为 true 时禁止再次发送（输入框仍可编辑）。
-    @Published public private(set) var isTurnActive = false
+    @Published public private(set) var isTurnActive = false {
+        didSet { sessionLog.setTurnActive(isTurnActive) }
+    }
     /// 原始事件文本（最近 500 条，已掩码、按条截断），供「原始事件」面板排查。
     @Published public private(set) var rawEvents: [String] = []
     /// 当前关注机器（随用户消息写入 CLI，协助模型选择目标机器）。
@@ -75,6 +77,8 @@ public final class ChatController: ObservableObject {
     private let logStore: LogStore
     /// 钥匙串：读取额外环境变量的「值」。
     private let secretStore: any SecretStoring
+    /// 会话日志服务（目录/log.md/分片/进度）；由界面直接观察进度。
+    public let sessionLog: SessionLogService
 
     // MARK: - 内部状态
 
@@ -120,13 +124,19 @@ public final class ChatController: ObservableObject {
                     capacity: 2000,
                     fileURL: AppPaths.supportDirectory.appendingPathComponent("logs.ndjson")),
                 secretStore: any SecretStoring = KeychainSecretStore(),
+                sessionLog: SessionLogService? = nil,
                 interruptTimeout: TimeInterval = 5) {
+        let resolvedSessionLog = sessionLog ?? SessionLogService()
         self.coordinator = coordinator
         self.transcriptStore = transcriptStore
         self.logStore = logStore
         self.secretStore = secretStore
+        self.sessionLog = resolvedSessionLog
         self.service = ClaudeProcessService(prompting: coordinator,
                                             interruptTimeout: interruptTimeout)
+        resolvedSessionLog.errorHandler = { [weak self] message in
+            self?.log(.error, "会话日志", message)
+        }
     }
 
     // MARK: - 会话启动
@@ -178,6 +188,7 @@ public final class ChatController: ObservableObject {
         // 非空时 helper 只接受绑定列表内的 machine。绑定来源是会话本身，而不是
         // 当前全局机器清单，避免会话运行期间改设置导致权限漂移。
         let boundMachines = MachineNames.normalized(session.boundMachines)
+        startSessionLog(for: session, logPath: config.sessionLogPath)
         let sessionBinding: SessionBinding
         do {
             sessionBinding = try SessionBinding.resolve(session: session, config: config)
@@ -251,7 +262,7 @@ public final class ChatController: ObservableObject {
         let approvalSocketPath = "/tmp/ada-approval-\(session.id.uuidString.lowercased()).sock"
         let helperDirectMachines: [HelperDirectMachine] = sessionBinding.directIDs.compactMap { id in
             config.directMachines.first(where: { $0.id == id }).map {
-                HelperDirectMachine(id: $0.id, name: $0.name)
+                HelperDirectMachine(id: $0.id, name: $0.name, host: $0.host)
             }
         }
         do {
@@ -532,11 +543,31 @@ public final class ChatController: ObservableObject {
     /// 之后的 persistNow 会以本控制器的 messages 整体覆盖会话文件，两者保持一致。
     public func acceptUserMessage(_ message: ChatMessage) {
         messages.append(message)
+        sessionLog.append(message,
+                          title: activeSession?.title ?? "",
+                          boundMachines: activeSession?.boundMachines ?? [])
     }
 
     /// 同步会话标题（AppState 在首条用户消息时按设计文档 §6.9 生成标题）。
     public func updateSessionTitle(_ title: String) {
         activeSession?.title = title
+        sessionLog.updateTitle(title, boundMachines: activeSession?.boundMachines ?? [])
+    }
+
+    /// 启动当前会话的日志记录，并把生成的日志目录名回写到会话转录。
+    private func startSessionLog(for session: ChatSession, logPath: String?) {
+        sessionLog.beginSession(session, logPath: logPath)
+        guard let dirName = sessionLog.directoryName,
+              activeSession?.sessionLogDirectory != dirName else { return }
+        var updated = activeSession ?? session
+        updated.sessionLogDirectory = dirName
+        activeSession = updated
+        do {
+            try transcriptStore.save(updated)
+            onSessionUpdate?(updated)
+        } catch {
+            log(.warn, "会话日志", "回写日志目录名失败：\(error.localizedDescription)")
+        }
     }
 
     /// 当前会话的 App 侧 id；AppState 用它校验「发送目标与当前会话一致」。
@@ -629,6 +660,7 @@ public final class ChatController: ObservableObject {
         saveTask?.cancel()
         saveTask = nil
         persistNow()
+        sessionLog.flush()
         let hadSession = activeSession != nil
         let token = serviceSessionToken
         await service.stop(expectedSession: token)
@@ -637,6 +669,7 @@ public final class ChatController: ObservableObject {
         eventContinuation = nil
         eventTask?.cancel()
         eventTask = nil
+        sessionLog.finishSession()
         if hadSession {
             log(.info, "claude", "会话已停止")
         }
@@ -699,6 +732,7 @@ public final class ChatController: ObservableObject {
         generation += 1
         saveTask?.cancel()
         saveTask = nil
+        sessionLog.finishSession()
         eventContinuation?.finish()
         eventContinuation = nil
         eventTask?.cancel()
@@ -793,7 +827,13 @@ public final class ChatController: ObservableObject {
             reducer.apply(businessEvent)
             if reducer.messages.count > before {
                 // 归约器只追加消息，取新增的尾部即可（历史消息已在 begin 载入）。
-                messages.append(contentsOf: reducer.messages[before...])
+                let added = Array(reducer.messages[before...])
+                messages.append(contentsOf: added)
+                for message in added {
+                    sessionLog.append(message,
+                                      title: activeSession?.title ?? "",
+                                      boundMachines: activeSession?.boundMachines ?? [])
+                }
             }
             streamingText = reducer.streamingText
             streamingThinking = reducer.streamingThinking

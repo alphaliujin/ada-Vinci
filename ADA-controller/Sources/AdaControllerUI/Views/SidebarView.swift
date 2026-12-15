@@ -22,6 +22,7 @@ struct SidebarView: View {
     @State private var showRelayPopover = false
     @State private var showLogs = false
     @State private var showDirectConnect = false
+    @State private var aliasEditor: AliasEditorContext?
     @State private var alert: SidebarAlert?
 
     var body: some View {
@@ -130,6 +131,10 @@ struct SidebarView: View {
             DirectConnectSheet()
                 .environmentObject(appState)
         }
+        .sheet(item: $aliasEditor) { context in
+            AliasEditorSheet(context: context)
+                .environmentObject(appState)
+        }
         .alert(alertTitle,
                isPresented: Binding(
                    get: { alert != nil },
@@ -145,7 +150,7 @@ struct SidebarView: View {
                     Task { await deleteMachine(named: name) }
                 }
                 Button("取消", role: .cancel) {}
-            case .deleteFailed:
+            case .deleteFailed, .aliasFailed:
                 Button("好", role: .cancel) {}
             }
         } message: { item in
@@ -198,7 +203,8 @@ struct SidebarView: View {
     }
 
     private func machineRow(_ row: MachineStatus) -> some View {
-        HStack(spacing: 8) {
+        let alias = appState.alias(forMachine: row.name)
+        return HStack(spacing: 8) {
             StatusDot(color: row.state.tint, label: row.state.displayName)
             Text(row.label)
                 .lineLimit(1)
@@ -235,8 +241,20 @@ struct SidebarView: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
-        .help("\(row.label)：\(row.state.displayName)（右键可重连或删除）")
+        .help("\(row.label)：\(row.state.displayName)（右键可设置别名、重连或删除）")
         .contextMenu {
+            Button(alias == nil ? "增加别名" : "修改别名") {
+                aliasEditor = AliasEditorContext(machineName: row.name,
+                                                 currentAlias: alias ?? "")
+            }
+            if alias != nil {
+                Button("恢复原名") {
+                    if let error = appState.setMachineAlias(nil, forMachine: row.name) {
+                        alert = .aliasFailed(error)
+                    }
+                }
+            }
+            Divider()
             Button("重新连接") {
                 appState.reconnectMachine(named: row.name)
             }
@@ -312,6 +330,7 @@ struct SidebarView: View {
         case .importResult: return "导入配置"
         case .confirmDelete: return "删除被控机器？"
         case .deleteFailed: return "删除失败"
+        case .aliasFailed: return "设置别名失败"
         case nil: return ""
         }
     }
@@ -328,6 +347,8 @@ struct SidebarView: View {
             return "「\(name)」将从机器清单移除；已创建会话的绑定不受影响。"
         case .deleteFailed(let message):
             return message
+        case .aliasFailed(let message):
+            return message
         }
     }
 }
@@ -337,12 +358,78 @@ private enum SidebarAlert: Identifiable {
     case importResult(String)
     case confirmDelete(String)
     case deleteFailed(String)
+    case aliasFailed(String)
 
     var id: String {
         switch self {
         case .importResult(let message): return "import:\(message)"
         case .confirmDelete(let name): return "delete:\(name)"
-        case .deleteFailed(let message): return "error:\(message)"
+        case .deleteFailed(let message), .aliasFailed(let message): return "error:\(message)"
+        }
+    }
+}
+
+/// 机器别名编辑上下文。
+private struct AliasEditorContext: Identifiable {
+    let id = UUID()
+    let machineName: String
+    let currentAlias: String
+}
+
+/// 增加/修改机器别名的弹窗。
+private struct AliasEditorSheet: View {
+    @EnvironmentObject private var appState: AppState
+    @Environment(\.dismiss) private var dismiss
+    let context: AliasEditorContext
+
+    @State private var alias = ""
+    @State private var errorText: String?
+
+    private var isEditing: Bool { !context.currentAlias.isEmpty }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(isEditing ? "修改别名" : "增加别名")
+                .font(.title2)
+                .bold()
+            Text("主机：\(context.machineName)")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+            TextField("别名（最多 64 个字符）", text: $alias)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityIdentifier("machine-alias-field")
+            if let errorText {
+                Text(errorText)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+            HStack {
+                Spacer()
+                Button("取消") {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+                Button("保存") {
+                    save()
+                }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("machine-alias-save-button")
+            }
+        }
+        .padding(20)
+        .frame(width: 420)
+        .onAppear {
+            alias = context.currentAlias
+        }
+    }
+
+    private func save() {
+        if let error = appState.setMachineAlias(alias, forMachine: context.machineName) {
+            errorText = error
+        } else {
+            dismiss()
         }
     }
 }

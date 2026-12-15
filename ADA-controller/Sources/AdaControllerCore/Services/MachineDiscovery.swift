@@ -16,9 +16,12 @@ public struct DiscoveredMachine: Sendable, Equatable {
     public var arch: String
     public var agentVersion: String
     public var connectedForSec: Int
+    /// relay 侧保存的机器别名；空串表示无别名。
+    public var alias: String
 
     public init(name: String, identity: String, os: String, arch: String,
-                agentVersion: String, connectedForSec: Int, key: String = "") {
+                agentVersion: String, connectedForSec: Int, key: String = "",
+                alias: String = "") {
         self.name = name
         self.key = key
         self.identity = identity
@@ -26,13 +29,17 @@ public struct DiscoveredMachine: Sendable, Equatable {
         self.arch = arch
         self.agentVersion = agentVersion
         self.connectedForSec = connectedForSec
+        self.alias = alias
     }
 
     /// 路由/去重键：新版 relay 用 key（机器身份），旧版退回分组名。
     public var routeName: String { key.isEmpty ? name : key }
 
-    /// 展示名：机器身份优先，最后退回路由键。
-    public var label: String { identity.isEmpty ? routeName : identity }
+    /// 展示名：别名优先，其次机器身份，最后退回路由键。
+    public var label: String {
+        if !alias.isEmpty { return alias }
+        return identity.isEmpty ? routeName : identity
+    }
 }
 
 /// 发现实现的注入点（监控服务与测试共用）。
@@ -136,6 +143,7 @@ public struct RelayMachineDiscovery: MachineDiscovering {
         let key: String?
         let name: String?
         let identity: String?
+        let alias: String?
         let os: String?
         let arch: String?
         let agentVersion: String?
@@ -146,7 +154,8 @@ public struct RelayMachineDiscovery: MachineDiscovering {
                               os: os ?? "", arch: arch ?? "",
                               agentVersion: agentVersion ?? "",
                               connectedForSec: connectedForSec ?? 0,
-                              key: key ?? "")
+                              key: key ?? "",
+                              alias: alias ?? "")
         }
     }
 }

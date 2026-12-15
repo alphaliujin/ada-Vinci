@@ -166,6 +166,7 @@ func (c *clientEntry) snapshot() ClientInfo {
 type MachineInfo struct {
 	Key             string    `json:"key"`
 	Name            string    `json:"name"`
+	Alias           string    `json:"alias,omitempty"`
 	Hostname        string    `json:"hostname"`
 	Identity        string    `json:"identity"`
 	OS              string    `json:"os"`

@@ -248,6 +248,30 @@ final class MCPHelperConfigTests: XCTestCase {
         }
     }
 
+    func testDirectMachineHostIsNormalizedAndUsedAsAlias() throws {
+        try withTempDir { dir in
+            let id = UUID()
+            let json = """
+            {"relayURL":"","clientToken":"","machines":[],
+             "directMachines":[{"id":"\(id.uuidString)","name":" vps ","host":" 10.1.1.9 "}],
+             "approvalSocket":"/tmp/ada-approval.sock"}
+            """
+            let loaded = try MCPHelperConfig.load(from: try writeHelperConfig(json, in: dir))
+            XCTAssertEqual(loaded.directMachines,
+                           [HelperDirectMachine(id: id, name: "vps", host: "10.1.1.9")])
+
+            let blank = """
+            {"relayURL":"","clientToken":"","machines":[],
+             "directMachines":[{"id":"\(id.uuidString)","name":"vps","host":"  "}],
+             "approvalSocket":"/tmp/ada-approval.sock"}
+            """
+            let blankLoaded = try MCPHelperConfig.load(
+                from: try writeHelperConfig(blank, in: dir, name: "blank.json"))
+            XCTAssertEqual(blankLoaded.directMachines,
+                           [HelperDirectMachine(id: id, name: "vps", host: nil)])
+        }
+    }
+
     func testDirectConfigEncodingHasNoCredentialFields() throws {
         let id = UUID()
         let config = MCPHelperConfig(relayURL: "", clientToken: "", machines: [],

@@ -57,6 +57,8 @@ type Config struct {
 	Limits      LimitsConfig    `yaml:"limits"`
 	Keepalive   KeepaliveConfig `yaml:"keepalive"`
 	Log         LogConfig       `yaml:"log"`
+	// MachineAliasesFile 机器别名持久化文件（JSON，0600）；默认 machine-aliases.json。
+	MachineAliasesFile string `yaml:"machine_aliases_file"`
 }
 
 const (
@@ -166,6 +168,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.TLS.CacheDir == "" {
 		c.TLS.CacheDir = "./autocert-cache"
+	}
+	if c.MachineAliasesFile == "" {
+		c.MachineAliasesFile = "machine-aliases.json"
 	}
 	if c.Limits.MaxConnections == 0 {
 		c.Limits.MaxConnections = 64

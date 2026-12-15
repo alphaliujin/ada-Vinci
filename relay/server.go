@@ -68,10 +68,11 @@ func (cs *connState) session() *proto.Session {
 
 // Server 中继服务。测试可直接以 127.0.0.1:0 明文驱动（TLS 由 main.go 套 tls.NewListener）。
 type Server struct {
-	cfg   *Config
-	log   *slog.Logger
-	reg   *Registry
-	admin *adminStore
+	cfg     *Config
+	log     *slog.Logger
+	reg     *Registry
+	admin   *adminStore
+	aliases *machineAliasStore
 
 	// admin token 与轮换依赖：main.go 注入文件 store 与邮件设置 store（后者自带
 	// 发信器）；ServerDeps.Mail 仅作测试注入覆盖，测试可另注入假时钟与假 store。
@@ -163,6 +164,12 @@ func newServer(cfg *Config, logger *slog.Logger, deps ServerDeps) *Server {
 		now:           deps.Now,
 	}
 	s.sseTick.Store(int64(5 * time.Second))
+	s.aliases = &machineAliasStore{path: cfg.MachineAliasesFile, aliases: map[string]string{}}
+	if loaded, err := loadMachineAliasStore(cfg.MachineAliasesFile); err != nil {
+		logger.Error("加载机器别名存储失败", "path", cfg.MachineAliasesFile, "err", err)
+	} else {
+		s.aliases = loaded
+	}
 	return s
 }
 

@@ -110,4 +110,17 @@ final class MachineDiscoveryTests: XCTestCase {
         _ = try await discovery.discoverMachines()
         XCTAssertNil(box.request?.value(forHTTPHeaderField: MachineTokenScope.headerName))
     }
+
+    func testAliasFieldIsParsedAndPreferredAsLabel() async throws {
+        let response = #"{"machines":[{"key":"WIN-PC（10.0.0.2）","name":"win-group","identity":"WIN-PC（10.0.0.2）","alias":"办公室Windows","os":"windows","arch":"amd64","agentVersion":"1","connectedForSec":5}]}"#
+        let discovery = RelayMachineDiscovery(relayURL: URL(string: "wss://relay.example")!,
+                                              token: "C-token") { request in
+            (Data(response.utf8), HTTPURLResponse(url: request.url!, statusCode: 200,
+                                                  httpVersion: nil, headerFields: nil)!)
+        }
+        let machines = try await discovery.discoverMachines()
+        XCTAssertEqual(machines.count, 1)
+        XCTAssertEqual(machines[0].alias, "办公室Windows")
+        XCTAssertEqual(machines[0].label, "办公室Windows")
+    }
 }

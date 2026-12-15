@@ -385,7 +385,7 @@ func (s *Server) handleMailSettingsTest(w http.ResponseWriter, _ *http.Request) 
 
 func (s *Server) handleMachines(w http.ResponseWriter, _ *http.Request) {
 	machines, _ := s.reg.Snapshot()
-	writeJSON(w, http.StatusOK, map[string]any{"machines": machines})
+	writeJSON(w, http.StatusOK, map[string]any{"machines": s.applyAliases(machines)})
 }
 
 func (s *Server) handleClients(w http.ResponseWriter, _ *http.Request) {
@@ -417,6 +417,9 @@ func (s *Server) registerAdminRoutes(mux *http.ServeMux, readOnly bool) {
 	mux.HandleFunc("GET /api/events", s.adminAuth(s.handleEvents))
 	// 控制端自动发现：只读、控制端令牌鉴权（本地与公网都开放）。
 	mux.HandleFunc("GET /api/discovery/machines", s.handleDiscoveryMachines)
+	// 控制端同步机器别名：控制端令牌鉴权（本地与公网都开放）。
+	mux.HandleFunc("PUT /api/discovery/machines/{key}/alias",
+		s.protectJSON(s.handleMachineAlias))
 	if !readOnly {
 		mux.HandleFunc("POST /api/machines/{name}/kick",
 			s.protectState(s.adminAuth(s.handleKick)))

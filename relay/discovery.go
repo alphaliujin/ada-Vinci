@@ -12,6 +12,7 @@ type discoveredMachineView struct {
 	Name            string    `json:"name"`
 	Hostname        string    `json:"hostname"`
 	Identity        string    `json:"identity"`
+	Alias           string    `json:"alias,omitempty"`
 	OS              string    `json:"os"`
 	Arch            string    `json:"arch"`
 	AgentVersion    string    `json:"agentVersion"`
@@ -54,11 +55,12 @@ func (s *Server) handleDiscoveryMachines(w http.ResponseWriter, r *http.Request)
 		}
 		machines = s.reg.VisibleMachines(allowed)
 	}
+	machines = s.applyAliases(machines)
 	views := make([]discoveredMachineView, 0, len(machines))
 	for _, m := range machines {
 		views = append(views, discoveredMachineView{
 			Key: m.Key, Name: m.Name, Hostname: m.Hostname, Identity: m.Identity,
-			OS: m.OS, Arch: m.Arch, AgentVersion: m.AgentVersion,
+			Alias: m.Alias, OS: m.OS, Arch: m.Arch, AgentVersion: m.AgentVersion,
 			ConnectedAt: m.ConnectedAt, ConnectedForSec: m.ConnectedForSec,
 		})
 	}

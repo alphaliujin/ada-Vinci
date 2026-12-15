@@ -77,8 +77,15 @@ struct AdaMCPMain {
                                             directNames: directNames)
 
         let allowed = Set(config.machines).union(directNames)
+        var machineAliases: [String: [String]] = [:]
+        for machine in config.directMachines {
+            if let host = machine.host, !host.isEmpty {
+                machineAliases[machine.name, default: []].append(host)
+            }
+        }
         let server = MCPServer(router: router,
                                allowedMachines: allowed,
+                               machineAliases: machineAliases,
                                write: { data in
             // stdout 只允许写 MCP 应答（NDJSON）。写失败向上抛给 MCPServer，
             // 不在本闭包里打印任何内容，避免污染协议通道。

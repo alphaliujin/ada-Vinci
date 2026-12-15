@@ -18,10 +18,13 @@ import Foundation
 public struct HelperDirectMachine: Codable, Equatable, Sendable {
     public var id: UUID
     public var name: String
+    /// 主机名或 IP（可选，仅用于 machine 参数别名匹配，不参与审批身份）。
+    public var host: String?
 
-    public init(id: UUID, name: String) {
+    public init(id: UUID, name: String, host: String? = nil) {
         self.id = id
         self.name = name
+        self.host = host
     }
 }
 
@@ -179,7 +182,9 @@ public struct MCPHelperConfig: Codable, Equatable, Sendable {
                 throw MCPHelperConfigError.invalid(
                     "directMachines 存在重复项：「\(name)」，与 relay 机器或另一台直连机器重名")
             }
-            return HelperDirectMachine(id: raw.id, name: name)
+            let host = raw.host?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return HelperDirectMachine(id: raw.id, name: name,
+                                       host: host?.isEmpty == false ? host : nil)
         }
 
         let socket = config.approvalSocket?

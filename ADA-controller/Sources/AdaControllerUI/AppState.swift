@@ -76,7 +76,61 @@ public final class AppState: ObservableObject {
             directStatuses.first(where: { $0.name == machine.name })
                 ?? MachineStatus(name: machine.name, state: .unknown, channels: 0)
         }
-        return MachineMerge.merging(relay: relay, direct: direct)
+        let merged = MachineMerge.merging(relay: relay, direct: direct)
+        return merged.map { status in
+            guard let alias = MachineAliases.normalized(config.machineAliases[status.name]) else {
+                return status
+            }
+            var updated = status
+            updated.displayName = alias
+            return updated
+        }
+    }
+
+    /// 该机器是否已有别名。
+    public func alias(forMachine name: String) -> String? {
+        MachineAliases.normalized(config.machineAliases[name])
+    }
+
+    /// 设置或清除机器别名：本地校验并落盘后，中继机器立即同步到 relay。
+    /// - Returns: 成功返回 nil；失败返回可读错误文案。
+    public func setMachineAlias(_ alias: String?, forMachine name: String) -> String? {
+        let key = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, !MachineAliases.containsForbiddenCharacter(key) else {
+            return "机器标识无效，无法设置别名"
+        }
+        let normalized: String?
+        if let alias {
+            if let error = MachineAliases.validationError(alias) {
+                return error
+            }
+            normalized = MachineAliases.normalized(alias)
+        } else {
+            normalized = nil
+        }
+        var updated = config
+        if let normalized {
+            updated.machineAliases[key] = normalized
+        } else {
+            updated.machineAliases.removeValue(forKey: key)
+        }
+        do {
+            try ConfigStore.validate(updated)
+            try configStore.save(updated)
+        } catch {
+            log(.error, "机器", "保存机器别名失败：\(error.localizedDescription)")
+            return "保存别名失败：\(error.localizedDescription)"
+        }
+        config = updated
+        if let normalized {
+            log(.info, "机器", "设置别名：\(key) → \(normalized)")
+        } else {
+            log(.info, "机器", "恢复机器原名：\(key)")
+        }
+        if !isDirectMachine(key) {
+            syncAliasToRelay(key: key, alias: normalized)
+        }
+        return nil
     }
 
     /// 该机器名是否来自直连配置。
@@ -97,6 +151,7 @@ public final class AppState: ObservableObject {
 
     private let configStore: ConfigStore
     private let secretStore: any SecretStoring
+    private let aliasClient: RelayAliasClient
     private let transcriptStore: TranscriptStore
     private let logStore: LogStore
     private let coordinator: PermissionCoordinator
@@ -146,8 +201,10 @@ public final class AppState: ObservableObject {
                     capacity: 2000,
                     fileURL: AppPaths.supportDirectory.appendingPathComponent("logs.ndjson")),
                 coordinator: PermissionCoordinator = PermissionCoordinator(),
-                directVerifier: (any DirectSSHVerifying & DirectMachineChecking & DirectHostTrusting)? = nil) {
+                directVerifier: (any DirectSSHVerifying & DirectMachineChecking & DirectHostTrusting)? = nil,
+                aliasClient: RelayAliasClient = RelayAliasClient()) {
         self.configStore = configStore
+        self.aliasClient = aliasClient
         let uitest: Bool
         #if DEBUG
         uitest = ProcessInfo.processInfo.environment["ADA_CONTROLLER_UITEST"] == "1"
@@ -538,7 +595,7 @@ public final class AppState: ObservableObject {
         case .idle, .stopped, .failed:
             break
         }
-        return monitor != nil || directMonitor != nil
+        return monitor != nil || directMonitor != nil || chatController.sessionLog.isActive
     }
 
     /// 退出前收尾（幂等、有界）：停止 claude 子进程与 relay 监控。
@@ -556,6 +613,7 @@ public final class AppState: ObservableObject {
         // 停止 claude 子进程：否则「退出」后它（连同 ada-mcp 与第二条 relay
         // 连接）仍会跑完当前轮次，长时间远端工具调用可能持续数分钟。
         await chatController.shutdown(invalidateStartup: true)
+        chatController.sessionLog.shutdown()
         stopMonitor()
         stopDirectMonitor()
         log(.info, "应用", "退出收尾完成：会话进程与 relay 监控已停止")
@@ -1299,6 +1357,52 @@ public final class AppState: ObservableObject {
         }
     }
 
+    // MARK: - 机器别名同步
+
+    /// 单个中继机器别名变更后同步到 relay（直连机器不会调用）。
+    private func syncAliasToRelay(key: String, alias: String?) {
+        guard let relayURL = URL(string: config.relayURL) else { return }
+        guard let token = clientToken?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !token.isEmpty else {
+            log(.warn, "机器", "未配置中继令牌，别名仅保存在本地")
+            return
+        }
+        let client = aliasClient
+        Task { [weak self] in
+            do {
+                try await client.setAlias(relayURL: relayURL, token: token,
+                                          machineKey: key, alias: alias)
+                if let alias {
+                    self?.log(.info, "机器", "已同步别名到中转服务器：\(key) → \(alias)")
+                } else {
+                    self?.log(.info, "机器", "已通知中转服务器恢复机器原名：\(key)")
+                }
+            } catch {
+                self?.log(.warn, "机器",
+                          "同步别名到中转服务器失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// 启动监控时把本地全部中继机器别名同步一遍（覆盖离线修改与 relay 重启）。
+    private func syncAllAliasesToRelay(token: String, relayURL: URL) {
+        let directNames = Set(config.directMachines.map(\.name))
+        let entries = config.machineAliases.filter { !directNames.contains($0.key) }
+        guard !entries.isEmpty else { return }
+        let client = aliasClient
+        Task { [weak self] in
+            for (key, alias) in entries.sorted(by: { $0.key < $1.key }) {
+                do {
+                    try await client.setAlias(relayURL: relayURL, token: token,
+                                              machineKey: key, alias: alias)
+                } catch {
+                    self?.log(.warn, "机器",
+                              "同步别名到中转服务器失败（\(key)）：\(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
     // MARK: - 监控装配
 
     /// 停止旧监控并创建/启动新服务；快照流由单一消费者任务驱动。
@@ -1334,6 +1438,7 @@ public final class AppState: ObservableObject {
         }
         log(.info, "relay",
             "开始监控 \(config.relayURL)（机器 \(config.machines.count) 台）")
+        syncAllAliasesToRelay(token: token, relayURL: url)
     }
 
     /// 取消快照消费任务并停止服务；服务 stop 幂等，与任务内的收尾可安全并发。

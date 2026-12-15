@@ -73,6 +73,10 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var inheritUserSettings: Bool
     /// claude 会话工作目录；nil 表示使用 AppPaths.workspaceURL。
     public var workspacePath: String?
+    /// 会话日志根目录；nil 或空白表示不启用会话日志。
+    public var sessionLogPath: String?
+    /// 被控机器别名：机器标识（路由键）→ 显示别名；旧配置缺省为空。
+    public var machineAliases: [String: String]
 
     /// 构造配置；所有参数都有默认值，调用方只需覆盖关心的字段。
     public init(relayURL: String = AppConfig.defaultRelayURL,
@@ -87,7 +91,9 @@ public struct AppConfig: Codable, Equatable, Sendable {
                 environment: [String: String] = [:],
                 customSystemPrompt: String? = nil,
                 inheritUserSettings: Bool = true,
-                workspacePath: String? = nil) {
+                workspacePath: String? = nil,
+                sessionLogPath: String? = nil,
+                machineAliases: [String: String] = [:]) {
         self.relayURL = relayURL
         self.machines = machines
         self.directMachines = directMachines
@@ -101,6 +107,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.customSystemPrompt = customSystemPrompt
         self.inheritUserSettings = inheritUserSettings
         self.workspacePath = workspacePath
+        self.sessionLogPath = sessionLogPath
+        self.machineAliases = machineAliases
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -110,7 +118,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         /// 仅键名；环境变量的值不写入配置文件（设计文档 §6.8）。
         case environmentKeys
         case customSystemPrompt
-        case inheritUserSettings, workspacePath
+        case inheritUserSettings, workspacePath, sessionLogPath, machineAliases
     }
 
     /// 自定义解码：字段缺失时使用文档化默认值，兼容部分/旧版 JSON。
@@ -143,6 +151,9 @@ public struct AppConfig: Codable, Equatable, Sendable {
         inheritUserSettings = try container.decodeIfPresent(Bool.self,
                                                             forKey: .inheritUserSettings) ?? true
         workspacePath = try container.decodeIfPresent(String.self, forKey: .workspacePath)
+        sessionLogPath = try container.decodeIfPresent(String.self, forKey: .sessionLogPath)
+        machineAliases = try container.decodeIfPresent([String: String].self,
+                                                       forKey: .machineAliases) ?? [:]
     }
 
     /// 自定义编码：环境变量只写排序后的键名（environmentKeys），
@@ -162,5 +173,9 @@ public struct AppConfig: Codable, Equatable, Sendable {
         try container.encodeIfPresent(customSystemPrompt, forKey: .customSystemPrompt)
         try container.encode(inheritUserSettings, forKey: .inheritUserSettings)
         try container.encodeIfPresent(workspacePath, forKey: .workspacePath)
+        try container.encodeIfPresent(sessionLogPath, forKey: .sessionLogPath)
+        if !machineAliases.isEmpty {
+            try container.encode(machineAliases, forKey: .machineAliases)
+        }
     }
 }

@@ -220,12 +220,14 @@ public actor RelayMonitorService {
         return out
     }
 
-    /// 展示名与 relay 仪表盘（`identity || name`）一致：identity 为空或与
-    /// 路由键相同时不额外覆盖。
+    /// 展示名：优先 relay 侧别名，其次与 relay 仪表盘一致的 identity；
+    /// 与路由键相同或为空时不额外覆盖。
     private static func displayName(for machine: DiscoveredMachine?,
                                     routeName: String) -> String? {
-        guard let identity = machine?.identity,
-              !identity.isEmpty, identity != routeName else { return nil }
+        guard let machine else { return nil }
+        if !machine.alias.isEmpty { return machine.alias }
+        let identity = machine.identity
+        guard !identity.isEmpty, identity != routeName else { return nil }
         return identity
     }
 

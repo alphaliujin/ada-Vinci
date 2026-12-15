@@ -158,6 +158,8 @@ public enum ClaudeArgumentsBuilder {
                 "本会话绑定的被控机器（只能操作以下机器）：",
             ]
             lines.append(contentsOf: machines.map { "- \($0)" })
+            lines.append("machine 参数可直接复制上面每行 `- ` 后的完整标识；"
+                         + "也可以只填其中的主机名或括注的 IP，大小写不敏感。")
             lines.append("不要尝试操作绑定列表之外的机器；这些机器对本会话不可用。")
             if options.hasDirectMachines {
                 lines.append("其中直连机器的每次操作都会在 App 中请求用户确认；"

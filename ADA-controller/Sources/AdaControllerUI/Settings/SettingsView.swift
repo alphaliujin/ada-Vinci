@@ -38,15 +38,17 @@ struct SettingsValidation: Equatable {
     var relayError: String?
     var machinesError: String?
     var environmentError: String?
+    var sessionLogError: String?
 
     /// 保存按钮的可用条件：所有字段均无错误。
     var isValid: Bool {
         relayError == nil && machinesError == nil && environmentError == nil
+            && sessionLogError == nil
     }
 
     /// 保存栏使用的一句话摘要（第一条错误）。
     var summary: String? {
-        relayError ?? machinesError ?? environmentError
+        relayError ?? machinesError ?? environmentError ?? sessionLogError
     }
 }
 
@@ -71,6 +73,7 @@ struct SettingsDraft: Equatable {
     var permissionMode: PermissionMode
     var inheritUserSettings: Bool
     var workspacePath: String
+    var sessionLogPath: String
     var environmentEntries: [EnvironmentEntry]
     var remoteToolsRequireApproval: Bool
     var customSystemPrompt: String
@@ -97,6 +100,7 @@ struct SettingsDraft: Equatable {
         self.permissionMode = config.permissionMode
         self.inheritUserSettings = config.inheritUserSettings
         self.workspacePath = config.workspacePath ?? ""
+        self.sessionLogPath = config.sessionLogPath ?? ""
         // 键来自配置（设计约定），值按同名键从钥匙串 JSON 中取。
         self.environmentEntries = config.environment.keys.sorted().map { key in
             EnvironmentEntry(key: key, value: environmentValues[key] ?? "")
@@ -177,6 +181,17 @@ struct SettingsDraft: Equatable {
                 break
             }
         }
+
+        // 会话日志保存路径：留空不启用；非空必须为绝对路径或以 ~ 开头且无控制字符。
+        let logPath = sessionLogPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !logPath.isEmpty {
+            if logPath.rangeOfCharacter(from: .controlCharacters) != nil {
+                result.sessionLogError = "会话日志保存路径不能包含控制字符。"
+            } else if !(logPath.hasPrefix("/") || logPath.hasPrefix("~")) {
+                result.sessionLogError = "会话日志保存路径必须是绝对路径（/ 开头）或以 ~ 开头，"
+                    + "例如 ~/Documents/ADA-logs；留空则不启用。"
+            }
+        }
         return result
     }
 
@@ -247,6 +262,10 @@ struct SettingsDraft: Equatable {
         if workspaceValue != baseline.workspacePath {
             config.workspacePath = workspaceValue
         }
+        let sessionLogValue = Self.nonEmpty(sessionLogPath)
+        if sessionLogValue != baseline.sessionLogPath {
+            config.sessionLogPath = sessionLogValue
+        }
 
         // “远程工具逐次确认”既影响启动权限模式，也写入配置以保持一致。
         if remoteToolsRequireApproval != baseline.remoteToolsRequireApproval {
@@ -275,6 +294,7 @@ struct SettingsDraft: Equatable {
         permissionMode = savedConfig.permissionMode
         inheritUserSettings = savedConfig.inheritUserSettings
         workspacePath = savedConfig.workspacePath ?? ""
+        sessionLogPath = savedConfig.sessionLogPath ?? ""
         environmentEntries = savedConfig.environment.keys.sorted().map { key in
             EnvironmentEntry(key: key, value: values[key] ?? "")
         }

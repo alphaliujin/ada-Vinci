@@ -332,6 +332,19 @@ final class ClaudeArgumentsBuilderTests: XCTestCase {
         XCTAssertFalse(prompt.hasSuffix("\n"), "无自定义提示时不应有结尾空行")
     }
 
+    /// 系统提示明确告知 machine 可填完整标识、主机名或 IP，
+    /// 避免模型把「主机名（私网IP）」展示串拆开后无法命中绑定。
+    func testSystemPromptExplainsAcceptedMachineValues() {
+        let key = "WIN-LA874NJ8C95（10.67.58.241）"
+        let prompt = ClaudeArgumentsBuilder.systemPrompt(
+            for: makeOptions(machines: [key]))
+        XCTAssertTrue(prompt.contains("- \(key)"), "应按行列出完整标识：\(prompt)")
+        XCTAssertTrue(prompt.contains("machine 参数"), "应说明 machine 参数用法：\(prompt)")
+        XCTAssertTrue(prompt.contains("完整标识"), "应说明可填完整标识：\(prompt)")
+        XCTAssertTrue(prompt.contains("主机名"), "应说明可填主机名：\(prompt)")
+        XCTAssertTrue(prompt.contains("IP"), "应说明可填 IP：\(prompt)")
+    }
+
     /// 系统提示要求模型用中文回答，思考过程同样使用中文。
     func testSystemPromptRequestsChineseOutputIncludingThinking() {
         for machines in [["win-pc"], []] {

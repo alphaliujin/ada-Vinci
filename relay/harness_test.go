@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -59,6 +60,9 @@ func startRelay(t *testing.T, mutate func(*Config)) *testRelay {
 	cfg := testConfig()
 	if mutate != nil {
 		mutate(cfg)
+	}
+	if cfg.MachineAliasesFile == "" {
+		cfg.MachineAliasesFile = filepath.Join(t.TempDir(), "machine-aliases.json")
 	}
 	cfg.applyDefaults()
 	if err := cfg.Validate(); err != nil {

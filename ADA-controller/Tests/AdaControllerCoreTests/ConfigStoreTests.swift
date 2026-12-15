@@ -274,6 +274,53 @@ final class ConfigStoreTests: XCTestCase {
         }
     }
 
+    func testSessionLogPathValidationAndRoundTrip() throws {
+        try withTempSupport { _ in
+            let store = ConfigStore(url: AppPaths.configURL)
+            let config = AppConfig(sessionLogPath: "~/ADA-logs")
+            try store.save(config)
+            XCTAssertEqual(try store.load().sessionLogPath, "~/ADA-logs")
+            XCTAssertNoThrow(try ConfigStore.validate(AppConfig(sessionLogPath: nil)))
+            XCTAssertNoThrow(try ConfigStore.validate(AppConfig(sessionLogPath: "/tmp/logs")))
+
+            for bad in ["   ", "relative/logs", "/tmp/logs\nnext"] {
+                XCTAssertThrowsError(try ConfigStore.validate(
+                    AppConfig(sessionLogPath: bad))) { error in
+                    guard case .invalid(let message)? = error as? ConfigError else {
+                        return XCTFail("非法 sessionLogPath 应抛出 invalid，实际：\(error)")
+                    }
+                    XCTAssertTrue(message.contains("sessionLogPath"),
+                                  "错误信息应指明 sessionLogPath：\(message)")
+                }
+            }
+        }
+    }
+
+    func testMachineAliasesRoundTripAndValidation() throws {
+        try withTempSupport { _ in
+            let store = ConfigStore(url: AppPaths.configURL)
+            let config = AppConfig(machineAliases: ["WIN（10.0.0.1）": "办公室 Windows"])
+            try store.save(config)
+            XCTAssertEqual(try store.load().machineAliases, ["WIN（10.0.0.1）": "办公室 Windows"])
+
+            XCTAssertNoThrow(try ConfigStore.validate(AppConfig(machineAliases: [:])))
+            for bad in [
+                ["box": ""],
+                ["box": String(repeating: "a", count: 65)],
+                ["box": "别名\n换行"],
+                ["  ": "别名"],
+            ] {
+                XCTAssertThrowsError(try ConfigStore.validate(
+                    AppConfig(machineAliases: bad))) { error in
+                    guard case .invalid(let message)? = error as? ConfigError else {
+                        return XCTFail("非法 machineAliases 应抛出 invalid，实际：\(error)")
+                    }
+                    XCTAssertTrue(message.contains("machineAliases"), message)
+                }
+            }
+        }
+    }
+
     // MARK: - 直连机器
 
     func testLegacyConfigDecodesWithNoDirectMachines() throws {

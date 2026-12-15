@@ -39,6 +39,7 @@ struct GeneralSettingsTab: View {
                 claudeGroup
                 modelAndPermissionGroup
                 workspaceGroup
+                sessionLogGroup
             }
             .padding(.vertical, 4)
         }
@@ -277,6 +278,36 @@ struct GeneralSettingsTab: View {
         }
     }
 
+    // MARK: - 会话日志
+
+    private var sessionLogGroup: some View {
+        GroupBox("会话日志") {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    TextField("留空不启用；选择保存目录", text: $draft.sessionLogPath)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(.body, design: .monospaced))
+                        .accessibilityIdentifier("settings-session-log-path-field")
+                    Button("选择…") {
+                        chooseSessionLogDirectory()
+                    }
+                }
+                if let error = draft.validation.sessionLogError {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+                Text("每新建会话按创建时间在该目录下建子目录，写入 log.md 与会话内容分片"
+                     + " session-*.md；当前分片超过 400 KB 且空闲 1 分钟后自动新建分片。"
+                     + "留空不启用。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(6)
+        }
+    }
+
     // MARK: - 动作
 
     /// 测试连接（针对已保存的配置；结果内联展示，不弹 alert）。
@@ -351,6 +382,20 @@ struct GeneralSettingsTab: View {
         panel.message = "选择 claude 会话的工作目录"
         if panel.runModal() == .OK, let url = panel.url {
             draft.workspacePath = url.path
+        }
+    }
+
+    /// 选择会话日志保存目录（留空即停用；选择后启用）。
+    private func chooseSessionLogDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        panel.prompt = "选择"
+        panel.message = "选择会话日志保存目录"
+        if panel.runModal() == .OK, let url = panel.url {
+            draft.sessionLogPath = url.path
         }
     }
 }

@@ -8,6 +8,7 @@ final class AppStateDiscoveryTests: XCTestCase {
     private var tempDir: URL!
     private var state: AppState!
     private var secrets: InMemorySecretStore!
+    private let aliasBox = AliasCaptureBox()
 
     override func setUp() async throws {
         tempDir = FileManager.default.temporaryDirectory
@@ -24,7 +25,10 @@ final class AppStateDiscoveryTests: XCTestCase {
             secretStore: secrets,
             transcriptStore: TranscriptStore(directory: tempDir.appendingPathComponent("sessions")),
             logStore: LogStore(capacity: 100,
-                               fileURL: tempDir.appendingPathComponent("logs.ndjson")))
+                               fileURL: tempDir.appendingPathComponent("logs.ndjson")),
+            aliasClient: RelayAliasClient(fetch: { [aliasBox] in
+                try await aliasBox.fetch($0)
+            }))
         state.start()
         addTeardownBlock { [state] in
             await state?.shutdown()
@@ -237,6 +241,109 @@ private final class FailingMachineTokenWriteStore: SecretStoring, @unchecked Sen
 
 /// 设置草稿与外部配置变更的合并语义：只有用户实际编辑过的字段才能覆盖
 /// 保存瞬间的最新配置，避免设置窗口开着时侧栏导入的 relay/机器被回滚。
+
+@MainActor
+final class AppStateAliasTests: XCTestCase {
+    private var tempDir: URL!
+    private var state: AppState!
+    private var secrets: InMemorySecretStore!
+    private let aliasBox = AliasCaptureBox()
+
+    override func setUp() async throws {
+        tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ada-alias-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        setenv("ADA_CONTROLLER_SUPPORT", tempDir.path, 1)
+        let configStore = ConfigStore(url: tempDir.appendingPathComponent("config.json"))
+        try configStore.save(AppConfig())
+        secrets = InMemorySecretStore()
+        state = AppState(
+            configStore: configStore,
+            secretStore: secrets,
+            transcriptStore: TranscriptStore(directory: tempDir.appendingPathComponent("sessions")),
+            logStore: LogStore(capacity: 100,
+                               fileURL: tempDir.appendingPathComponent("logs.ndjson")),
+            aliasClient: RelayAliasClient(fetch: { [aliasBox] in
+                try await aliasBox.fetch($0)
+            }))
+        state.start()
+        addTeardownBlock { [state] in
+            await state?.shutdown()
+        }
+    }
+
+    override func tearDown() async throws {
+        if let tempDir { try? FileManager.default.removeItem(at: tempDir) }
+    }
+
+    func testAliasOverridesMachineLabelAndPersistsLocally() throws {
+        state.apply(MonitorSnapshot(
+            relay: RelayStatus(state: .connected),
+            machines: [MachineStatus(name: "box-2", state: .online, channels: 0)],
+            discoveredNames: ["box-2"], bytesIn: 0, bytesOut: 0, updatedAt: Date()))
+        XCTAssertEqual(state.machines.first?.label, "box-2")
+
+        XCTAssertNil(state.setMachineAlias("办公室 Windows", forMachine: "box-2"))
+        XCTAssertEqual(state.alias(forMachine: "box-2"), "办公室 Windows")
+        XCTAssertEqual(state.machines.first?.label, "办公室 Windows")
+        XCTAssertEqual(state.config.machineAliases["box-2"], "办公室 Windows")
+        let stored = try ConfigStore(url: tempDir.appendingPathComponent("config.json")).load()
+        XCTAssertEqual(stored.machineAliases["box-2"], "办公室 Windows")
+
+        XCTAssertNotNil(state.setMachineAlias("   ", forMachine: "box-2"))
+        XCTAssertEqual(state.alias(forMachine: "box-2"), "办公室 Windows")
+
+        XCTAssertNil(state.setMachineAlias(nil, forMachine: "box-2"))
+        XCTAssertNil(state.alias(forMachine: "box-2"))
+        XCTAssertEqual(state.machines.first?.label, "box-2")
+    }
+
+    func testAliasSyncsToRelayWithClientToken() async throws {
+        XCTAssertNil(state.save(config: AppConfig(relayURL: "ws://127.0.0.1:1",
+                                                  machines: ["box-2"]),
+                                token: "C-client-token", environmentValues: [:]))
+        XCTAssertNil(state.setMachineAlias("办公室", forMachine: "box-2"))
+        let synced = try await aliasBox.waitForRequests(count: 1)
+        XCTAssertTrue(synced, "应同步别名到 relay")
+        let setRequest = try XCTUnwrap(aliasBox.requests.first)
+        XCTAssertEqual(setRequest.httpMethod, "PUT")
+        XCTAssertEqual(setRequest.url?.path, "/api/discovery/machines/box-2/alias")
+        XCTAssertEqual(setRequest.value(forHTTPHeaderField: "Authorization"), "Bearer C-client-token")
+        let setBody = try JSONSerialization.jsonObject(
+            with: try XCTUnwrap(setRequest.httpBody)) as? [String: String]
+        XCTAssertEqual(setBody?["alias"], "办公室")
+
+        XCTAssertNil(state.setMachineAlias(nil, forMachine: "box-2"))
+        let cleared = try await aliasBox.waitForRequests(count: 2)
+        XCTAssertTrue(cleared)
+        let clearBody = try JSONSerialization.jsonObject(
+            with: try XCTUnwrap(aliasBox.requests[1].httpBody)) as? [String: String]
+        XCTAssertEqual(clearBody?["alias"], "", "恢复原名应通知 relay 清除别名")
+    }
+}
+
+private final class AliasCaptureBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [URLRequest] = []
+    var requests: [URLRequest] {
+        lock.lock(); defer { lock.unlock() }; return stored
+    }
+    func fetch(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        lock.lock(); stored.append(request); lock.unlock()
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200,
+                                       httpVersion: nil, headerFields: nil)!
+        return (Data(), response)
+    }
+    func waitForRequests(count: Int, timeout: TimeInterval = 3) async throws -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if requests.count >= count { return true }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        return requests.count >= count
+    }
+}
+
 final class SettingsDraftMergeTests: XCTestCase {
     private func makeConfig() -> AppConfig {
         var config = AppConfig()
@@ -280,6 +387,29 @@ final class SettingsDraftMergeTests: XCTestCase {
         let merged = draft.makeConfig(preserving: old)
         XCTAssertTrue(merged.remoteToolsRequireApproval)
         XCTAssertEqual(merged.permissionMode, .ask)
+    }
+
+    func testSessionLogPathValidationAndSave() {
+        var config = makeConfig()
+        config.sessionLogPath = "/tmp/old-logs"
+        var draft = SettingsDraft(config: config, tokenPresent: true, environmentValues: [:])
+
+        XCTAssertNil(draft.validation.sessionLogError)
+        draft.sessionLogPath = "relative/path"
+        XCTAssertNotNil(draft.validation.sessionLogError)
+        XCTAssertFalse(draft.validation.isValid)
+
+        draft.sessionLogPath = "~/ADA-logs"
+        XCTAssertNil(draft.validation.sessionLogError)
+        let merged = draft.makeConfig(preserving: config)
+        XCTAssertEqual(merged.sessionLogPath, "~/ADA-logs")
+        draft.commitAfterSave(tokenSaved: false, savedConfig: merged)
+        XCTAssertEqual(draft.sessionLogPath, "~/ADA-logs")
+
+        draft.sessionLogPath = "   "
+        XCTAssertNil(draft.validation.sessionLogError)
+        let disabled = draft.makeConfig(preserving: merged)
+        XCTAssertNil(disabled.sessionLogPath, "清空路径应停用会话日志")
     }
 
     func testCommitAfterSaveAdoptsMergedConfigAsNewBaseline() {

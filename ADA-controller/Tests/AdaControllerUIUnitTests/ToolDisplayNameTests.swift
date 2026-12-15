@@ -1,4 +1,5 @@
 import XCTest
+@testable import AdaControllerCore
 @testable import AdaControllerUI
 
 final class ToolDisplayNameTests: XCTestCase {

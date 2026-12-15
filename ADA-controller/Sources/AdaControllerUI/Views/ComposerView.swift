@@ -24,7 +24,10 @@ struct ComposerView: View {
     var body: some View {
         VStack(spacing: 8) {
             HStack(alignment: .bottom, spacing: 8) {
-                editor
+                VStack(alignment: .leading, spacing: 2) {
+                    editor
+                    SessionLogBar(sessionLog: chat.sessionLog)
+                }
                 actionButtons
             }
             HStack {
@@ -180,6 +183,84 @@ struct ComposerView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+        }
+    }
+}
+
+// MARK: - 会话日志进度条
+
+/// 紧贴输入框下沿的会话日志分片进度条：细线占满输入框宽度，
+/// 最右侧是手动保存按钮（保存当前分片并新建分片）。
+struct SessionLogBar: View {
+    @ObservedObject var sessionLog: SessionLogService
+
+    enum Level: Equatable {
+        case normal, warning, critical, overflow
+    }
+
+    static func level(for progress: Double) -> Level {
+        if progress > 1 { return .overflow }
+        if progress >= 0.95 { return .critical }
+        if progress >= 0.75 { return .warning }
+        return .normal
+    }
+
+    static func fillFraction(for progress: Double) -> CGFloat {
+        CGFloat(min(max(progress, 0), 1))
+    }
+
+    private var color: Color {
+        switch Self.level(for: sessionLog.progress) {
+        case .normal: return .blue
+        case .warning: return .orange
+        case .critical: return .red
+        case .overflow: return Color(red: 0.55, green: 0, blue: 0)
+        }
+    }
+
+    private var tooltip: String {
+        let bytes = sessionLog.currentFileSize
+        let ratio = sessionLog.progress
+        let percent = Int((ratio * 100).rounded())
+        let name = sessionLog.currentFileURL?.lastPathComponent ?? ""
+        return "会话日志：\(bytes) / \(SessionLogService.maxSessionFileBytes) 字节"
+            + "（\(percent)%）" + (name.isEmpty ? "" : " · \(name)")
+    }
+
+    var body: some View {
+        if sessionLog.isActive {
+            HStack(spacing: 6) {
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        Capsule(style: .continuous)
+                            .fill(Color.secondary.opacity(0.2))
+                        Capsule(style: .continuous)
+                            .fill(color)
+                            .frame(
+                                width: proxy.size.width
+                                    * Self.fillFraction(for: sessionLog.progress))
+                    }
+                }
+                .frame(height: 3)
+                .help(tooltip)
+                .accessibilityElement()
+                .accessibilityLabel("会话日志大小")
+                .accessibilityValue(tooltip)
+                .accessibilityIdentifier("session-log-progress")
+
+                Button {
+                    sessionLog.manualRotate()
+                } label: {
+                    Image(systemName: "square.and.arrow.down")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.borderless)
+                .help("保存当前会话文件并新建一个会话文件")
+                .accessibilityLabel("保存会话日志并新建文件")
+                .accessibilityIdentifier("session-log-save-button")
+            }
+            .frame(height: 14)
         }
     }
 }

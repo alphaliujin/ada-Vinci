@@ -297,6 +297,103 @@ final class MCPServerTests: XCTestCase {
         XCTAssertEqual(router.machinesCalled, [:])
     }
 
+    /// 复合身份键（主机名（私网IP））绑定时，machine 传主机名、IP 或半角写法
+    /// 都应解析回规范标识后再路由。
+    func testMachineAliasesResolveToBoundCanonicalKey() async throws {
+        let key = "WIN-LA874NJ8C95（10.67.58.241）"
+        let router = MCPFakeRouter()
+        let source = GatedLineSource([
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"exec","arguments":{"machine":"WIN-LA874NJ8C95","command":"echo"}}}"#,
+            #"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"exec","arguments":{"machine":"10.67.58.241","command":"echo"}}}"#,
+            #"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"exec","arguments":{"machine":"win-la874nj8c95(10.67.58.241)","command":"echo"}}}"#,
+        ])
+        let sink = LineSink()
+        let server = MCPServer(router: router, allowedMachines: [key]) { data in
+            await sink.add(data)
+        }
+        async let finished = server.run { await source.next() }
+        let gotResult = await sink.waitUntil(count: 3)
+        XCTAssertTrue(gotResult, "三个别名调用都应收到响应")
+        await source.finish()
+        await finished
+
+        let lines = await sink.objects
+        XCTAssertEqual(lines.count, 3)
+        for line in lines {
+            XCTAssertNil(line["error"], "别名应解析成功：\(line)")
+            XCTAssertNotNil(line["result"])
+        }
+        XCTAssertEqual(router.machinesCalled, [key: 3],
+                       "路由必须使用绑定中保存的规范标识")
+    }
+
+    /// 一个主机名别名命中多台绑定机器时拒绝，不静默选一台。
+    func testAmbiguousMachineAliasIsRejectedWithCandidates() async throws {
+        let a = "alpha（10.0.0.1）"
+        let b = "alpha（10.0.0.2）"
+        let router = MCPFakeRouter()
+        let source = LineSource([
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"exec","arguments":{"machine":"alpha","command":"echo"}}}"#,
+        ])
+        let sink = LineSink()
+        let server = MCPServer(router: router, allowedMachines: [a, b]) { data in
+            await sink.add(data)
+        }
+        await server.run { await source.next() }
+
+        let lines = await sink.objects
+        XCTAssertEqual(((lines[0]["error"] as? [String: Any])?["code"]) as? Int, -32602)
+        let message = (lines[0]["error"] as? [String: Any])?["message"] as? String
+        XCTAssertTrue(message?.contains(a) == true, "应回显候选：\(message ?? "nil")")
+        XCTAssertTrue(message?.contains(b) == true, "应回显候选：\(message ?? "nil")")
+        XCTAssertEqual(router.machinesCalled, [:])
+    }
+
+    /// 未绑定机器的拒绝消息应列出可用的 machine 取值，便于调用方一次纠正。
+    func testUnboundMachineErrorListsAvailableMachines() async throws {
+        let key = "WIN-LA874NJ8C95（10.67.58.241）"
+        let router = MCPFakeRouter()
+        let source = LineSource([
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"exec","arguments":{"machine":"other-host","command":"whoami"}}}"#,
+        ])
+        let sink = LineSink()
+        let server = MCPServer(router: router, allowedMachines: [key]) { data in
+            await sink.add(data)
+        }
+        await server.run { await source.next() }
+
+        let lines = await sink.objects
+        XCTAssertEqual(((lines[0]["error"] as? [String: Any])?["code"]) as? Int, -32602)
+        let message = (lines[0]["error"] as? [String: Any])?["message"] as? String
+        XCTAssertTrue(message?.contains("不在本会话绑定") == true,
+                      "拒绝消息应说明会话绑定限制：\(message ?? "nil")")
+        XCTAssertTrue(message?.contains(key) == true,
+                      "拒绝消息应回显可用 machine：\(message ?? "nil")")
+        XCTAssertEqual(router.machinesCalled, [:])
+    }
+
+    /// 额外别名（如直连机器的 host）解析回规范机器名后路由。
+    func testAdditionalMachineAliasResolvesToCanonicalName() async throws {
+        let router = MCPFakeRouter()
+        let source = GatedLineSource([
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"exec","arguments":{"machine":"10.1.1.9","command":"echo"}}}"#,
+        ])
+        let sink = LineSink()
+        let server = MCPServer(router: router, allowedMachines: ["vps"],
+                               machineAliases: ["vps": ["10.1.1.9"]]) { data in
+            await sink.add(data)
+        }
+        async let finished = server.run { await source.next() }
+        let gotResult = await sink.waitUntil(count: 1)
+        XCTAssertTrue(gotResult, "额外别名调用应收到响应")
+        await source.finish()
+        await finished
+
+        let lines = await sink.objects
+        XCTAssertNil(lines[0]["error"], "额外别名应解析成功：\(lines[0])")
+        XCTAssertEqual(router.machinesCalled, ["vps": 1])
+    }
+
     /// 空允许列表（异常但应 fail closed）拒绝所有远端调用。
     func testEmptyAllowedListRejectsAllMachines() async throws {
         let router = MCPFakeRouter()
