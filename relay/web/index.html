@@ -300,7 +300,7 @@ label { display: flex; flex-direction: column; gap: 4px; font-size: 14px; color:
   <button class="btn-primary" type="submit">登录</button>
   <button class="btn-secondary" type="button" id="rotateToken">发送轮换确认码到邮箱</button>
   <div id="rotateConfirm" style="display:none">
-    <input id="rotateCode" type="text" placeholder="邮件确认码" autocomplete="one-time-code">
+    <input id="rotateCode" type="text" placeholder="邮件确认码（8 位）" autocomplete="one-time-code">
     <button class="btn-secondary" type="button" id="rotateConfirmBtn">确认轮换</button>
   </div>
   <input id="rotateNewToken" type="text" readonly style="display:none" autocomplete="off" aria-label="新的管理员 token">
@@ -854,7 +854,7 @@ $("rotateConfirmBtn").addEventListener("click", async () => {
       out.select();
       $("rotateCode").value = "";
       $("rotateConfirm").style.display = "none";
-      hint.textContent = "轮换成功，请立即保存新 token；旧 token 与登录会话已失效";
+      hint.textContent = "轮换成功，新 token 已发送到邮箱（也可从下方复制）；旧 token 与登录会话已失效";
     } else if (resp.status === 400) {
       hint.textContent = "确认码无效或已过期";
     } else {

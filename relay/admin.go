@@ -227,9 +227,18 @@ func clientIP(r *http.Request) string {
 }
 
 // adminTokenRotationMailBody 构造轮换确认邮件正文；确认码只出现在正文中。
+// 第一步只发送确认码，不改变当前 admin token。
 func adminTokenRotationMailBody(code string, now time.Time, ip string) string {
-	return fmt.Sprintf("有人请求轮换 ada-relay 管理员令牌。\n\n确认码（%s 内有效，仅可使用一次）：\n\n%s\n\n请在 relay 仪表盘的登录窗口输入确认码并点击「确认轮换」。确认成功后页面会显示新的管理员令牌。\n\n如果这不是你发起的请求，请忽略本邮件：当前管理员令牌不会被替换。\n\n请求时间：%s\n来源 IP：%s\n",
-		rotationCodeTTL, code, now.Format(time.RFC3339), ip)
+	return fmt.Sprintf("有人请求轮换 ada-relay 管理员令牌。\n\n确认码（%d 位字母数字，%s 内有效，仅可使用一次，连续输错 %d 次后失效）：\n\n%s\n\n请在 relay 仪表盘的登录窗口输入确认码并点击「确认轮换」。确认成功后页面会显示新的管理员令牌，并同时发送到本邮箱。\n\n如果这不是你发起的请求，请忽略本邮件：当前管理员令牌不会被替换。\n\n请求时间：%s\n来源 IP：%s\n",
+		rotationCodeLength, rotationCodeTTL, maxRotationCodeAttempts, code,
+		now.Format(time.RFC3339), ip)
+}
+
+// adminTokenRotatedMailBody 构造轮换完成后的新 token 邮件正文。
+// 新 token 只在邮件正文中出现，主题、响应与日志绝不包含。
+func adminTokenRotatedMailBody(token string, now time.Time, ip string) string {
+	return fmt.Sprintf("ada-relay 管理员令牌已完成轮换，旧管理员令牌与既有登录会话已失效。\n\n新的管理员令牌（请完整复制并妥善保存）：\n\n%s\n\n请使用新管理员令牌登录 relay 仪表盘。此邮件包含敏感令牌，请勿转发给他人；如非本人操作，请立即检查服务器安全。\n\n轮换确认时间：%s\n来源 IP：%s\n",
+		token, now.Format(time.RFC3339), ip)
 }
 
 // handleAdminTokenRotate 匿名发起 admin token 轮换（邮件找回）第一步：
@@ -316,8 +325,28 @@ func (s *Server) handleAdminTokenRotateConfirm(w http.ResponseWriter, r *http.Re
 	}
 	s.rotationCodes.clear()
 	s.admin.clearAll()
+	s.sendAdminTokenRotatedMail(token, clientIP(r), s.now())
 	s.log.Info("admin token 轮换确认", "ip", clientIP(r), "ok", true)
 	writeJSON(w, http.StatusOK, map[string]string{"token": token})
+}
+
+// sendAdminTokenRotatedMail 在轮换成功后把新 admin token 发送到预设邮箱。
+// 轮换已经落盘生效，邮件失败只记日志（响应仍返回新 token，避免误报轮换失败）。
+func (s *Server) sendAdminTokenRotatedMail(token, ip string, now time.Time) {
+	sender, from, to, err := s.resolveMailer()
+	if err != nil {
+		s.log.Warn("admin token 轮换", "ip", ip, "ok", true, "email", false,
+			"reason", "mail_unconfigured")
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), mailTotalTimeout)
+	defer cancel()
+	if err := sender.send(ctx, from, to, "ada-relay 管理员令牌已轮换",
+		adminTokenRotatedMailBody(token, now, ip)); err != nil {
+		s.log.Warn("admin token 轮换", "ip", ip, "ok", true, "email", false, "err", err)
+		return
+	}
+	s.log.Info("admin token 轮换", "ip", ip, "ok", true, "email", true)
 }
 
 // handleMailSettingsGet 返回完整邮件配置摘要（不含密码）；settings 缺失时 503。

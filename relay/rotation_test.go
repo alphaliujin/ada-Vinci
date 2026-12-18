@@ -13,8 +13,8 @@ func TestPendingRotationStoreTakeAndClear(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if len(code) != 43 {
-		t.Fatalf("确认码长度 = %d, want 43", len(code))
+	if len(code) != rotationCodeLength {
+		t.Fatalf("确认码长度 = %d, want %d", len(code), rotationCodeLength)
 	}
 
 	if _, ok := p.take("wrong-code", now); ok {
