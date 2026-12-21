@@ -469,7 +469,7 @@ public final class AppState: ObservableObject {
             if chatController.sessionID != session.id {
                 reason = "会话正在切换"
             } else if chatController.state != .running {
-                reason = "Claude 进程未运行（\(chatController.state.displayText)）"
+                reason = "\(chatController.agentDisplayName) 进程未运行（\(chatController.state.displayText)）"
             } else {
                 reason = "上一轮任务尚未结束"
             }

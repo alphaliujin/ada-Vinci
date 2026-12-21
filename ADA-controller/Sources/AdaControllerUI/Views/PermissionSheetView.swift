@@ -15,6 +15,8 @@ struct PermissionSheetView: View {
     let request: PermissionRequest
     /// 用户选择回调；AppState 负责把它转交 PermissionCoordinator。
     let onChoice: (PermissionPromptChoice) -> Void
+    /// 当前会话智能体展示名（默认 Claude）。
+    var agentName: String = "Claude"
 
     /// 入参超过展示上限时，必须展开全文后才能批准；否则用户可能对未见的
     /// 后半段（例如被提示注入藏起来的危险命令）签字。
@@ -100,7 +102,7 @@ struct PermissionSheetView: View {
                 .font(.title2)
                 .foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Claude 请求使用工具")
+                Text("\(agentName) 请求使用工具")
                     .font(.headline)
                 Text(ToolDisplayName.zh(request.toolName))
                     .font(.system(.callout, design: .monospaced))
