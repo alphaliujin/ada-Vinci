@@ -35,7 +35,9 @@ extension HermesACPError: LocalizedError {
 public actor HermesACPClient {
 
     /// agent→client 请求的应答。
-    public enum Reply: Sendable {
+    /// result 只承载 JSON 兼容值（String/Number/Bool/Array/Dictionary/null），
+    /// 构造后不再修改；据此声明 @unchecked Sendable 以跨 actor 传递。
+    public enum Reply: @unchecked Sendable {
         case result([String: Any])
         case error(code: Int, message: String)
     }
