@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"strings"
 	"sync"
 	"time"
 )
@@ -70,9 +71,29 @@ func NewLogQueue(capacity int) *LogQueue {
 // Push Info 级别快捷方式。
 func (q *LogQueue) Push(text string) { q.PushLevel(LogInfo, text) }
 
+// sanitizeLogText 清理外部输入（relay 下发的 dialAddr、网络错误等）进入日志/
+// LastError 的文本：换行与控制字符替换为空格，限制最长 2048 字符，避免日志
+// 注入与单条超大文本撑爆 UI 缓冲。
+func sanitizeLogText(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' || r == '\t' {
+			return ' '
+		}
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || r == '\u2028' || r == '\u2029' {
+			return ' '
+		}
+		return r
+	}, s)
+	runes := []rune(s)
+	if len(runes) > 2048 {
+		s = string(runes[:2048]) + "…"
+	}
+	return s
+}
+
 // PushLevel 以指定级别入队，入队时刻即打时间戳（与消费时刻无关）。
 func (q *LogQueue) PushLevel(level LogLevel, text string) {
-	e := LogEntry{Time: time.Now(), Level: level, Text: text}
+	e := LogEntry{Time: time.Now(), Level: level, Text: sanitizeLogText(text)}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if len(q.buf) >= q.capFn {

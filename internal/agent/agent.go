@@ -102,8 +102,9 @@ func (a *Agent) Status() Status {
 
 // setLastError 记录最近非致命错误（连接失败/会话断开），供 UI 展示。
 func (a *Agent) setLastError(msg string) {
+	clean := sanitizeLogText(msg)
 	a.mu.Lock()
-	a.lastError = msg
+	a.lastError = clean
 	a.mu.Unlock()
 }
 
@@ -163,11 +164,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.setState(StateConnecting)
 		sessCtx, sessCancel := context.WithCancel(ctx)
 		handler := proto.HandlerFunc(func(ch *proto.Channel, open []byte) error {
-			if !a.trackChannel(ch) {
-				return errTooManyChannels
-			}
-			defer a.untrackChannel(ch)
-			return a.route(sessCtx, ch, open)
+			return a.handleOpen(sessCtx, ch, open)
 		})
 		sess, reg, err := Connect(sessCtx, a.cfg, handler, countingDialer(a.opts.Dialer, a.traffic), a.opts.RegisterTimeout)
 		if err != nil {
@@ -319,7 +316,21 @@ func (a *Agent) handleEvent(raw []byte) {
 var errUnknownChannel = errors.New("agent: 未知通道类型")
 var errTooManyChannels = errors.New("agent: 通道数超过上限")
 
+// handleOpen 处理 OPEN：先登记通道（受 maxAgentChannels 限制），再分流。
+// 异步分支由各自 goroutine 结束时释放登记；同步错误路径在此释放。
+func (a *Agent) handleOpen(ctx context.Context, ch *proto.Channel, open []byte) error {
+	if !a.trackChannel(ch) {
+		return errTooManyChannels
+	}
+	if err := a.route(ctx, ch, open); err != nil {
+		a.untrackChannel(ch)
+		return err
+	}
+	return nil
+}
+
 // route OPEN 分流（spec §3.5）。返回错误时 Session 自动 CLOSE(0x0003)。
+// 成功的异步分支负责在 goroutine 结束时调用 untrackChannel。
 func (a *Agent) route(ctx context.Context, ch *proto.Channel, open []byte) error {
 	p, err := proto.ParseOpenPayload(open)
 	if err != nil {
@@ -328,6 +339,7 @@ func (a *Agent) route(ctx context.Context, ch *proto.Channel, open []byte) error
 	switch p.Type {
 	case proto.ChannelTypeExec:
 		go func() {
+			defer a.untrackChannel(ch)
 			_ = execengine.Serve(ctx, ch, a.opts.Exec)
 			_ = ch.Close()
 			// CLOSE 仅半关闭发送方向，仍须读取在途数据以归还流控信用。
@@ -338,11 +350,15 @@ func (a *Agent) route(ctx context.Context, ch *proto.Channel, open []byte) error
 		if p.DialAddr == "" {
 			ch.CloseReason(proto.CloseRejected)
 			// 排空对端在途数据：归还流控信用，避免 relay 桥接泵永久阻塞。
-			go io.Copy(io.Discard, ch)
+			go func() {
+				defer a.untrackChannel(ch)
+				_, _ = io.Copy(io.Discard, ch)
+			}()
 			return nil // 「同侧端口」语义只能由客户端填，缺省拒绝
 		}
 		addr := p.DialAddr
 		go func() {
+			defer a.untrackChannel(ch)
 			if err := Forward(ctx, ch, addr); err != nil {
 				// Forward 拨号失败已自行 CLOSE(0x0003)；泵内错误按其契约吞掉，
 				// 拨号错误在此记录并写入 LastError（与 macOS 一致），保证各平台

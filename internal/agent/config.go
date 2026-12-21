@@ -24,7 +24,7 @@ type Config struct {
 type Overrides struct {
 	ConfigPath string // -config：替代默认路径
 	Relay      string // -relay
-	Token      string // -token
+	Token      string // 命令行/环境覆盖（ADA_AGENT_TOKEN）
 	Name       string // -name
 }
 

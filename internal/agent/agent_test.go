@@ -500,6 +500,39 @@ func TestAcceptRoutesTCPForwardDialFailLogs(t *testing.T) {
 	}
 }
 
+func TestRoutedChannelStaysTrackedUntilClosed(t *testing.T) {
+	a := New(&Config{}, DefaultOptions())
+	clientTr, agentTr := proto.PipePair()
+	agentSess := proto.NewSession(agentTr, proto.RoleAcceptor,
+		proto.HandlerFunc(func(ch *proto.Channel, open []byte) error {
+			return a.handleOpen(context.Background(), ch, open)
+		}))
+	clientSess := proto.NewSession(clientTr, proto.RoleInitiator, nil)
+	if _, err := clientSess.OpenChannel([]byte(`{"type":"exec"}`)); err != nil {
+		t.Fatalf("OpenChannel: %v", err)
+	}
+	tracked := func() int {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return len(a.channels)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for tracked() != 1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("异步通道过早释放跟踪：len(channels)=%d", tracked())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	clientSess.Close()
+	for tracked() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("通道关闭后未释放跟踪：len(channels)=%d", tracked())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	agentSess.Close()
+}
+
 func TestAgentChannelCap(t *testing.T) {
 	a := New(&Config{}, DefaultOptions())
 	chans := make([]*proto.Channel, 0, maxAgentChannels)

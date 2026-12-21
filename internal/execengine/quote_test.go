@@ -32,6 +32,21 @@ func TestWindowsQuoteQuotesNewlines(t *testing.T) {
 	}
 }
 
+// TestValidateWindowsArgRejectsCmdUnsafeCharacters 钉死 cmd 解析层的注入面：
+// 引号可闭合引号状态让 & 等成为命令分隔符，% 在引号外展开，换行拆命令。
+func TestValidateWindowsArgRejectsCmdUnsafeCharacters(t *testing.T) {
+	for _, bad := range []string{`x"&calc&"y`, "a%PATH%b", "a\r\nb", "a\nb"} {
+		if err := validateWindowsArg(bad); err == nil {
+			t.Fatalf("validateWindowsArg(%q) 应拒绝", bad)
+		}
+	}
+	for _, ok := range []string{"plain", "a b", `a\b`, "-test.run=^TestHelperProcessWindows$"} {
+		if err := validateWindowsArg(ok); err != nil {
+			t.Fatalf("validateWindowsArg(%q) = %v", ok, err)
+		}
+	}
+}
+
 func TestWindowsQuote(t *testing.T) {
 	// MSVCRT 规则：空、含空格/制表/引号、或尾部 \ 时加引号；引号前反斜杠翻倍、
 	// 引号以 \" 转义；尾部 \ 翻倍；其余反斜杠原样。Task 8 的引号翻倍（""）

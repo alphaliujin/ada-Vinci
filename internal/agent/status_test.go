@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -85,5 +86,17 @@ func TestStatusRetryIn(t *testing.T) {
 	s := Status{State: StateReconnecting, RetryIn: 3 * time.Second, AttachedCount: 2}
 	if s.AttachedCount != 2 || s.RetryIn != 3*time.Second {
 		t.Fatalf("s=%+v", s)
+	}
+}
+
+func TestLogQueueSanitizesControlCharacters(t *testing.T) {
+	q := NewLogQueue(4)
+	q.PushLevel(LogError, "dial failed: host\n2026-01-01 INFO injected\r\x1b[31m")
+	got := q.DrainAll()
+	if len(got) != 1 || strings.ContainsAny(got[0].Text, "\n\r\x1b") {
+		t.Fatalf("日志应清理换行/控制字符: %q", got[0].Text)
+	}
+	if !strings.Contains(got[0].Text, "dial failed") {
+		t.Fatalf("正常文本应保留: %q", got[0].Text)
 	}
 }

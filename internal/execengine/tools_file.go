@@ -64,6 +64,25 @@ func statRegular(path string) (os.FileInfo, *rpcError) {
 
 var errNotRegular = errors.New("not a regular file")
 
+// openRegularReadWrite 以 O_RDWR|O_NONBLOCK 打开后再次 fstat；file_edit 在同一个
+// 已打开 inode 上读取、截断与写回，避免 stat→open→按路径重写之间被换 symlink。
+func openRegularReadWrite(path string) (*os.File, os.FileInfo, error) {
+	f, err := os.OpenFile(path, os.O_RDWR|nonblockFlag, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	st, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	if !st.Mode().IsRegular() {
+		f.Close()
+		return nil, nil, errNotRegular
+	}
+	return f, st, nil
+}
+
 // openRegularRead 以 O_NONBLOCK 打开后再次 fstat：stat 与 open 之间路径
 // 可能被换成 FIFO，不能在 open(2) 上阻塞唯一的串行 worker。
 func openRegularRead(path string) (*os.File, os.FileInfo, error) {
@@ -246,36 +265,40 @@ func toolFileEdit(e *engine, ctx context.Context, args json.RawMessage) (any, *r
 	if p.Path == "" || p.OldText == "" {
 		return nil, &rpcError{Code: -32602, Message: "path/oldText 必填"}
 	}
-	st, rerr := statRegular(p.Path)
-	if rerr != nil {
-		return nil, rerr
-	}
-	if st.Size() > maxFileEditBytes {
-		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf(
-			"文件过大（%d 字节，上限 %d），file_edit 需整文件读入", st.Size(), maxFileEditBytes)}
-	}
-	f, _, err := openRegularRead(p.Path)
+	f, st, err := openRegularReadWrite(p.Path)
 	if err != nil {
 		if errors.Is(err, errNotRegular) {
 			return nil, &rpcError{Code: -32602, Message: "仅支持普通文件: " + p.Path}
 		}
 		return nil, notFound(p.Path)
 	}
-	b, err := io.ReadAll(f)
-	f.Close()
+	defer f.Close()
+	if st.Size() > maxFileEditBytes {
+		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf(
+			"文件过大（%d 字节，上限 %d），file_edit 需整文件读入", st.Size(), maxFileEditBytes)}
+	}
+	// open 后以 fstat 的大小为准并给读取加硬上限，防止检查后文件被写大导致 OOM。
+	b, err := io.ReadAll(io.LimitReader(f, maxFileEditBytes+1))
 	if err != nil {
 		return nil, &rpcError{Code: -32003, Message: "读取失败: " + err.Error()}
+	}
+	if int64(len(b)) > maxFileEditBytes {
+		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf(
+			"文件过大（超过上限 %d 字节），file_edit 需整文件读入", maxFileEditBytes)}
 	}
 	switch n := strings.Count(string(b), p.OldText); n {
 	case 0:
 		// spec §4.2：仅 strings.Count==1 允许；零匹配同样归 -32002。
 		return nil, &rpcError{Code: ErrCodeNotUnique, Message: "oldText 未在文件中出现（-32002：需唯一匹配）"}
 	case 1:
-		nb := strings.Replace(string(b), p.OldText, p.NewText, 1)
-		if err := writeFileRegular(p.Path, []byte(nb), 0o644); err != nil {
-			if errors.Is(err, errNotRegular) {
-				return nil, &rpcError{Code: -32602, Message: "仅支持普通文件: " + p.Path}
-			}
+		nb := []byte(strings.Replace(string(b), p.OldText, p.NewText, 1))
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return nil, &rpcError{Code: -32003, Message: "写回失败: " + err.Error()}
+		}
+		if err := f.Truncate(0); err != nil {
+			return nil, &rpcError{Code: -32003, Message: "写回失败: " + err.Error()}
+		}
+		if _, err := f.Write(nb); err != nil {
 			return nil, &rpcError{Code: -32003, Message: "写回失败: " + err.Error()}
 		}
 		return map[string]any{"replaced": 1}, nil

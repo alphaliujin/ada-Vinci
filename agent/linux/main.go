@@ -19,9 +19,10 @@ func main() {
 	var o agent.Overrides
 	flag.StringVar(&o.ConfigPath, "config", "", "配置文件路径（默认 exe 同名 .json；旧名 ada-agent.json 兼容）")
 	flag.StringVar(&o.Relay, "relay", "", "relay base URL 覆盖")
-	flag.StringVar(&o.Token, "token", "", "token 覆盖")
 	flag.StringVar(&o.Name, "name", "", "机器名覆盖")
 	flag.Parse()
+	// 凭据不经 argv 传递（避免被同机进程从 ps / cmdline 读取）。
+	o.Token = os.Getenv("ADA_AGENT_TOKEN")
 
 	// 配置与锁都以可执行文件所在目录为基准：取不到路径必须显式失败，
 	// 否则会退化成相对当前目录解析，加载到无关（甚至他人放置的）配置。

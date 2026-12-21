@@ -26,14 +26,13 @@ func newOutputDecoder(r io.Reader, encoding string) io.Reader {
 }
 
 // buildCmdline 命令字符串 + MSVCRT 转义的 args 拼接。
-// cmd.exe 按行解析命令行，args 内的 CR/LF 无法用引号安全表示（可能拆出
-// 额外命令），因此直接拒绝而不是转义。
+// args 会先经过 cmd.exe 解析：双引号、% 与 CR/LF 无法在那里安全表示，直接拒绝。
 func buildCmdline(command string, args []string) (string, error) {
 	parts := make([]string, 0, len(args)+1)
 	parts = append(parts, command)
 	for _, a := range args {
-		if strings.ContainsAny(a, "\r\n") {
-			return "", fmt.Errorf("args 含换行，Windows 命令行无法安全转义")
+		if err := validateWindowsArg(a); err != nil {
+			return "", err
 		}
 		parts = append(parts, windowsQuote(a))
 	}
@@ -56,7 +55,7 @@ func buildCmdline(command string, args []string) (string, error) {
 func newShellCommand(line string) *exec.Cmd {
 	cmd := exec.Command("cmd")
 	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CmdLine: `cmd /d /s /c "` + line + `"`,
+		CmdLine: `cmd /d /s /v:off /c "` + line + `"`,
 	}
 	return cmd
 }

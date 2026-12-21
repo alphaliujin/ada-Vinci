@@ -1,6 +1,9 @@
 package execengine
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 // shellQuote POSIX sh 单引号转义：每个非空参数一律用单引号包裹，空串亦然；
 // 参数内部的单引号按 POSIX 惯用法切段。不做"安全字符"快路径——反引号/
@@ -57,4 +60,16 @@ func windowsQuote(s string) string {
 	}
 	b.WriteByte('"')
 	return b.String()
+}
+
+// validateWindowsArg 拒绝无法经 cmd.exe 安全传递的参数：
+//   - 双引号会打破 cmd 的引号状态（cmd 不把 \ 当转义符），使后续 & | < > 等
+//     元字符脱离引号成为命令分隔符；
+//   - % 在 cmd 解析引号前展开，引号无法阻断；
+//   - CR/LF 可能拆出额外命令行。
+func validateWindowsArg(s string) error {
+	if strings.ContainsAny(s, "\"\r\n%") {
+		return fmt.Errorf("args 含无法在 Windows 命令行安全传递的字符（双引号、%% 或换行）")
+	}
+	return nil
 }
