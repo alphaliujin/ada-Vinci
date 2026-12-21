@@ -1395,20 +1395,24 @@ public final class AppState: ObservableObject {
             log(.warn, "机器", "未配置中继令牌，别名仅保存在本地")
             return
         }
-        scheduleAliasSync(key: key, alias: alias, relayURL: relayURL, token: token)
+        scheduleAliasSync(key: key, alias: alias, relayURL: relayURL, token: token,
+                          machineTokenHashes: machineTokenHashes)
     }
 
     /// 启动监控时把本地全部中继机器别名同步一遍（覆盖离线修改与 relay 重启）。
     private func syncAllAliasesToRelay(token: String, relayURL: URL) {
         let directNames = Set(config.directMachines.map(\.name))
         let entries = config.machineAliases.filter { !directNames.contains($0.key) }
+        let hashes = machineTokenHashes
         for (key, alias) in entries.sorted(by: { $0.key < $1.key }) {
-            scheduleAliasSync(key: key, alias: alias, relayURL: relayURL, token: token)
+            scheduleAliasSync(key: key, alias: alias, relayURL: relayURL, token: token,
+                              machineTokenHashes: hashes)
         }
     }
 
     /// 为单台机器启动别名同步任务：失败后按退避间隔持续重试直到成功。
-    private func scheduleAliasSync(key: String, alias: String?, relayURL: URL, token: String) {
+    private func scheduleAliasSync(key: String, alias: String?, relayURL: URL, token: String,
+                                   machineTokenHashes: [String]) {
         aliasSyncTasks[key]?.cancel()
         let generation = UUID()
         aliasSyncGenerations[key] = generation
@@ -1419,7 +1423,8 @@ public final class AppState: ObservableObject {
             while !Task.isCancelled {
                 do {
                     try await client.setAlias(relayURL: relayURL, token: token,
-                                              machineKey: key, alias: alias)
+                                              machineKey: key, alias: alias,
+                                              machineTokenHashes: machineTokenHashes)
                     guard let self, self.aliasSyncGenerations[key] == generation else { return }
                     if let alias {
                         self.log(.info, "机器", "已同步别名到中转服务器：\(key) → \(alias)")

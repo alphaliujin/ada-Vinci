@@ -80,18 +80,23 @@ public struct PermissionRequest: Identifiable, Equatable, Sendable {
     public var toolUseID: String?
     /// 发起时间（由 decode 的 now 参数注入，测试可固定）。
     public var requestedAt: Date
+    /// 「本会话允许」规则的键；nil 时使用 toolName。适配器可提供规范化身份
+    /// （例如 Hermes 的 kind + rawInput 签名），避免 agent 自报标题被复用绕过。
+    public var allowRuleKey: String?
 
     /// 逐字段构造；requestedAt 由解码器注入，保证同一次解析内时间一致。
     public init(id: String,
                 toolName: String,
                 inputJSON: String,
                 toolUseID: String?,
-                requestedAt: Date) {
+                requestedAt: Date,
+                allowRuleKey: String? = nil) {
         self.id = id
         self.toolName = toolName
         self.inputJSON = inputJSON
         self.toolUseID = toolUseID
         self.requestedAt = requestedAt
+        self.allowRuleKey = allowRuleKey
     }
 }
 

@@ -264,5 +264,12 @@ public struct MCPHelperConfig: Codable, Equatable, Sendable {
             throw MCPHelperConfigError.invalid(
                 "relayURL 缺少主机名：「\(raw)」。示例：wss://relay.example.com")
         }
+        // 与 App 侧一致：Bearer client token 会随请求发送，明文协议只允许回环地址。
+        if scheme == "http" || scheme == "ws",
+           !ConfigStore.isLoopbackHost(url.host ?? "") {
+            throw MCPHelperConfigError.invalid(
+                "relayURL 使用明文 \(scheme):// 时只允许本机回环地址；"
+                + "远程 relay 请改用 wss:// 或 https://")
+        }
     }
 }

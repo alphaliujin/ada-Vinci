@@ -20,6 +20,7 @@
 //   .stopped）按代际丢弃，避免把新会话的状态改回已结束；
 // - 不使用 try! / 强制解包；外部输入（路径、JSON、密钥）全部走可选绑定。
 
+import Darwin
 import Foundation
 import SwiftUI
 import AdaControllerCore
@@ -121,6 +122,7 @@ public final class ChatController: ObservableObject {
     /// 创建审批门闩时绑定的会话 ID（shutdown 时 requestedSessionID 已是新会话）。
     private var directApprovalSessionID: UUID?
     private var directServer: DirectActionServer?
+    private var directApprovalDirectory: URL?
     private var directActionTask: Task<Void, Never>?
 
     /// 运行中工具单条原始事件的最大展示长度（防止超大输出撑爆内存）。
@@ -287,8 +289,9 @@ public final class ChatController: ObservableObject {
             .appendingPathComponent(session.id.uuidString.lowercased(), isDirectory: true)
         let helperConfigURL = sessionDirectory.appendingPathComponent("helper-config.json")
         let mcpConfigURL = sessionDirectory.appendingPathComponent("mcp-config.json")
-        // Unix domain socket 路径上限约 104 字节，放在 /tmp 下并用会话 UUID 命名。
-        let approvalSocketPath = "/tmp/ada-approval-\(session.id.uuidString.lowercased()).sock"
+        // 审批 socket 路径在启动时用 mkdtemp 生成（0700 私有目录），避免 /tmp
+        // 可预测路径与 bind→chmod 窗口；实际值在需要审批服务时再填充。
+        var approvalSocketPath: String?
         let helperDirectMachines: [HelperDirectMachine] = sessionBinding.directIDs.compactMap { id in
             config.directMachines.first(where: { $0.id == id }).map {
                 HelperDirectMachine(id: $0.id, name: $0.name, host: $0.host)
@@ -323,12 +326,20 @@ public final class ChatController: ObservableObject {
                     return
                 }
                 await stopDirectApproval()
+                guard generation == currentGeneration else { return }
                 let needsApprovalServer = !sessionBinding.directIDs.isEmpty || requireRelayApproval
                 if needsApprovalServer {
                     let approval = DirectActionApproval()
                     await approval.beginSession(session.id)
+                    let stream = await approval.updates()
+                    guard generation == currentGeneration else {
+                        await approval.endSession(session.id)
+                        return
+                    }
+                    let socket = Self.makeApprovalSocket()
+                    approvalSocketPath = socket.path
                     let server = DirectActionServer(
-                        socketPath: approvalSocketPath,
+                        socketPath: socket.path,
                         sessionID: session.id,
                         allowedMachines: Set(sessionBinding.directIDs),
                         machineProvider: { id in
@@ -336,12 +347,24 @@ public final class ChatController: ObservableObject {
                         },
                         approval: approval,
                         executor: makeDirectExecutor(config: config),
-                        allowedRelayMachines: Set(sessionBinding.relayNames))
-                    try await server.start()
+                        allowedRelayMachines: Set(sessionBinding.relayNames),
+                        trustedHelperPath: helperURL.path)
+                    do {
+                        try await server.start()
+                    } catch {
+                        try? FileManager.default.removeItem(at: socket.directory)
+                        throw error
+                    }
+                    guard generation == currentGeneration else {
+                        await server.stop()
+                        await approval.endSession(session.id)
+                        try? FileManager.default.removeItem(at: socket.directory)
+                        return
+                    }
                     directApproval = approval
                     directApprovalSessionID = session.id
                     directServer = server
-                    let stream = await approval.updates()
+                    directApprovalDirectory = socket.directory
                     directActionTask = Task { [weak self] in
                         for await request in stream {
                             guard let self else { break }
@@ -359,7 +382,7 @@ public final class ChatController: ObservableObject {
                     machines: sessionBinding.relayNames,
                     machineTokenHashes: machineTokenHashes,
                     directMachines: helperDirectMachines,
-                    approvalSocket: needsApprovalServer ? approvalSocketPath : nil,
+                    approvalSocket: approvalSocketPath,
                     requireRelayApproval: requireRelayApproval,
                     machineAliases: boundAliases)
                 if !isHermes {
@@ -371,8 +394,11 @@ public final class ChatController: ObservableObject {
                 }
             }
         } catch {
-            await stopDirectApproval()
-            fail("生成 MCP 配置失败：\(error.localizedDescription)")
+            // 代际已变化时不能停掉新 begin 建立的审批服务/状态。
+            if generation == currentGeneration {
+                await stopDirectApproval()
+                fail("生成 MCP 配置失败：\(error.localizedDescription)")
+            }
             return
         }
 
@@ -728,6 +754,32 @@ public final class ChatController: ObservableObject {
             await server.stop()
         }
         directServer = nil
+        if let directory = directApprovalDirectory {
+            try? FileManager.default.removeItem(at: directory)
+            directApprovalDirectory = nil
+        }
+    }
+
+    /// 为审批 socket 创建 0700 随机目录（mkdtemp），返回目录与 socket 路径。
+    private static func makeApprovalSocket() -> (directory: URL, path: String) {
+        let base = NSTemporaryDirectory()
+        let template = base.hasSuffix("/") ? base + "ada-approval-XXXXXX"
+                                            : base + "/ada-approval-XXXXXX"
+        var chars = Array(template.utf8CString)
+        let dir: String? = chars.withUnsafeMutableBufferPointer { buffer in
+            guard let pointer = buffer.baseAddress, mkdtemp(pointer) != nil else { return nil }
+            return String(cString: pointer)
+        }
+        let url: URL
+        if let dir {
+            url = URL(fileURLWithPath: dir, isDirectory: true)
+        } else {
+            url = URL(fileURLWithPath: "/tmp/ada-approval-\(UUID().uuidString.lowercased())",
+                      isDirectory: true)
+            try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: false,
+                                                     attributes: [.posixPermissions: 0o700])
+        }
+        return (url, url.appendingPathComponent("s.sock").path)
     }
 
     /// 构造直连执行器：真实 SSH 执行在 App 进程内完成，helper 不持有凭据。

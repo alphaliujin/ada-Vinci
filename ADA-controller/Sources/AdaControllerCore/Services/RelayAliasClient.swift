@@ -53,13 +53,18 @@ public struct RelayAliasClient: Sendable {
 
     /// 设置或清除（alias 为 nil 或空串）机器别名。
     public func setAlias(relayURL: URL, token: String,
-                         machineKey: String, alias: String?) async throws {
+                         machineKey: String, alias: String?,
+                         machineTokenHashes: [String] = []) async throws {
         let url = try Self.endpointURL(relayURL: relayURL, machineKey: machineKey)
         var request = URLRequest(url: url)
         request.httpMethod = "PUT"
         request.timeoutInterval = 5
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if !machineTokenHashes.isEmpty {
+            request.setValue(machineTokenHashes.joined(separator: ","),
+                             forHTTPHeaderField: "X-Ada-Machine-Token-Hashes")
+        }
         let aliasValue = MachineAliases.normalized(alias) ?? ""
         request.httpBody = try JSONSerialization.data(withJSONObject: ["alias": aliasValue])
         let (_, response) = try await fetch(request)

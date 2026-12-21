@@ -164,14 +164,43 @@ private func writeStderr(_ message: String) {
 private final class StdinLinePump: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.ada-vinci.ada-mcp.stdin",
                                       qos: .userInitiated)
+    /// 跨读取调用保留的未成行字节（一次 read 可能含多行或半行）。
+    private var pending = Data()
 
     /// 读取下一行（保留行尾换行）；stdin EOF 时返回 nil。
+    /// 单行超过 NDJSONLimits.maxLineBytes 时返回 nil（fail closed，结束 helper）。
     func nextLine() async -> Data? {
         await withCheckedContinuation { continuation in
-            queue.async {
-                let line = readLine(strippingNewline: false)
-                continuation.resume(returning: line.map { Data($0.utf8) })
+            queue.async { [self] in
+                continuation.resume(returning: readBoundedLine())
             }
+        }
+    }
+
+    private func readBoundedLine() -> Data? {
+        var chunk = [UInt8](repeating: 0, count: 16 * 1024)
+        while true {
+            if let newline = pending.firstIndex(of: 0x0A) {
+                let end = pending.index(after: newline)
+                let length = pending.distance(from: pending.startIndex, to: end)
+                guard length <= NDJSONLimits.maxLineBytes else { return nil }
+                let line = Data(pending[..<end])
+                pending.removeSubrange(..<end)
+                return line
+            }
+            if pending.count > NDJSONLimits.maxLineBytes { return nil }
+            let count = read(STDIN_FILENO, &chunk, chunk.count)
+            if count < 0 {
+                if errno == EINTR { continue }
+                return pending.isEmpty ? nil : Data(pending)
+            }
+            if count == 0 {
+                guard !pending.isEmpty else { return nil }
+                let line = Data(pending)
+                pending.removeAll()
+                return line
+            }
+            pending.append(contentsOf: chunk[0..<count])
         }
     }
 }

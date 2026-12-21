@@ -48,6 +48,7 @@ public struct MainWindowView: View {
                                     appState.resolvePermission(choice)
                                 },
                                 agentName: appState.chatController.agentDisplayName)
+                .id(request.id)
         }
         // 删除会话确认：侧栏右键与聊天页工具栏共享同一数据源，只在此处呈现。
         .alert("删除会话？",

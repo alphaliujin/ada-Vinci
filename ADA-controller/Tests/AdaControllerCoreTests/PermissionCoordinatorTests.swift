@@ -111,6 +111,41 @@ final class PermissionCoordinatorTests: XCTestCase {
         XCTAssertEqual(thirdDecision, PermissionDecision(choice: .deny, message: "用户拒绝"))
     }
 
+    func testAllowSessionRuleKeySeparatesDifferentInputs() async throws {
+        let coordinator = PermissionCoordinator(timeout: 5)
+        let rule = "execute|{\"command\":\"ls\"}"
+        let otherRule = "execute|{\"command\":\"rm -rf /\"}"
+
+        let first = PermissionRequest(id: "req-1", toolName: "Hermes 工具",
+                                      inputJSON: "{}", toolUseID: nil,
+                                      requestedAt: now, allowRuleKey: rule)
+        let firstTask = Task { await coordinator.ask(first) }
+        let published = await waitForPending("req-1", in: coordinator)
+        XCTAssertTrue(published)
+        let resolved = await coordinator.resolve(requestID: "req-1", choice: .allowSession)
+        XCTAssertTrue(resolved)
+        let firstDecision = try await withTimeout { await firstTask.value }
+        XCTAssertEqual(firstDecision, PermissionDecision(choice: .allowSession))
+
+        let same = PermissionRequest(id: "req-2", toolName: "Hermes 工具",
+                                     inputJSON: "{}", toolUseID: nil,
+                                     requestedAt: now, allowRuleKey: rule)
+        let sameDecision = try await withTimeout { await coordinator.ask(same) }
+        XCTAssertEqual(sameDecision, PermissionDecision(choice: .allowSession))
+
+        // 相同 toolName 但 allowRuleKey（参数签名）不同：不得自动放行。
+        let dangerous = PermissionRequest(id: "req-3", toolName: "Hermes 工具",
+                                          inputJSON: "{}", toolUseID: nil,
+                                          requestedAt: now, allowRuleKey: otherRule)
+        let dangerTask = Task { await coordinator.ask(dangerous) }
+        let dangerPublished = await waitForPending("req-3", in: coordinator)
+        XCTAssertTrue(dangerPublished, "不同 allowRuleKey 不应沿用会话允许规则")
+        let dangerResolved = await coordinator.resolve(requestID: "req-3", choice: .deny)
+        XCTAssertTrue(dangerResolved)
+        let dangerDecision = try await withTimeout { await dangerTask.value }
+        XCTAssertEqual(dangerDecision, PermissionDecision(choice: .deny, message: "用户拒绝"))
+    }
+
     /// resetSessionRules 清空「本会话总是允许」规则：同工具重新走询问流程。
     func testResetSessionRulesClearsRememberedTools() async throws {
         let coordinator = PermissionCoordinator(timeout: 5)

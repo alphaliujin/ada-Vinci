@@ -102,7 +102,7 @@ public actor PermissionCoordinator: PermissionPrompting {
             withdrawnBeforeAsk.remove(at: index)
             return PermissionDecision(choice: .deny, message: "权限请求已撤回")
         }
-        if sessionAllowedTools.contains(request.toolName) {
+        if sessionAllowedTools.contains(request.allowRuleKey ?? request.toolName) {
             return PermissionDecision(choice: .allowSession)
         }
         return await withCheckedContinuation { continuation in
@@ -144,15 +144,15 @@ public actor PermissionCoordinator: PermissionPrompting {
         if let entry = active, entry.request.id == requestID {
             active = nil
             finishTimeout(for: requestID)
-            entry.continuation.resume(returning: decision(for: choice,
-                                                          toolName: entry.request.toolName))
+            entry.continuation.resume(returning: decision(
+                for: choice, ruleKey: entry.request.allowRuleKey ?? entry.request.toolName))
             promoteNext()
             return true
         }
         if let index = queue.firstIndex(where: { $0.request.id == requestID }) {
             let entry = queue.remove(at: index)
-            entry.continuation.resume(returning: decision(for: choice,
-                                                          toolName: entry.request.toolName))
+            entry.continuation.resume(returning: decision(
+                for: choice, ruleKey: entry.request.allowRuleKey ?? entry.request.toolName))
             return true
         }
         return false
@@ -209,12 +209,12 @@ public actor PermissionCoordinator: PermissionPrompting {
 
     /// 把用户选择转换为最终决定；allowSession 同时记入会话规则。
     private func decision(for choice: PermissionPromptChoice,
-                          toolName: String) -> PermissionDecision {
+                          ruleKey: String) -> PermissionDecision {
         switch choice {
         case .allowOnce:
             return PermissionDecision(choice: .allowOnce)
         case .allowSession:
-            sessionAllowedTools.insert(toolName)
+            sessionAllowedTools.insert(ruleKey)
             return PermissionDecision(choice: .allowSession)
         case .deny:
             return PermissionDecision(choice: .deny, message: "用户拒绝")

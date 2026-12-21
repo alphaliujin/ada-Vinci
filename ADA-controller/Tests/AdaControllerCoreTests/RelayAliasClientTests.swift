@@ -56,6 +56,14 @@ final class RelayAliasClientTests: XCTestCase {
         let body = try JSONSerialization.jsonObject(with: try XCTUnwrap(request.httpBody))
             as? [String: String]
         XCTAssertEqual(body?["alias"], "办公室主机")
+        XCTAssertNil(request.value(forHTTPHeaderField: "X-Ada-Machine-Token-Hashes"))
+
+        let hash = String(repeating: "a", count: 64)
+        try await client.setAlias(relayURL: URL(string: "wss://relay.example")!,
+                                  token: "C-token", machineKey: "box",
+                                  alias: "办公室主机", machineTokenHashes: [hash])
+        let scoped = try XCTUnwrap(box.responseRequest)
+        XCTAssertEqual(scoped.value(forHTTPHeaderField: "X-Ada-Machine-Token-Hashes"), hash)
 
         try await client.setAlias(relayURL: URL(string: "wss://relay.example")!,
                                   token: "C-token", machineKey: "box", alias: nil)

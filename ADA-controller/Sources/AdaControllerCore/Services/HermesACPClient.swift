@@ -51,7 +51,9 @@ public actor HermesACPClient {
     private var pending: [Int: CheckedContinuation<Result<[String: Any], HermesACPError>, Never>] = [:]
     private var timeoutTasks: [Int: Task<Void, Never>] = [:]
     /// 响应先于挂起注册到达时的暂存（同一 actor 内可重入写导致）。
+    /// 仅用于覆盖极短的注册竞态窗口，设上限防止恶意/失控进程用未知 id 撑爆内存。
     private var earlyResponses: [Int: Result<[String: Any], HermesACPError>] = [:]
+    private let maxEarlyResponses = 256
     private var notificationHandler: NotificationHandler?
     private var requestHandler: RequestHandler?
 
@@ -130,12 +132,17 @@ public actor HermesACPClient {
         if let method = object["method"] as? String {
             let params = object["params"] as? [String: Any] ?? [:]
             if let id = integerID(object["id"]) {
-                let reply: Reply? = if let handler = requestHandler {
-                    await handler(id, method, params)
-                } else {
-                    nil
+                let handler = requestHandler
+                // agent 请求独立任务处理：权限询问可能等待用户很久，不能阻塞
+                // stdout 读循环（否则通知、取消与后续请求都会卡住）。
+                Task { [weak self] in
+                    let reply: Reply? = if let handler {
+                        await handler(id, method, params)
+                    } else {
+                        nil
+                    }
+                    await self?.writeReply(reply, id: id)
                 }
-                await writeReply(reply, id: id)
             } else if let handler = notificationHandler {
                 await handler(method, params)
             }
@@ -157,7 +164,7 @@ public actor HermesACPClient {
         if let continuation = pending.removeValue(forKey: id) {
             timeoutTasks.removeValue(forKey: id)?.cancel()
             continuation.resume(returning: result)
-        } else {
+        } else if earlyResponses.count < maxEarlyResponses {
             earlyResponses[id] = result
         }
     }

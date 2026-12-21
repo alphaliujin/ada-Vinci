@@ -729,12 +729,17 @@ public actor HermesProcessService {
         let requestID = "acp-\(id)"
         let title = nonEmptyString(toolCall["title"])
             ?? nonEmptyString(toolCall["kind"]) ?? "Hermes 工具"
+        // 会话允许规则绑定规范化的工具类型与参数签名：仅复用自报标题无法
+        // 自动放行不同操作（rawInput 变化后必须重新询问用户）。
+        let kind = nonEmptyString(toolCall["kind"]) ?? "other"
+        let rawInput = compactJSON(toolCall["rawInput"]) ?? "null"
         let request = PermissionRequest(
             id: requestID,
             toolName: title,
             inputJSON: compactJSON(toolCall["rawInput"]) ?? "{}",
             toolUseID: toolCall["toolCallId"] as? String,
-            requestedAt: Date())
+            requestedAt: Date(),
+            allowRuleKey: "\(kind)|\(rawInput)")
         pendingPermissionRPCIDs.insert(id)
         let decision = await prompting.ask(request)
         pendingPermissionRPCIDs.remove(id)
@@ -769,7 +774,8 @@ public actor HermesProcessService {
             if let option = options.first(where: { kind($0) == "allow_once" }) {
                 return optionID(option)
             }
-            return options.first { kind($0).hasPrefix("allow") }.flatMap(optionID)
+            // 没有 allow_once 时 fail closed，绝不回退到 allow_always/session。
+            return nil
         case .allowSession:
             if let option = options.first(where: { optionID($0) == "allow_session" }) {
                 return optionID(option)

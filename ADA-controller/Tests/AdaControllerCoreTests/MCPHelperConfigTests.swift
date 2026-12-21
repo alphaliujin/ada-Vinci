@@ -158,7 +158,8 @@ final class MCPHelperConfigTests: XCTestCase {
     /// relayURL 必须是 http/https/ws/wss 且带非空主机名；合法的四种协议均通过。
     func testInvalidRelayURLRejected() throws {
         try withTempDir { dir in
-            for badURL in ["ftp://relay.example", "wss://", "", "relay.example", "   "] {
+            for badURL in ["ftp://relay.example", "wss://", "", "relay.example", "   ",
+                           "http://relay.example", "ws://relay.example"] {
                 let json = """
                 {"relayURL":"\(badURL)","clientToken":"token","machines":[]}
                 """
@@ -166,7 +167,7 @@ final class MCPHelperConfigTests: XCTestCase {
             }
 
             for goodURL in ["wss://relay.example", "https://relay.example:8443/path",
-                            "ws://127.0.0.1:8080", "http://relay.example"] {
+                            "ws://127.0.0.1:8080", "http://127.0.0.1:8080"] {
                 let json = """
                 {"relayURL":"\(goodURL)","clientToken":"token","machines":[]}
                 """

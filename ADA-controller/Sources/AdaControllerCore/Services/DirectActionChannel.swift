@@ -104,6 +104,9 @@ public actor DirectActionServer {
     private let machineProvider: MachineProvider
     private let approval: DirectActionApproval
     private let executor: any DirectActionExecuting
+    /// 开发构建（ad-hoc/未签名）下允许连接审批 socket 的 helper 可执行文件路径；
+    /// 正式签名构建仍以同 Team ID 为边界。
+    private let trustedHelperPath: String?
 
     private var listenFD: Int32 = -1
     private var acceptTask: Task<Void, Never>?
@@ -132,7 +135,8 @@ public actor DirectActionServer {
                 machineProvider: @escaping MachineProvider,
                 approval: DirectActionApproval,
                 executor: any DirectActionExecuting,
-                allowedRelayMachines: Set<String> = []) {
+                allowedRelayMachines: Set<String> = [],
+                trustedHelperPath: String? = nil) {
         self.socketPath = socketPath
         self.sessionID = sessionID
         self.allowedMachines = allowedMachines
@@ -140,6 +144,7 @@ public actor DirectActionServer {
         self.machineProvider = machineProvider
         self.approval = approval
         self.executor = executor
+        self.trustedHelperPath = trustedHelperPath
     }
 
     public func start() throws {
@@ -217,22 +222,37 @@ public actor DirectActionServer {
     // MARK: - 连接处理
 
     /// 只接受与本进程同 Team ID 的代码签名对端（随包 ada-mcp helper）。
-    /// 无签名/ad-hoc 开发构建没有 Team ID，此时退回 socket 0600 的文件权限边界。
-    private static func isTrustedPeer(fd: Int32) -> Bool {
+    /// 无签名/ad-hoc 开发构建没有 Team ID：若已知 helper 路径则校验对端可执行
+    /// 文件路径一致；未知时退回 socket 0600/私有目录 0700 的文件权限边界。
+    private func isTrustedPeer(fd: Int32) -> Bool {
         var pid: pid_t = 0
         var length = socklen_t(MemoryLayout<pid_t>.size)
         guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &length) == 0, pid > 0 else {
             return false
         }
-        guard let ownTeam = teamIdentifier(forPID: getpid()) else {
-            // 只有本进程确实是 ad-hoc/未签名时才退回文件权限边界；
-            // 正式签名构建读取自身 Team ID 失败必须 fail closed。
-            return selfIsAdHocOrUnsigned()
+        if let ownTeam = Self.teamIdentifier(forPID: getpid()) {
+            guard let peerTeam = Self.teamIdentifier(forPID: pid) else {
+                return false
+            }
+            return peerTeam == ownTeam
         }
-        guard let peerTeam = teamIdentifier(forPID: pid) else {
-            return false
+        // 只有本进程确实是 ad-hoc/未签名时才进入开发构建降级路径；
+        // 正式签名构建读取自身 Team ID 失败必须 fail closed。
+        guard Self.selfIsAdHocOrUnsigned() else { return false }
+        if let expected = trustedHelperPath, !expected.isEmpty {
+            guard let peerPath = Self.executablePath(forPID: pid) else { return false }
+            return URL(fileURLWithPath: peerPath).standardizedFileURL.path
+                == URL(fileURLWithPath: expected).standardizedFileURL.path
         }
-        return peerTeam == ownTeam
+        return true
+    }
+
+    /// 读取进程可执行文件路径（macOS libproc）。
+    private static func executablePath(forPID pid: pid_t) -> String? {
+        var buffer = [CChar](repeating: 0, count: 4096)
+        let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+        guard length > 0 else { return nil }
+        return String(cString: buffer)
     }
 
     /// 判断本进程是否为 ad-hoc/未签名构建（此时没有 Team ID 可比）。
@@ -295,7 +315,7 @@ public actor DirectActionServer {
         defer {
             closeFD(fd)
         }
-        guard Self.isTrustedPeer(fd: fd) else { return }
+        guard isTrustedPeer(fd: fd) else { return }
         while !stopped {
             guard let line = await SocketLineIO.readLineAsync(fd: fd) else { break }
             guard let parsed = try? JSONSerialization.jsonObject(with: line),
@@ -527,9 +547,21 @@ public actor DirectActionProxy: MachineRouting {
             "tool": tool,
             "arguments": payloadArguments,
         ]
-        let fd = try await connect()
+        // 先登记 inFlight，再等待 connect：cancel 若在连接期间到达也能按
+        // requestID 通知服务端撤回，避免取消丢失后仍进入审批/执行。
+        inFlight[token] = (machine, requestID, -1)
+        let fd: Int32
+        do {
+            fd = try await connect()
+        } catch {
+            inFlight.removeValue(forKey: token)
+            throw error
+        }
         openFDs.insert(fd)
-        inFlight[token] = (machine, requestID, fd)
+        if var entry = inFlight[token] {
+            entry.fd = fd
+            inFlight[token] = entry
+        }
         defer {
             inFlight.removeValue(forKey: token)
             closeFD(fd)
@@ -618,9 +650,20 @@ public actor RelayApprovalRouter: MachineRouting {
             "tool": tool,
             "arguments": payloadArguments,
         ]
-        let fd = try await connect()
+        // 同 DirectActionProxy：连接前登记，确保连接期间的 cancel 不丢失。
+        inFlight[token] = (machine, requestID, -1)
+        let fd: Int32
+        do {
+            fd = try await connect()
+        } catch {
+            inFlight.removeValue(forKey: token)
+            throw error
+        }
         openFDs.insert(fd)
-        inFlight[token] = (machine, requestID, fd)
+        if var entry = inFlight[token] {
+            entry.fd = fd
+            inFlight[token] = entry
+        }
         defer {
             inFlight.removeValue(forKey: token)
             closeFD(fd)

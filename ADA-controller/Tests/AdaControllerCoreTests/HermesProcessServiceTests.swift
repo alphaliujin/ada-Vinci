@@ -830,6 +830,32 @@ final class HermesProcessServiceTests: XCTestCase {
         }
     }
 
+    func testAllowOnceWithoutAllowOnceOptionFailsClosed() async throws {
+        let options: [[String: Any]] = [
+            ["optionId": "allow_always", "kind": "allow_always", "name": "Allow always"],
+            ["optionId": "deny", "kind": "reject_once", "name": "Deny"],
+        ]
+        let fixture = try makeFixture(scenario: permissionScenario(options: options))
+        let prompter = HermesFakePrompter(decisions: [
+            PermissionDecision(choice: .allowOnce),
+        ])
+        let service = HermesProcessService(prompting: prompter)
+        let recorder = HermesEventRecorder()
+        await startRunning(fixture, service: service, recorder: recorder,
+                           options: HermesLaunchOptions(autoApprovePermissions: false))
+        await service.send(text: "hi", focusMachine: nil)
+        _ = await waitUntil(timeout: .seconds(5)) { recorder.results.count >= 1 }
+        let responses = permissionResponses(fixture)
+        XCTAssertEqual(responses.count, 1)
+        let result = responses.first?["result"] as? [String: Any]
+        let outcome = result?["outcome"] as? [String: Any]
+        XCTAssertEqual(outcome?["outcome"] as? String, "cancelled",
+                       "缺少 allow_once 时「允许一次」必须 fail closed，不得回 allow_always")
+        let asked = await prompter.asked
+        XCTAssertEqual(asked.count, 1)
+        await service.stop()
+    }
+
     func testAutoApproveSelectsAllowSessionPriority() async throws {
         let fixture = try makeFixture(scenario: permissionScenario(options: [
             ["optionId": "allow_once", "kind": "allow_once", "name": "Allow once"],
