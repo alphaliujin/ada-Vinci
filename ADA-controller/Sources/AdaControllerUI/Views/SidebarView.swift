@@ -275,7 +275,7 @@ struct SidebarView: View {
     private func sessionRow(_ session: ChatSession) -> some View {
         let bindingHelp = session.isLocalSession
             ? "本机会话"
-            : "绑定主机：" + session.boundMachines.joined(separator: "、")
+            : "绑定主机：" + appState.bindingDisplayText(session.boundMachines)
         return Button {
             appState.open(session)
         } label: {
@@ -296,7 +296,7 @@ struct SidebarView: View {
                     Text("·")
                     Text(session.isLocalSession
                          ? "本机"
-                         : session.boundMachines.joined(separator: "、"))
+                         : appState.bindingDisplayText(session.boundMachines))
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }

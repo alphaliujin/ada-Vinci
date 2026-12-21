@@ -344,12 +344,7 @@ struct ChatView: View {
 
     /// 空态展示的机器状态：优先快照，否则按配置清单展示「未知」。
     private var machineStatuses: [MachineStatus] {
-        if let machines = appState.snapshot?.machines, !machines.isEmpty {
-            return machines
-        }
-        return appState.config.machines.map {
-            MachineStatus(name: $0, state: .unknown, channels: 0)
-        }
+        appState.machines
     }
 }
 

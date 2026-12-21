@@ -70,7 +70,7 @@ public struct MainWindowView: View {
     private var bindingSubtitle: String {
         guard let session = appState.activeSession else { return "" }
         if session.isLocalSession { return "本机会话" }
-        return "绑定主机：" + session.boundMachines.joined(separator: "、")
+        return "绑定主机：" + appState.bindingDisplayText(session.boundMachines)
     }
 }
 

@@ -324,7 +324,8 @@ final class AppStateAliasTests: XCTestCase {
                                fileURL: tempDir.appendingPathComponent("logs.ndjson")),
             aliasClient: RelayAliasClient(fetch: { [aliasBox] in
                 try await aliasBox.fetch($0)
-            }))
+            }),
+            aliasRetryDelays: [.milliseconds(30)])
         state.start()
         addTeardownBlock { [state] in
             await state?.shutdown()
@@ -357,6 +358,46 @@ final class AppStateAliasTests: XCTestCase {
         XCTAssertEqual(state.machines.first?.label, "box-2")
     }
 
+    func testBindingDisplayTextUsesAliasAndFallsBackToName() throws {
+        state.apply(MonitorSnapshot(
+            relay: RelayStatus(state: .connected),
+            machines: [MachineStatus(name: "CDG-S", state: .online, channels: 0)],
+            discoveredNames: ["CDG-S"], bytesIn: 0, bytesOut: 0, updatedAt: Date()))
+        XCTAssertNil(state.setMachineAlias("CDG 融合-S", forMachine: "CDG-S"))
+
+        XCTAssertEqual(state.bindingDisplayText(["CDG-S"]), "CDG 融合-S",
+                       "会话绑定展示应使用机器别名而不是路由键")
+        XCTAssertEqual(state.bindingDisplayText(["CDG-S", "unknown-host"]),
+                       "CDG 融合-S、unknown-host",
+                       "未知机器回落原名")
+        XCTAssertEqual(state.bindingDisplayText([]), "")
+
+        // 机器离线/不在当前快照时，仍应使用本地保存的别名。
+        state.apply(MonitorSnapshot(
+            relay: RelayStatus(state: .connected), machines: [],
+            discoveredNames: [], bytesIn: 0, bytesOut: 0, updatedAt: Date()))
+        XCTAssertEqual(state.bindingDisplayText(["CDG-S"]), "CDG 融合-S",
+                       "离线机器的会话绑定展示也应使用别名")
+    }
+
+    func testAliasSyncRetriesAfterFailure() async throws {
+        aliasBox.setFailures(2)
+        XCTAssertNil(state.save(config: AppConfig(relayURL: "ws://127.0.0.1:1",
+                                                  machines: ["box-2"]),
+                                token: "C-client-token", environmentValues: [:]))
+        XCTAssertNil(state.setMachineAlias("办公室", forMachine: "box-2"))
+
+        let synced = try await aliasBox.waitForRequests(count: 3)
+        XCTAssertTrue(synced, "同步失败后应自动重试直到成功")
+        let bodies: [[String: String]] = aliasBox.requests.compactMap { request in
+            guard let data = request.httpBody else { return nil }
+            return try? JSONSerialization.jsonObject(with: data) as? [String: String]
+        }
+        XCTAssertEqual(bodies.count, 3)
+        XCTAssertEqual(bodies.last?["alias"], "办公室",
+                       "最后一次重试应携带最新别名")
+    }
+
     func testAliasSyncsToRelayWithClientToken() async throws {
         XCTAssertNil(state.save(config: AppConfig(relayURL: "ws://127.0.0.1:1",
                                                   machines: ["box-2"]),
@@ -384,11 +425,20 @@ final class AppStateAliasTests: XCTestCase {
 private final class AliasCaptureBox: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: [URLRequest] = []
+    private var failuresRemaining = 0
     var requests: [URLRequest] {
         lock.lock(); defer { lock.unlock() }; return stored
     }
+    func setFailures(_ count: Int) {
+        lock.lock(); failuresRemaining = count; lock.unlock()
+    }
     func fetch(_ request: URLRequest) async throws -> (Data, URLResponse) {
-        lock.lock(); stored.append(request); lock.unlock()
+        lock.lock()
+        stored.append(request)
+        let shouldFail = failuresRemaining > 0
+        if shouldFail { failuresRemaining -= 1 }
+        lock.unlock()
+        if shouldFail { throw URLError(.cannotConnectToHost) }
         let response = HTTPURLResponse(url: request.url!, statusCode: 200,
                                        httpVersion: nil, headerFields: nil)!
         return (Data(), response)

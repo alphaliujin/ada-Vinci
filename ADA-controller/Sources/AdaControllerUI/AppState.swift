@@ -92,6 +92,15 @@ public final class AppState: ObservableObject {
         MachineAliases.normalized(config.machineAliases[name])
     }
 
+    /// 会话绑定主机列表的展示文本：优先机器别名/展示名，未知机器回落原名。
+    public func bindingDisplayText(_ names: [String]) -> String {
+        names.map { name in
+            machines.first { $0.name == name }?.label
+                ?? MachineAliases.normalized(config.machineAliases[name])
+                ?? name
+        }.joined(separator: "、")
+    }
+
     /// 设置或清除机器别名：本地校验并落盘后，中继机器立即同步到 relay。
     /// - Returns: 成功返回 nil；失败返回可读错误文案。
     public func setMachineAlias(_ alias: String?, forMachine name: String) -> String? {
@@ -152,6 +161,7 @@ public final class AppState: ObservableObject {
     private let configStore: ConfigStore
     private let secretStore: any SecretStoring
     private let aliasClient: RelayAliasClient
+    private let aliasRetryDelays: [Duration]
     private let transcriptStore: TranscriptStore
     private let logStore: LogStore
     private let coordinator: PermissionCoordinator
@@ -167,6 +177,10 @@ public final class AppState: ObservableObject {
     /// 直连机器监控（完全独立于 relay）。
     private var directMonitor: DirectMonitorService?
     private var directMonitorTask: Task<Void, Never>?
+    /// 每台机器最新的别名同步任务及其代次；同一机器再次改别名会取消旧任务，
+    /// 避免过期别名在重试成功后覆盖最新值。
+    private var aliasSyncTasks: [String: Task<Void, Never>] = [:]
+    private var aliasSyncGenerations: [String: UUID] = [:]
     /// 消费权限请求流的任务。
     private var permissionTask: Task<Void, Never>?
     /// Keychain 中的 relay client token；nil 表示尚未配置。
@@ -202,9 +216,12 @@ public final class AppState: ObservableObject {
                     fileURL: AppPaths.supportDirectory.appendingPathComponent("logs.ndjson")),
                 coordinator: PermissionCoordinator = PermissionCoordinator(),
                 directVerifier: (any DirectSSHVerifying & DirectMachineChecking & DirectHostTrusting)? = nil,
-                aliasClient: RelayAliasClient = RelayAliasClient()) {
+                aliasClient: RelayAliasClient = RelayAliasClient(),
+                aliasRetryDelays: [Duration] = [.seconds(1), .seconds(2), .seconds(5),
+                                                .seconds(10), .seconds(30)]) {
         self.configStore = configStore
         self.aliasClient = aliasClient
+        self.aliasRetryDelays = aliasRetryDelays.isEmpty ? [.seconds(1)] : aliasRetryDelays
         let uitest: Bool
         #if DEBUG
         uitest = ProcessInfo.processInfo.environment["ADA_CONTROLLER_UITEST"] == "1"
@@ -613,6 +630,9 @@ public final class AppState: ObservableObject {
         chatController.sessionLog.shutdown()
         stopMonitor()
         stopDirectMonitor()
+        for task in aliasSyncTasks.values { task.cancel() }
+        aliasSyncTasks.removeAll()
+        aliasSyncGenerations.removeAll()
         log(.info, "应用", "退出收尾完成：会话进程与 relay 监控已停止")
     }
 
@@ -1364,37 +1384,53 @@ public final class AppState: ObservableObject {
             log(.warn, "机器", "未配置中继令牌，别名仅保存在本地")
             return
         }
-        let client = aliasClient
-        Task { [weak self] in
-            do {
-                try await client.setAlias(relayURL: relayURL, token: token,
-                                          machineKey: key, alias: alias)
-                if let alias {
-                    self?.log(.info, "机器", "已同步别名到中转服务器：\(key) → \(alias)")
-                } else {
-                    self?.log(.info, "机器", "已通知中转服务器恢复机器原名：\(key)")
-                }
-            } catch {
-                self?.log(.warn, "机器",
-                          "同步别名到中转服务器失败：\(error.localizedDescription)")
-            }
-        }
+        scheduleAliasSync(key: key, alias: alias, relayURL: relayURL, token: token)
     }
 
     /// 启动监控时把本地全部中继机器别名同步一遍（覆盖离线修改与 relay 重启）。
     private func syncAllAliasesToRelay(token: String, relayURL: URL) {
         let directNames = Set(config.directMachines.map(\.name))
         let entries = config.machineAliases.filter { !directNames.contains($0.key) }
-        guard !entries.isEmpty else { return }
+        for (key, alias) in entries.sorted(by: { $0.key < $1.key }) {
+            scheduleAliasSync(key: key, alias: alias, relayURL: relayURL, token: token)
+        }
+    }
+
+    /// 为单台机器启动别名同步任务：失败后按退避间隔持续重试直到成功。
+    private func scheduleAliasSync(key: String, alias: String?, relayURL: URL, token: String) {
+        aliasSyncTasks[key]?.cancel()
+        let generation = UUID()
+        aliasSyncGenerations[key] = generation
         let client = aliasClient
-        Task { [weak self] in
-            for (key, alias) in entries.sorted(by: { $0.key < $1.key }) {
+        let delays = aliasRetryDelays
+        aliasSyncTasks[key] = Task { [weak self] in
+            var attempt = 0
+            while !Task.isCancelled {
                 do {
                     try await client.setAlias(relayURL: relayURL, token: token,
                                               machineKey: key, alias: alias)
+                    guard let self, self.aliasSyncGenerations[key] == generation else { return }
+                    if let alias {
+                        self.log(.info, "机器", "已同步别名到中转服务器：\(key) → \(alias)")
+                    } else {
+                        self.log(.info, "机器", "已通知中转服务器恢复机器原名：\(key)")
+                    }
+                    self.aliasSyncTasks.removeValue(forKey: key)
+                    return
                 } catch {
-                    self?.log(.warn, "机器",
-                              "同步别名到中转服务器失败（\(key)）：\(error.localizedDescription)")
+                    if Task.isCancelled { return }
+                    guard let self, self.aliasSyncGenerations[key] == generation else { return }
+                    if attempt == 0 {
+                        self.log(.warn, "机器",
+                                 "同步别名到中转服务器失败，将自动重试：\(error.localizedDescription)")
+                    }
+                    let delay = delays[min(attempt, delays.count - 1)]
+                    attempt += 1
+                    do {
+                        try await Task.sleep(for: delay)
+                    } catch {
+                        return
+                    }
                 }
             }
         }
