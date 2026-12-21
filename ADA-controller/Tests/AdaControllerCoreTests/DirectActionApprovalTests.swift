@@ -305,4 +305,45 @@ final class DirectActionApprovalTests: XCTestCase {
             arguments: Data("{}".utf8))
         XCTAssertNil(afterEnd, "会话结束后不得再直接授权")
     }
+
+    // MARK: - 中继工具审批（relayTool）
+
+    func testSubmitRelayProducesRelayRequestAndRejectsEmptyMachine() async throws {
+        let sessionID = UUID()
+        let approval = DirectActionApproval()
+        await approval.beginSession(sessionID)
+        let empty = await approval.submitRelay(sessionID: sessionID, machineName: "   ",
+                                               tool: "exec", arguments: Data("{}".utf8))
+        if case .denied(let reason) = empty {
+            XCTAssertTrue(reason.contains("机器名称"))
+        } else {
+            XCTFail("空机器名应被拒绝")
+        }
+        let pendingAfterEmpty = await approval.currentRequest()
+        XCTAssertNil(pendingAfterEmpty)
+
+        let task = Task {
+            await approval.submitRelay(sessionID: sessionID, machineName: "win-pc",
+                                       tool: "exec", arguments: Data("{}".utf8))
+        }
+        let deadline = Date().addingTimeInterval(2)
+        var request: DirectActionRequest?
+        while Date() < deadline {
+            request = await approval.currentRequest()
+            if request != nil { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        let value = try XCTUnwrap(request)
+        XCTAssertTrue(value.isRelay)
+        XCTAssertEqual(value.machineName, "win-pc")
+        XCTAssertEqual(value.tool, "exec")
+        await approval.deny(requestID: value.id, reason: "用户拒绝")
+        let outcome = await task.value
+        if case .denied(let reason) = outcome {
+            XCTAssertEqual(reason, "用户拒绝")
+        } else {
+            XCTFail("应被拒绝")
+        }
+    }
+
 }
