@@ -286,13 +286,13 @@ final class DirectActionChannelTests: XCTestCase {
         }
         let requestValue = await waitForRequest(fixture.approval)
         let request = try XCTUnwrap(requestValue)
-        try? await Task.sleep(for: .milliseconds(100)) // 第二个请求命中签名去重
+        try? await Task.sleep(for: .milliseconds(400)) // 第二个请求命中签名去重
         _ = await fixture.approval.approveOnce(requestID: request.id)
         let started = await waitUntil { await fixture.executor.flags().started }
         XCTAssertTrue(started)
 
         await fixture.proxy.cancel(machine: fixture.machine.name, token: secondToken)
-        try? await Task.sleep(for: .milliseconds(150))
+        try? await Task.sleep(for: .milliseconds(250))
         let afterSecondCancel = await fixture.executor.flags()
         XCTAssertFalse(afterSecondCancel.cancelled, "取消共享请求不应终止原始执行")
 

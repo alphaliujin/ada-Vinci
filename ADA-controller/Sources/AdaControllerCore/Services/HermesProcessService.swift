@@ -373,7 +373,8 @@ public actor HermesProcessService {
         turnSawNotification = false
         turnContextIncluded = includeContext
         resetStreamState()
-        let blocks = promptBlocks(text: text, focusMachine: focusMachine,
+        let blocks = promptBlocks(text: text,
+                                  focusMachine: isSlash ? nil : focusMachine,
                                   includeContext: includeContext,
                                   context: options?.contextPrompt ?? "")
         let generation = sessionGeneration

@@ -66,6 +66,11 @@ public final class ChatController: ObservableObject {
     /// 当前会话智能体的展示名称。
     public var agentDisplayName: String { agentKind.displayName }
 
+    /// 结构化日志来源（按当前会话智能体）。
+    private var logSource: String { agentKind.logSource }
+    /// stderr 日志来源（按当前会话智能体）。
+    private var stderrLogSource: String { agentKind == .hermes ? "hermes stderr" : "claude stderr" }
+
     /// 会话落盘成功后的回调；AppState 用它刷新侧栏列表与 activeSession。
     /// 标注 @MainActor：回调只在主线程触发，捕获 AppState 的主线程方法安全。
     public var onSessionUpdate: (@MainActor (ChatSession) -> Void)?
@@ -430,7 +435,7 @@ public final class ChatController: ObservableObject {
                               environment: environment,
                               currentDirectory: workspaceURL)
             hermesOptions = nil
-            log(.info, "claude",
+            log(.info, logSource,
                 "启动会话 \(session.id.uuidString.lowercased())：\(binary.path)"
                 + "（权限模式 \(permissionMode.cliValue)，\(bindingText)，"
                 + (session.claudeSessionID == nil ? "新会话" : "恢复会话") + "）")
@@ -453,7 +458,7 @@ public final class ChatController: ObservableObject {
                               environment: environment,
                               currentDirectory: workspaceURL)
             hermesOptions = options
-            log(.info, "hermes",
+            log(.info, logSource,
                 "启动会话 \(session.id.uuidString.lowercased())：\(binary.path)"
                 + "（\(bindingText)，"
                 + (session.hermesSessionID == nil ? "新会话" : "恢复会话") + "）")
@@ -507,11 +512,11 @@ public final class ChatController: ObservableObject {
     /// 发送一条用户文本（仅 running 且上一轮已结束时有效；其它是安全空操作）。
     public func send(_ text: String) {
         guard state == .running else {
-            log(.warn, "claude", "进程未运行，忽略发送请求")
+            log(.warn, logSource, "进程未运行，忽略发送请求")
             return
         }
         guard !isTurnActive else {
-            log(.warn, "claude", "上一轮任务未结束，忽略发送请求")
+            log(.warn, logSource, "上一轮任务未结束，忽略发送请求")
             return
         }
         isTurnActive = true
@@ -534,7 +539,7 @@ public final class ChatController: ObservableObject {
     public func interrupt() {
         guard state == .running else { return }
         let currentGeneration = generation
-        log(.info, "claude", "请求中断当前轮次")
+        log(.info, logSource, "请求中断当前轮次")
         let kind = activeSession?.agentKind ?? .claude
         Task { [weak self, claudeService, hermesService] in
             let confirmed: Bool
@@ -545,12 +550,16 @@ public final class ChatController: ObservableObject {
             // 等待期间可能已切换会话：迟到的结果不得污染新会话的提示。
             guard let self, self.generation == currentGeneration else { return }
             if confirmed {
-                // CLI 已接受中断，这一轮不会再产出结果；立即允许下一条消息。
-                self.isTurnActive = false
+                // Claude CLI 接受中断后不会再产出该轮结果，可立即允许下一条消息；
+                // Hermes 仍会以 stopReason=cancelled 的 prompt 响应收尾，必须等
+                // result 事件到达再解锁，否则紧随其后的发送会在服务层被吞掉。
+                if kind == .claude {
+                    self.isTurnActive = false
+                }
                 self.actionNotice = nil
             } else {
                 self.actionNotice = "中断未获 CLI 确认，请稍后重试"
-                self.log(.warn, "claude", "中断未获 CLI 确认（可能超时），进程仍在运行")
+                self.log(.warn, logSource, "中断未获 CLI 确认（可能超时），进程仍在运行")
             }
         }
     }
@@ -563,7 +572,7 @@ public final class ChatController: ObservableObject {
         let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let currentGeneration = generation
-        log(.info, "claude", "切换模型：\(trimmed)")
+        log(.info, logSource, "切换模型：\(trimmed)")
         let kind = activeSession?.agentKind ?? .claude
         Task { [weak self, claudeService, hermesService] in
             let confirmed: Bool
@@ -577,7 +586,7 @@ public final class ChatController: ObservableObject {
                 self.actionNotice = nil
             } else {
                 self.actionNotice = "模型切换失败：CLI 未确认"
-                self.log(.warn, "claude",
+                self.log(.warn, logSource,
                           "模型切换失败：CLI 未确认（保持原模型 \(self.model ?? "默认")）")
             }
         }
@@ -587,7 +596,7 @@ public final class ChatController: ObservableObject {
     /// 失败时以内联横幅提示；成功时清除此前提示。
     public func setPermissionMode(_ mode: PermissionMode) {
         let currentGeneration = generation
-        log(.info, "claude", "切换权限模式：\(mode.rawValue)")
+        log(.info, logSource, "切换权限模式：\(mode.rawValue)")
         let kind = activeSession?.agentKind ?? .claude
         Task { [weak self, claudeService, hermesService] in
             let confirmed: Bool
@@ -600,7 +609,7 @@ public final class ChatController: ObservableObject {
                 self.actionNotice = nil
             } else {
                 self.actionNotice = "权限模式切换失败：CLI 未确认"
-                self.log(.warn, "claude", "权限模式切换失败：CLI 未确认（保持原权限模式）")
+                self.log(.warn, logSource, "权限模式切换失败：CLI 未确认（保持原权限模式）")
             }
         }
     }
@@ -766,7 +775,7 @@ public final class ChatController: ObservableObject {
         eventTask = nil
         sessionLog.finishSession()
         if hadSession {
-            log(.info, "claude", "会话已停止")
+            log(.info, logSource, "会话已停止")
         }
         // helper-config.json 含 client token 副本：切会话/退出后不再需要，
         // 立即删除；下次打开会话会重新生成。
@@ -859,7 +868,7 @@ public final class ChatController: ObservableObject {
             session.usage = UsageSummary(lastCostUSD: result.costUSD,
                                          lastDurationMs: result.durationMs,
                                          lastSessionID: result.sessionID)
-            if let identifier = result.sessionID {
+            if let identifier = result.sessionID, session.agentKind == .claude {
                 session.claudeSessionID = identifier
             }
         }
@@ -901,13 +910,13 @@ public final class ChatController: ObservableObject {
             case .starting, .idle:
                 break
             case .running:
-                log(.info, "claude", "进程已就绪，可发送消息")
+                log(.info, logSource, "进程已就绪，可发送消息")
             case .stopped(let exitCode):
                 let codeText = exitCode.map { "退出码 \($0)" } ?? "退出码未知"
-                log(.info, "claude", "进程已退出（\(codeText)）")
+                log(.info, logSource, "进程已退出（\(codeText)）")
                 persistNow()
             case .failed(let message):
-                log(.error, "claude", message)
+                log(.error, logSource, message)
                 persistNow()
             }
 
@@ -940,7 +949,7 @@ public final class ChatController: ObservableObject {
             if case .apiError(let reason) = businessEvent {
                 actionableError = "模型 API 连接失败：\(reason)。"
                     + "请检查网络或模型服务；若已恢复，点「终止任务」中断本轮后重新发送。"
-                log(.warn, "claude", "模型 API 错误：\(reason)")
+                log(.warn, logSource, "模型 API 错误：\(reason)")
             }
 
             if case .result(let isError, let summary, _, _, _) = businessEvent {
@@ -951,7 +960,7 @@ public final class ChatController: ObservableObject {
                     if lower.contains("not logged in") {
                         actionableError = "请在终端运行 claude 完成登录，或在此配置 API Key/网关"
                             + "（新增环境变量后请新建会话）。"
-                        log(.warn, "claude", "检测到登录状态错误：\(summary)")
+                        log(.warn, logSource, "检测到登录状态错误：\(summary)")
                     } else if lower.contains("api error")
                         || lower.contains("can't reach the api")
                         || lower.contains("enotfound")
@@ -959,7 +968,7 @@ public final class ChatController: ObservableObject {
                         || lower.contains("api server") {
                         actionableError = "模型 API 不可达：\(summary)。"
                             + "请检查网络/模型网关；若已恢复，点「终止任务」中断本轮后重新发送。"
-                        log(.warn, "claude", "模型 API 不可达：\(summary)")
+                        log(.warn, logSource, "模型 API 不可达：\(summary)")
                     }
                 }
                 schedulePersist()
@@ -968,10 +977,10 @@ public final class ChatController: ObservableObject {
         case .sessionID(let identifier):
             if activeSession?.agentKind == .hermes {
                 activeSession?.hermesSessionID = identifier
-                log(.info, "hermes", "ACP 会话 id：\(identifier)")
+                log(.info, logSource, "ACP 会话 id：\(identifier)")
             } else {
                 activeSession?.claudeSessionID = identifier
-                log(.info, "claude", "CLI 会话 id：\(identifier)")
+                log(.info, logSource, "CLI 会话 id：\(identifier)")
             }
             schedulePersist()
 
@@ -981,7 +990,7 @@ public final class ChatController: ObservableObject {
 
         case .stderrLine(let line):
             // LogStore.append 内部会做全局密钥掩码。
-            log(.debug, "claude stderr", line)
+            log(.debug, stderrLogSource, line)
         }
     }
 
@@ -1002,7 +1011,7 @@ public final class ChatController: ObservableObject {
     private func fail(_ message: String) {
         state = .failed(message)
         isTurnActive = false
-        log(.error, "claude", message)
+        log(.error, logSource, message)
     }
 
     /// 写入一条结构化日志（内存 + NDJSON）；值已在 LogStore 内掩码。

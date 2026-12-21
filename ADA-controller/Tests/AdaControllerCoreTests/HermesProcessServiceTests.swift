@@ -339,14 +339,15 @@ final class HermesProcessServiceTests: XCTestCase {
             if case .stateChanged(.running) = $0 { return true }
             return false
         }
-        await service.send(text: "/model", focusMachine: nil)
+        await service.send(text: "/model", focusMachine: "win-pc")
         _ = await waitUntil(timeout: .seconds(5)) { recorder.results.count >= 1 }
         await service.send(text: "hi", focusMachine: nil)
         _ = await waitUntil(timeout: .seconds(5)) { recorder.results.count >= 2 }
         let prompts = promptBlocks(fixture)
         XCTAssertEqual(prompts.count, 2)
         XCTAssertEqual(prompts[0].count, 1)
-        XCTAssertEqual(prompts[0][0]["text"] as? String, "/model")
+        XCTAssertEqual(prompts[0][0]["text"] as? String, "/model",
+                       "斜杠命令必须原样发送，即使设置了关注机器")
         XCTAssertEqual(prompts[1].count, 2)
         XCTAssertEqual(prompts[1][0]["text"] as? String, "CTX")
         await service.stop()
