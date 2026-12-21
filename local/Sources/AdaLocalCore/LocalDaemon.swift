@@ -165,7 +165,7 @@ public actor LocalDaemon {
                 log.append("MCP 客户端接入")
                 let server = LocalMCPServer(
                     router: router,
-                    allowedMachines: config.machines.isEmpty ? nil : Set(config.machines)
+                    allowedMachines: Set(config.machines)
                 ) { data in
                     try await connection.write(data)
                 }
