@@ -19,10 +19,14 @@ struct AgentSettingsTab: View {
 
     /// 最近一次扫描结果；进入页面、刷新或修改工作目录时重扫。
     @State private var agents: [AgentDescriptor] = []
+    /// Hermes CLI 自动检测结果文案。
+    @State private var hermesDetectionText: String?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                defaultAgentGroup
+                hermesCLIGroup
                 selectionGroup
                 discoveryGroup
             }
@@ -32,10 +36,74 @@ struct AgentSettingsTab: View {
         .onChange(of: draft.workspacePath) { _, _ in refresh() }
     }
 
+    // MARK: - 默认智能体与 Hermes CLI
+
+    private var defaultAgentGroup: some View {
+        GroupBox("默认智能体") {
+            VStack(alignment: .leading, spacing: 8) {
+                Picker("默认智能体", selection: $draft.defaultAgent) {
+                    ForEach(AgentKind.allCases, id: \.self) { kind in
+                        Text(kind.displayName).tag(kind)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 240)
+                .accessibilityIdentifier("default-agent-picker")
+                Text("新建会话时默认选中的智能体；只影响新建会话的初始选择，已有会话保持不变。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(6)
+        }
+    }
+
+    private var hermesCLIGroup: some View {
+        GroupBox("Hermes CLI") {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    TextField("hermes-acp 可执行文件路径（留空自动发现）",
+                              text: $draft.hermesBinaryPath)
+                        .accessibilityIdentifier("hermes-binary-path")
+                    Button("自动检测") {
+                        Task { await detectHermes() }
+                    }
+                    .accessibilityIdentifier("hermes-detect-button")
+                }
+                if let hermesDetectionText {
+                    Text(hermesDetectionText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+                Text("Hermes 会话通过本机 hermes-acp（ACP stdio 服务）驱动；留空时依次查找 "
+                     + "PATH、~/.local/bin 与 Hermes Agent.app 内置路径。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(6)
+        }
+    }
+
+    @MainActor
+    private func detectHermes() async {
+        let locator = HermesBinaryLocator()
+        guard let url = await locator.locate(explicitPath: nil) else {
+            hermesDetectionText = "未找到 hermes-acp：请安装 Hermes Agent，或手动填写路径。"
+            return
+        }
+        draft.hermesBinaryPath = url.path
+        if let version = await locator.version(at: url) {
+            hermesDetectionText = "已找到：\(url.path)（\(version)）"
+        } else {
+            hermesDetectionText = "已找到：\(url.path)（版本未知）"
+        }
+    }
+
     // MARK: - 选择
 
     private var selectionGroup: some View {
-        GroupBox("后台智能体") {
+        GroupBox("Claude 自定义 agent") {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
                     Picker("", selection: $draft.agent) {

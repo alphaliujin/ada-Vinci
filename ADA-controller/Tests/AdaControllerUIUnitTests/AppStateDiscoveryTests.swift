@@ -486,4 +486,42 @@ final class SettingsDraftMergeTests: XCTestCase {
     }
 
 
+
+    // MARK: - 默认智能体与 Hermes CLI 路径
+
+    func testSettingsDraftRoundTripsDefaultAgentAndHermesPath() {
+        var old = makeConfig()
+        old.defaultAgent = .hermes
+        old.hermesBinaryPath = "/opt/hermes-acp"
+        var draft = SettingsDraft(config: old, tokenPresent: false, environmentValues: [:])
+        XCTAssertEqual(draft.defaultAgent, .hermes)
+        XCTAssertEqual(draft.hermesBinaryPath, "/opt/hermes-acp")
+
+        var current = old
+        current.defaultAgent = .claude
+        current.hermesBinaryPath = "/external/hermes-acp"
+        let merged = draft.makeConfig(preserving: current)
+        XCTAssertEqual(merged.defaultAgent, .claude, "未编辑的草稿不覆盖外部改动")
+        XCTAssertEqual(merged.hermesBinaryPath, "/external/hermes-acp")
+
+        draft.commitAfterSave(tokenSaved: false, savedConfig: merged)
+        XCTAssertEqual(draft.defaultAgent, .claude)
+        XCTAssertEqual(draft.hermesBinaryPath, "/external/hermes-acp")
+    }
+
+    func testSettingsDraftOnlyWritesChangedAgentFields() {
+        var old = makeConfig()
+        old.hermesBinaryPath = "/opt/hermes-acp"
+        var draft = SettingsDraft(config: old, tokenPresent: false, environmentValues: [:])
+        draft.defaultAgent = .hermes
+        draft.hermesBinaryPath = "  /my/hermes-acp  "
+        let merged = draft.makeConfig(preserving: old)
+        XCTAssertEqual(merged.defaultAgent, .hermes)
+        XCTAssertEqual(merged.hermesBinaryPath, "/my/hermes-acp")
+
+        draft.hermesBinaryPath = "   "
+        let cleared = draft.makeConfig(preserving: old)
+        XCTAssertNil(cleared.hermesBinaryPath, "清空路径应写回 nil")
+    }
+
 }
