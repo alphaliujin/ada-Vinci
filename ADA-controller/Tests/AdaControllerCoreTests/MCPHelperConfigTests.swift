@@ -286,4 +286,45 @@ final class MCPHelperConfigTests: XCTestCase {
         XCTAssertEqual(Set(direct.keys), ["id", "name"],
                        "直连条目只含身份，不含密码/私钥")
     }
+
+    // MARK: - requireRelayApproval
+
+    func testRequireRelayApprovalDefaultsFalseAndEncodesOnlyWhenTrue() throws {
+        try withTempDir { dir in
+            let plain = MCPHelperConfig(relayURL: "wss://relay.example",
+                                        clientToken: "tok",
+                                        machines: ["win-pc"])
+            XCTAssertFalse(plain.requireRelayApproval)
+            let plainData = try JSONEncoder().encode(plain)
+            let plainObject = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: plainData) as? [String: Any])
+            XCTAssertNil(plainObject["requireRelayApproval"],
+                         "默认 false 不应写出该键（保持旧配置形状）")
+
+            let flagged = MCPHelperConfig(relayURL: "wss://relay.example",
+                                          clientToken: "tok",
+                                          machines: ["win-pc"],
+                                          approvalSocket: "/tmp/s.sock",
+                                          requireRelayApproval: true)
+            let data = try JSONEncoder().encode(flagged)
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(object["requireRelayApproval"] as? Bool, true)
+            let url = dir.appendingPathComponent("flagged.json")
+            try data.write(to: url)
+            let loaded = try MCPHelperConfig.load(from: url)
+            XCTAssertTrue(loaded.requireRelayApproval)
+            XCTAssertEqual(loaded.approvalSocket, "/tmp/s.sock")
+        }
+    }
+
+    func testRequireRelayApprovalRequiresApprovalSocket() throws {
+        try withTempDir { dir in
+            let json = """
+            {"relayURL":"wss://relay.example","clientToken":"tok","machines":["win-pc"],"requireRelayApproval":true}
+            """
+            let url = try writeHelperConfig(json, in: dir)
+            assertInvalid(url, containing: "approvalSocket")
+        }
+    }
+
 }
