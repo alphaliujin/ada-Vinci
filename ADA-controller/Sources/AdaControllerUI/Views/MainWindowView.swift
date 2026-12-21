@@ -43,9 +43,11 @@ public struct MainWindowView: View {
         .frame(minWidth: 960, minHeight: 620)
         // 权限询问：同一时刻至多一个（PermissionCoordinator 串行发布）。
         .sheet(item: $appState.permissionRequest) { request in
-            PermissionSheetView(request: request) { choice in
-                appState.resolvePermission(choice)
-            }
+            PermissionSheetView(request: request,
+                                onChoice: { choice in
+                                    appState.resolvePermission(choice)
+                                },
+                                agentName: appState.chatController.agentDisplayName)
         }
         // 删除会话确认：侧栏右键与聊天页工具栏共享同一数据源，只在此处呈现。
         .alert("删除会话？",

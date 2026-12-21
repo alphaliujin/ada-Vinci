@@ -255,4 +255,18 @@ final class MCPConfigBuilderTests: XCTestCase {
                            "校验失败时不应写文件")
         }
     }
+
+    func testHelperConfigWritesRequireRelayApproval() throws {
+        let data = try MCPConfigBuilder.helperConfig(
+            relayURL: "wss://relay.example",
+            clientToken: "tok",
+            machines: ["win-pc"],
+            approvalSocket: "/tmp/s.sock",
+            requireRelayApproval: true)
+        let object = try jsonObject(data)
+        XCTAssertEqual(object["requireRelayApproval"] as? Bool, true)
+        let decoded = try JSONDecoder().decode(MCPHelperConfig.self, from: data)
+        XCTAssertTrue(decoded.requireRelayApproval)
+    }
+
 }

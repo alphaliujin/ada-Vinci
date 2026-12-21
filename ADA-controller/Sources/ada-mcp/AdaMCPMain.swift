@@ -72,7 +72,14 @@ struct AdaMCPMain {
                                             machines: config.directMachines)
         }
         let directNames = Set(config.directMachines.map(\.name))
-        let router = CompositeMachineRouter(relay: relayRouter,
+        // 远程工具逐次确认（Hermes 会话）：中继调用先经本机审批通道获批才执行。
+        let relayRoute: (any MachineRouting)?
+        if let relayRouter, config.requireRelayApproval, let socket = config.approvalSocket {
+            relayRoute = RelayApprovalRouter(socketPath: socket, relay: relayRouter)
+        } else {
+            relayRoute = relayRouter
+        }
+        let router = CompositeMachineRouter(relay: relayRoute,
                                             direct: directProxy,
                                             directNames: directNames)
 

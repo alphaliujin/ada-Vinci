@@ -13,6 +13,8 @@ struct MessageRowView: View {
     let message: ChatMessage
     /// 当前模型名（result 摘要行展示用）；nil 表示 CLI 默认。
     let modelLabel: String?
+    /// 当前会话智能体展示名（默认 Claude）。
+    var agentName: String = "Claude"
 
     var body: some View {
         switch message.kind {
@@ -54,7 +56,7 @@ struct MessageRowView: View {
 
     private func assistantRow(_ text: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Label("Claude", systemImage: "sparkle")
+            Label(agentName, systemImage: "sparkle")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             renderedMarkdown(text)

@@ -61,11 +61,6 @@ public enum UserTurnEncoder {
 
     /// 关注机器非空（去空白后）时拼接控制端上下文前缀。
     private static func prefixedText(_ text: String, focusMachine: String?) -> String {
-        guard let machine = focusMachine?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-              !machine.isEmpty else {
-            return text
-        }
-        return "[控制端上下文] 当前关注机器：\(machine)\n\n" + text
+        AgentPromptBuilder.focusPrefixedText(text, focusMachine: focusMachine)
     }
 }

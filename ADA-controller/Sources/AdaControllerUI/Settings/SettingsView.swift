@@ -74,6 +74,10 @@ struct SettingsDraft: Equatable {
     var inheritUserSettings: Bool
     var workspacePath: String
     var sessionLogPath: String
+    /// 默认智能体（新建会话初始选择）。
+    var defaultAgent: AgentKind
+    /// hermes-acp 可执行文件路径；空串表示自动发现。
+    var hermesBinaryPath: String
     var environmentEntries: [EnvironmentEntry]
     var remoteToolsRequireApproval: Bool
     var customSystemPrompt: String
@@ -101,6 +105,8 @@ struct SettingsDraft: Equatable {
         self.inheritUserSettings = config.inheritUserSettings
         self.workspacePath = config.workspacePath ?? ""
         self.sessionLogPath = config.sessionLogPath ?? ""
+        self.defaultAgent = config.defaultAgent
+        self.hermesBinaryPath = config.hermesBinaryPath ?? ""
         // 键来自配置（设计约定），值按同名键从钥匙串 JSON 中取。
         self.environmentEntries = config.environment.keys.sorted().map { key in
             EnvironmentEntry(key: key, value: environmentValues[key] ?? "")
@@ -244,6 +250,11 @@ struct SettingsDraft: Equatable {
         }
         if model != baseline.model { config.model = model }
         if effort != baseline.effort { config.effort = effort }
+        if defaultAgent != baseline.defaultAgent { config.defaultAgent = defaultAgent }
+        let hermesBinaryValue = Self.nonEmpty(hermesBinaryPath)
+        if hermesBinaryValue != baseline.hermesBinaryPath {
+            config.hermesBinaryPath = hermesBinaryValue
+        }
         let agentValue = Self.nonEmpty(agent)
         if agentValue != baseline.agent { config.agent = agentValue }
 
@@ -291,6 +302,8 @@ struct SettingsDraft: Equatable {
         model = savedConfig.model
         effort = savedConfig.effort
         agent = savedConfig.agent
+        defaultAgent = savedConfig.defaultAgent
+        hermesBinaryPath = savedConfig.hermesBinaryPath ?? ""
         permissionMode = savedConfig.permissionMode
         inheritUserSettings = savedConfig.inheritUserSettings
         workspacePath = savedConfig.workspacePath ?? ""

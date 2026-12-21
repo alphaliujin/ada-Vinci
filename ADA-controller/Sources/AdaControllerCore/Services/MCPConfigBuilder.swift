@@ -92,7 +92,8 @@ public enum MCPConfigBuilder {
                                     machines: [String],
                                     machineTokenHashes: [String] = [],
                                     directMachines: [HelperDirectMachine] = [],
-                                    approvalSocket: String? = nil) throws -> Data {
+                                    approvalSocket: String? = nil,
+                                    requireRelayApproval: Bool = false) throws -> Data {
         let token = clientToken.trimmingCharacters(in: .whitespacesAndNewlines)
         // 纯直连会话允许空 token；其余情况仍要求 relay token（既有契约）。
         let directOnly = machines.isEmpty && !directMachines.isEmpty
@@ -106,7 +107,8 @@ public enum MCPConfigBuilder {
                                       machines: machines,
                                       machineTokenHashes: machineTokenHashes,
                                       directMachines: directMachines,
-                                      approvalSocket: approvalSocket)
+                                      approvalSocket: approvalSocket,
+                                      requireRelayApproval: requireRelayApproval)
         return try encode(payload)
     }
 
@@ -117,13 +119,15 @@ public enum MCPConfigBuilder {
                                          machines: [String],
                                          machineTokenHashes: [String] = [],
                                          directMachines: [HelperDirectMachine] = [],
-                                         approvalSocket: String? = nil) throws {
+                                         approvalSocket: String? = nil,
+                                         requireRelayApproval: Bool = false) throws {
         let data = try helperConfig(relayURL: relayURL,
                                     clientToken: clientToken,
                                     machines: machines,
                                     machineTokenHashes: machineTokenHashes,
                                     directMachines: directMachines,
-                                    approvalSocket: approvalSocket)
+                                    approvalSocket: approvalSocket,
+                                    requireRelayApproval: requireRelayApproval)
         try write(data, to: url)
     }
 

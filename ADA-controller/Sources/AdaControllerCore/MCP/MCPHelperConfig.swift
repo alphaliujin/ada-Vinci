@@ -65,25 +65,30 @@ public struct MCPHelperConfig: Codable, Equatable, Sendable {
     public var directMachines: [HelperDirectMachine]
     /// 本会话的 Unix domain socket 路径（App 侧审批通道）。
     public var approvalSocket: String?
+    /// 中继远程工具是否逐次经 App 审批（Hermes + 远程工具逐次确认时开启）。
+    public var requireRelayApproval: Bool
 
     public init(relayURL: String = "",
                 clientToken: String = "",
                 machines: [String] = [],
                 machineTokenHashes: [String] = [],
                 directMachines: [HelperDirectMachine] = [],
-                approvalSocket: String? = nil) {
+                approvalSocket: String? = nil,
+                requireRelayApproval: Bool = false) {
         self.relayURL = relayURL
         self.clientToken = clientToken
         self.machines = machines
         self.machineTokenHashes = machineTokenHashes
         self.directMachines = directMachines
         self.approvalSocket = approvalSocket
+        self.requireRelayApproval = requireRelayApproval
     }
 
     // MARK: - Codable
 
     private enum CodingKeys: String, CodingKey {
         case relayURL, clientToken, machines, machineTokenHashes, directMachines, approvalSocket
+        case requireRelayApproval
     }
 
     /// 旧配置可缺省直连字段；有 relay 机器时 clientToken 键缺失仍按解析失败处理
@@ -104,6 +109,8 @@ public struct MCPHelperConfig: Codable, Equatable, Sendable {
         directMachines = try container.decodeIfPresent([HelperDirectMachine].self,
                                                        forKey: .directMachines) ?? []
         approvalSocket = try container.decodeIfPresent(String.self, forKey: .approvalSocket)
+        requireRelayApproval = try container.decodeIfPresent(Bool.self,
+                                                             forKey: .requireRelayApproval) ?? false
     }
 
     /// 纯 relay 配置只写固定字段；直连字段仅在非空时出现。
@@ -118,6 +125,9 @@ public struct MCPHelperConfig: Codable, Equatable, Sendable {
         }
         if let approvalSocket, !approvalSocket.isEmpty {
             try container.encode(approvalSocket, forKey: .approvalSocket)
+        }
+        if requireRelayApproval {
+            try container.encode(true, forKey: .requireRelayApproval)
         }
     }
 
@@ -207,13 +217,19 @@ public struct MCPHelperConfig: Codable, Equatable, Sendable {
                 "directMachines 非空时必须提供 approvalSocket（本会话审批通道），"
                 + "当前为空")
         }
+        if config.requireRelayApproval, approvalSocket == nil {
+            throw MCPHelperConfigError.invalid(
+                "requireRelayApproval 为 true 时必须提供 approvalSocket（本会话审批通道），"
+                + "当前为空")
+        }
 
         return MCPHelperConfig(relayURL: relayURL,
                                clientToken: clientToken,
                                machines: machines,
                                machineTokenHashes: config.machineTokenHashes,
                                directMachines: directMachines,
-                               approvalSocket: approvalSocket)
+                               approvalSocket: approvalSocket,
+                               requireRelayApproval: config.requireRelayApproval)
     }
 
     private static func validateRelayURL(_ relayURL: String, raw: String) throws {

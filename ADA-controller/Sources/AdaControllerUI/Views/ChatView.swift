@@ -215,7 +215,8 @@ struct ChatView: View {
     private func row(for item: DisplayItem) -> some View {
         switch item.kind {
         case .message(let message):
-            MessageRowView(message: message, modelLabel: chat.model)
+            MessageRowView(message: message, modelLabel: chat.model,
+                           agentName: chat.agentDisplayName)
         case .tool(let toolUse, let result):
             ToolCallCardView(
                 toolUse: toolUse,
@@ -268,7 +269,7 @@ struct ChatView: View {
             case .starting:
                 ProgressView()
                     .controlSize(.small)
-                Text("正在启动 Claude…")
+                Text("正在启动 \(chat.agentDisplayName)…")
             case .running:
                 ProgressView()
                     .controlSize(.small)

@@ -21,15 +21,18 @@ public struct DirectActionRequest: Identifiable, Equatable, Sendable {
     public let tool: String
     /// 申请时冻结的完整参数（JSON）。
     public let argumentsData: Data
+    /// true 表示中继远程工具的逐次确认（由 helper 执行，App 只批准/拒绝）。
+    public let isRelay: Bool
 
     public init(id: UUID, sessionID: UUID, machineID: UUID, machineName: String,
-                tool: String, argumentsData: Data) {
+                tool: String, argumentsData: Data, isRelay: Bool = false) {
         self.id = id
         self.sessionID = sessionID
         self.machineID = machineID
         self.machineName = machineName
         self.tool = tool
         self.argumentsData = argumentsData
+        self.isRelay = isRelay
     }
 
     /// 参数的可读文本（可能包含待写入内容，仅供审批界面展示）。
@@ -46,6 +49,8 @@ public struct ApprovedDirectAction: Equatable, Sendable {
     public let machineName: String
     public let tool: String
     public let argumentsData: Data
+    /// 是否为中继远程工具（App 不执行，仅表示已批准）。
+    public let isRelay: Bool
 
     fileprivate init(_ request: DirectActionRequest) {
         self.requestID = request.id
@@ -54,6 +59,7 @@ public struct ApprovedDirectAction: Equatable, Sendable {
         self.machineName = request.machineName
         self.tool = request.tool
         self.argumentsData = request.argumentsData
+        self.isRelay = request.isRelay
     }
 }
 
@@ -144,6 +150,44 @@ public actor DirectActionApproval {
     }
 
     // MARK: - App 侧（只回传请求 ID）
+
+    /// 提交一次中继远程工具审批申请（不区分只读，调用方保证逐次提交）。
+    public func submitRelay(sessionID: UUID,
+                            machineName: String,
+                            tool: String,
+                            arguments: Data,
+                            requestID: UUID = UUID()) async -> Outcome {
+        let name = machineName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else {
+            return .denied("机器名称为空，拒绝执行")
+        }
+        guard activeSessionID == sessionID else {
+            return .denied("会话已切换或结束，拒绝执行")
+        }
+        if let index = withdrawn.firstIndex(of: requestID) {
+            withdrawn.remove(at: index)
+            return .denied("调用已取消")
+        }
+        guard pending[requestID] == nil else {
+            return .denied("重复的请求 ID，拒绝执行")
+        }
+        let request = DirectActionRequest(id: requestID, sessionID: sessionID,
+                                          machineID: UUID(), machineName: name,
+                                          tool: tool, argumentsData: arguments,
+                                          isRelay: true)
+        return await withCheckedContinuation { continuation in
+            pending[request.id] = request
+            continuations[request.id] = continuation
+            order.append(request.id)
+            publish()
+            let timeout = self.timeout
+            timeoutTasks[request.id] = Task { [weak self] in
+                try? await Task.sleep(for: timeout)
+                guard !Task.isCancelled else { return }
+                await self?.finish(request.id, outcome: .denied("审批超时，已拒绝执行"))
+            }
+        }
+    }
 
     /// 只读工具的直接授权：不创建待审批请求，也不发布到 UI。
     /// 非只读工具、会话不匹配或该请求已被撤回时返回 nil，调用方应回退到

@@ -19,6 +19,8 @@ struct NewChatSheet: View {
 
     /// 已勾选的机器名。
     @State private var selected: Set<String> = []
+    /// 所选智能体；每次呈现重置为配置的默认值。
+    @State private var selectedAgent: AgentKind = .claude
 
     /// 可选主机：relay 在前、直连在后；直连带稳定 UUID。
     private struct MachineOption: Identifiable {
@@ -47,6 +49,18 @@ struct NewChatSheet: View {
                 Text("选择这个会话允许操作的主机；不选择任何主机即为本机会话。")
                     .font(.callout)
                     .foregroundStyle(.secondary)
+            }
+
+            GroupBox("智能体") {
+                Picker("智能体", selection: $selectedAgent) {
+                    ForEach(AgentKind.allCases, id: \.self) { kind in
+                        Text(kind.displayName).tag(kind)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .accessibilityIdentifier("pick-agent")
+                .padding(6)
             }
 
             GroupBox("允许操作的主机") {
@@ -111,7 +125,8 @@ struct NewChatSheet: View {
                     }
                     appState.createNewChat(
                         boundMachines: selectedOptions.map(\.name),
-                        directBindings: bindings)
+                        directBindings: bindings,
+                        agent: selectedAgent)
                 }
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
@@ -119,8 +134,11 @@ struct NewChatSheet: View {
         }
         .padding(20)
         .frame(width: 460)
-        // 每次呈现都从“未选择（本机会话）”开始，避免沿用上次勾选。
-        .onAppear { selected.removeAll() }
+        // 每次呈现都从“未选择（本机会话）”与默认智能体开始，避免沿用上次选择。
+        .onAppear {
+            selected.removeAll()
+            selectedAgent = appState.config.defaultAgent
+        }
     }
 
     /// 勾选状态与 Set 的双向绑定。
@@ -150,8 +168,9 @@ struct NewChatSheet: View {
     }
 
     private var selectionSummary: String {
-        selected.isEmpty
+        let base = selected.isEmpty
             ? "未选择主机：本机会话"
             : "已选择 \(selected.count) 台主机"
+        return "\(base) · \(selectedAgent.displayName)"
     }
 }

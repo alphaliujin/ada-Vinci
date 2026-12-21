@@ -99,6 +99,8 @@ public actor DirectActionServer {
     private let socketPath: String
     private let sessionID: UUID
     private var allowedMachines: Set<UUID>
+    /// 允许申请审批的中继机器名集合（relayTool 请求）。
+    private let allowedRelayMachines: Set<String>
     private let machineProvider: MachineProvider
     private let approval: DirectActionApproval
     private let executor: any DirectActionExecuting
@@ -129,10 +131,12 @@ public actor DirectActionServer {
                 allowedMachines: Set<UUID>,
                 machineProvider: @escaping MachineProvider,
                 approval: DirectActionApproval,
-                executor: any DirectActionExecuting) {
+                executor: any DirectActionExecuting,
+                allowedRelayMachines: Set<String> = []) {
         self.socketPath = socketPath
         self.sessionID = sessionID
         self.allowedMachines = allowedMachines
+        self.allowedRelayMachines = allowedRelayMachines
         self.machineProvider = machineProvider
         self.approval = approval
         self.executor = executor
@@ -313,6 +317,10 @@ public actor DirectActionServer {
     }
 
     private func handleRequest(_ object: [String: Any], fd: Int32) async {
+        if object["kind"] as? String == "relayTool" {
+            await handleRelayRequest(object, fd: fd)
+            return
+        }
         guard let idString = object["id"] as? String,
               let requestID = UUID(uuidString: idString),
               let machineString = object["machine"] as? String,
@@ -389,6 +397,43 @@ public actor DirectActionServer {
         untrackExecution(requestID)
         inFlightBySignature.removeValue(forKey: signature)
         await respond(outcome, idString: idString, fd: fd)
+    }
+
+    /// 处理中继远程工具审批申请：App 只批准/拒绝，执行由 helper 经 relay 完成。
+    private func handleRelayRequest(_ object: [String: Any], fd: Int32) async {
+        guard let idString = object["id"] as? String,
+              let requestID = UUID(uuidString: idString),
+              let machine = object["machine"] as? String,
+              !machine.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let tool = object["tool"] as? String, !tool.isEmpty else {
+            try? await SocketLineIO.writeAsync(fd: fd,
+                                               object: ["ok": false, "message": "请求格式非法"])
+            return
+        }
+        let machineName = machine.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard allowedRelayMachines.contains(machineName) else {
+            try? await SocketLineIO.writeAsync(fd: fd, object: [
+                "id": idString, "ok": false, "message": "机器不在本会话绑定内",
+            ])
+            return
+        }
+        let arguments = (object["arguments"] as? [String: Any]) ?? [:]
+        let argumentsData = (try? JSONSerialization.data(withJSONObject: arguments)) ?? Data("{}".utf8)
+        let outcome = await approval.submitRelay(sessionID: sessionID,
+                                                machineName: machineName,
+                                                tool: tool,
+                                                arguments: argumentsData,
+                                                requestID: requestID)
+        switch outcome {
+        case .allowed:
+            try? await SocketLineIO.writeAsync(fd: fd, object: [
+                "id": idString, "ok": true, "approved": true,
+            ])
+        case .denied(let reason):
+            try? await SocketLineIO.writeAsync(fd: fd, object: [
+                "id": idString, "ok": false, "message": reason,
+            ])
+        }
     }
 
     /// 记录在飞执行；同一任务可被多个请求共享（同签名去重）。
@@ -531,6 +576,102 @@ public actor DirectActionProxy: MachineRouting {
     }
 
     /// 幂等关闭：连接已由调用方关闭时不会重复 close 可能被复用的 fd。
+    private func closeFD(_ fd: Int32) {
+        if openFDs.remove(fd) != nil {
+            close(fd)
+        }
+    }
+
+    private func connect() async throws -> Int32 {
+        let path = socketPath
+        let fd = await SocketLineIO.runOnQueue { SocketLineIO.connect(path: path) }
+        guard fd >= 0 else {
+            throw MachineSessionError.toolError(
+                code: -32000,
+                message: "无法连接本机审批通道（会话可能已结束）")
+        }
+        return fd
+    }
+}
+
+/// helper 侧中继远程工具审批路由：先申请审批，获批后才调用 relay 路由器。
+public actor RelayApprovalRouter: MachineRouting {
+    private let socketPath: String
+    private let relay: any MachineRouting
+    /// token → (机器名, helper 请求 ID, 连接 fd)
+    private var inFlight: [UUID: (machine: String, requestID: UUID, fd: Int32)] = [:]
+    private var openFDs: Set<Int32> = []
+
+    public init(socketPath: String, relay: any MachineRouting) {
+        self.socketPath = socketPath
+        self.relay = relay
+    }
+
+    public func call(machine: String, token: UUID, tool: String, arguments: Data,
+                     onOutput: (@Sendable (String, Data) -> Void)?) async throws -> Data {
+        let requestID = UUID()
+        let payloadArguments = (try? JSONSerialization.jsonObject(with: arguments)) as? [String: Any] ?? [:]
+        let request: [String: Any] = [
+            "id": requestID.uuidString.lowercased(),
+            "kind": "relayTool",
+            "machine": machine,
+            "tool": tool,
+            "arguments": payloadArguments,
+        ]
+        let fd = try await connect()
+        openFDs.insert(fd)
+        inFlight[token] = (machine, requestID, fd)
+        defer {
+            inFlight.removeValue(forKey: token)
+            closeFD(fd)
+        }
+        try await SocketLineIO.writeAsync(fd: fd, object: request)
+        guard let line = await SocketLineIO.readLineAsync(fd: fd),
+              let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else {
+            throw MachineSessionError.closed
+        }
+        guard object["ok"] as? Bool == true, object["approved"] as? Bool == true else {
+            let message = object["message"] as? String ?? "远程工具未获批准"
+            throw MachineSessionError.toolError(code: -32000, message: message)
+        }
+        return try await relay.call(machine: machine, token: token, tool: tool,
+                                    arguments: arguments, onOutput: onOutput)
+    }
+
+    public func cancel(machine: String, token: UUID) async {
+        guard let entry = inFlight[token] else { return }
+        if let cancelFD = try? await connect() {
+            openFDs.insert(cancelFD)
+            let cancel: [String: Any] = [
+                "cancel": entry.requestID.uuidString.lowercased(),
+                "machine": entry.machine,
+            ]
+            try? await SocketLineIO.writeAsync(fd: cancelFD, object: cancel)
+            closeFD(cancelFD)
+        }
+        await relay.cancel(machine: machine, token: token)
+    }
+
+    public func statuses(machines: [String]) async -> [MachineStatus] {
+        await relay.statuses(machines: machines)
+    }
+
+    public func refresh(machines: [String]) async {
+        await relay.refresh(machines: machines)
+    }
+
+    public func reapIdle() async {
+        await relay.reapIdle()
+    }
+
+    public func shutdown() async {
+        for entry in inFlight.values { closeFD(entry.fd) }
+        inFlight.removeAll()
+        for fd in openFDs { close(fd) }
+        openFDs.removeAll()
+        await relay.shutdown()
+    }
+
     private func closeFD(_ fd: Int32) {
         if openFDs.remove(fd) != nil {
             close(fd)

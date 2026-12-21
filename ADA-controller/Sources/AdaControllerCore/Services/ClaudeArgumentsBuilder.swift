@@ -133,43 +133,13 @@ public enum ClaudeArgumentsBuilder {
         return arguments
     }
 
-    /// 追加到 CLI 的系统提示：控制端角色、会话绑定范围、远程工具使用要求，
-    /// 以及用户自定义提示。绝不包含 token 等敏感值。
-    ///
-    /// 本机会话（绑定列表为空）会明确告知模型没有远端工具：这是提示词层的
-    /// 第二道约束，真正的硬约束是空 MCP 配置与 helper 的允许列表。
+    /// 追加到 CLI 的系统提示：委托 AgentPromptBuilder，输出与历史实现逐字节一致。
+    /// 绝不包含 token 等敏感值。
     public static func systemPrompt(for options: ClaudeLaunchOptions) -> String {
-        let machines = MachineNames.normalized(options.machines)
-        // 界面统一用中文：回复与思考过程都要求简体中文，代码/命令等保持原样。
-        var lines = ["始终使用简体中文回复，包括思考过程；"
-                     + "代码、命令、路径与专有名词保持原样。"]
-        if machines.isEmpty {
-            lines += [
-                "你是 ADA 控制端的本地 AI 助手。",
-                "本会话未绑定任何被控机器（本机会话）：只能使用本机工具完成任务，"
-                    + "不要尝试远程操作，也不要调用任何 ada 远端工具（本会话未提供这些工具）。",
-            ]
-        } else {
-            lines += [
-                "你是 ADA 控制端的 AI 助手，负责帮助用户安全地远程操作被控机器。",
-                "所有远程操作必须使用 ada 的 MCP 工具（mcp__ada__*，例如 mcp__ada__exec、"
-                    + "mcp__ada__file_read），并在参数中显式提供 machine 指定目标机器；"
-                    + "不要假设本机就是目标机器。",
-                "本会话绑定的被控机器（只能操作以下机器）：",
-            ]
-            lines.append(contentsOf: machines.map { "- \($0)" })
-            lines.append("machine 参数可直接复制上面每行 `- ` 后的完整标识；"
-                         + "也可以只填其中的主机名或括注的 IP，大小写不敏感。")
-            lines.append("不要尝试操作绑定列表之外的机器；这些机器对本会话不可用。")
-            if options.hasDirectMachines {
-                lines.append("其中直连机器的每次操作都会在 App 中请求用户确认；"
-                             + "用户未批准时工具调用会被拒绝，不要绕过该确认。")
-            }
-        }
-        if let custom = nonEmpty(options.customSystemPrompt) {
-            lines.append(custom)
-        }
-        return lines.joined(separator: "\n")
+        AgentPromptBuilder.systemPrompt(agent: .claude,
+                                        boundMachines: options.machines,
+                                        hasDirectMachines: options.hasDirectMachines,
+                                        customSystemPrompt: options.customSystemPrompt)
     }
 
     // MARK: - 私有实现

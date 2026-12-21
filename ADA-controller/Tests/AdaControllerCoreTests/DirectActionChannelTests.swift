@@ -286,13 +286,13 @@ final class DirectActionChannelTests: XCTestCase {
         }
         let requestValue = await waitForRequest(fixture.approval)
         let request = try XCTUnwrap(requestValue)
-        try? await Task.sleep(for: .milliseconds(100)) // 第二个请求命中签名去重
+        try? await Task.sleep(for: .milliseconds(400)) // 第二个请求命中签名去重
         _ = await fixture.approval.approveOnce(requestID: request.id)
         let started = await waitUntil { await fixture.executor.flags().started }
         XCTAssertTrue(started)
 
         await fixture.proxy.cancel(machine: fixture.machine.name, token: secondToken)
-        try? await Task.sleep(for: .milliseconds(150))
+        try? await Task.sleep(for: .milliseconds(250))
         let afterSecondCancel = await fixture.executor.flags()
         XCTAssertFalse(afterSecondCancel.cancelled, "取消共享请求不应终止原始执行")
 
@@ -417,4 +417,172 @@ final class DirectActionChannelTests: XCTestCase {
         await fixture.approval.endSession(fixture.sessionID)
         try? FileManager.default.removeItem(at: fixture.socketDirectory)
     }
+
+    // MARK: - 中继工具审批（relayTool）
+
+    private actor FakeRelayRouter: MachineRouting {
+        private(set) var calls: [(machine: String, tool: String)] = []
+        private(set) var cancelled: [String] = []
+        func call(machine: String, token: UUID, tool: String, arguments: Data,
+                  onOutput: (@Sendable (String, Data) -> Void)?) async throws -> Data {
+            calls.append((machine, tool))
+            return Data(#"{"relayed":"ok"}"#.utf8)
+        }
+        func cancel(machine: String, token: UUID) async { cancelled.append(machine) }
+        func statuses(machines: [String]) async -> [MachineStatus] { [] }
+        func refresh(machines: [String]) async {}
+        func reapIdle() async {}
+    }
+
+    private struct RelayFixture {
+        let server: DirectActionServer
+        let approval: DirectActionApproval
+        let executor: FakeExecutor
+        let relay: FakeRelayRouter
+        let router: RelayApprovalRouter
+        let sessionID: UUID
+        let directory: URL
+    }
+
+    private func makeRelayFixture(allowedMachines: [String] = ["win-pc"],
+                                  approval: DirectActionApproval = DirectActionApproval()) async throws -> RelayFixture {
+        let directory = URL(fileURLWithPath: "/tmp/ada-relay-\(UUID().uuidString.prefix(8))",
+                            isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let socketPath = directory.appendingPathComponent("r.sock").path
+        let sessionID = UUID()
+        let executor = FakeExecutor()
+        let relay = FakeRelayRouter()
+        let server = DirectActionServer(
+            socketPath: socketPath,
+            sessionID: sessionID,
+            allowedMachines: [],
+            machineProvider: { _ in nil },
+            approval: approval,
+            executor: executor,
+            allowedRelayMachines: Set(allowedMachines))
+        try await server.start()
+        await approval.beginSession(sessionID)
+        let router = RelayApprovalRouter(socketPath: socketPath, relay: relay)
+        return RelayFixture(server: server, approval: approval, executor: executor,
+                            relay: relay, router: router, sessionID: sessionID,
+                            directory: directory)
+    }
+
+    func testRelayToolRequestApprovedReturnsApprovedTrueAndDoesNotExecute() async throws {
+        let fixture = try await makeRelayFixture()
+        let token = UUID()
+        let task = Task {
+            try await fixture.router.call(machine: "win-pc", token: token, tool: "exec",
+                                          arguments: Data(#"{"command":"ls"}"#.utf8),
+                                          onOutput: nil)
+        }
+        let pendingRequest = await waitForRequest(fixture.approval)
+        let request = try XCTUnwrap(pendingRequest)
+        XCTAssertTrue(request.isRelay)
+        XCTAssertEqual(request.machineName, "win-pc")
+        XCTAssertEqual(request.tool, "exec")
+        let approved = await fixture.approval.approveOnce(requestID: request.id)
+        XCTAssertNotNil(approved)
+        let result = try await task.value
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: result) as? [String: Any])
+        XCTAssertEqual(object["relayed"] as? String, "ok")
+        let execCount = await fixture.executor.count()
+        XCTAssertEqual(execCount, 0, "中继审批不能被 App 执行器执行")
+        let calls = await fixture.relay.calls
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertEqual(calls.first?.machine, "win-pc")
+        await fixture.server.stop()
+        await fixture.approval.endSession(fixture.sessionID)
+        try? FileManager.default.removeItem(at: fixture.directory)
+    }
+
+    func testRelayToolRequestDeniedReturnsErrorWithoutExecution() async throws {
+        let fixture = try await makeRelayFixture()
+        let task = Task {
+            try await fixture.router.call(machine: "win-pc", token: UUID(), tool: "exec",
+                                          arguments: Data("{}".utf8), onOutput: nil)
+        }
+        let pendingRequest = await waitForRequest(fixture.approval)
+        let request = try XCTUnwrap(pendingRequest)
+        await fixture.approval.deny(requestID: request.id, reason: "用户拒绝")
+        do {
+            _ = try await task.value
+            XCTFail("拒绝应让 helper 收到错误")
+        } catch let MachineSessionError.toolError(_, message) {
+            XCTAssertTrue(message.contains("拒绝"))
+        }
+        let calls = await fixture.relay.calls
+        XCTAssertEqual(calls.count, 0, "未批准不得触达 relay")
+        await fixture.server.stop()
+        await fixture.approval.endSession(fixture.sessionID)
+        try? FileManager.default.removeItem(at: fixture.directory)
+    }
+
+    func testRelayToolRequestForUnboundMachineRejectedWithoutApproval() async throws {
+        let fixture = try await makeRelayFixture(allowedMachines: [])
+        let task = Task {
+            try await fixture.router.call(machine: "win-pc", token: UUID(), tool: "exec",
+                                          arguments: Data("{}".utf8), onOutput: nil)
+        }
+        do {
+            _ = try await task.value
+            XCTFail("未绑定机器应被拒绝")
+        } catch let MachineSessionError.toolError(_, message) {
+            XCTAssertTrue(message.contains("不在本会话绑定内"), message)
+        }
+        let request = await fixture.approval.currentRequest()
+        XCTAssertNil(request)
+        let calls = await fixture.relay.calls
+        XCTAssertEqual(calls.count, 0)
+        await fixture.server.stop()
+        await fixture.approval.endSession(fixture.sessionID)
+        try? FileManager.default.removeItem(at: fixture.directory)
+    }
+
+    func testRelayToolRequestTimesOutAsDenied() async throws {
+        let approval = DirectActionApproval(timeout: .milliseconds(150))
+        let fixture = try await makeRelayFixture(approval: approval)
+        let task = Task {
+            try await fixture.router.call(machine: "win-pc", token: UUID(), tool: "exec",
+                                          arguments: Data("{}".utf8), onOutput: nil)
+        }
+        do {
+            _ = try await task.value
+            XCTFail("超时应拒绝")
+        } catch let MachineSessionError.toolError(_, message) {
+            XCTAssertTrue(message.contains("超时"), message)
+        }
+        let calls = await fixture.relay.calls
+        XCTAssertEqual(calls.count, 0)
+        await fixture.server.stop()
+        await fixture.approval.endSession(fixture.sessionID)
+        try? FileManager.default.removeItem(at: fixture.directory)
+    }
+
+    func testRelayApprovalRouterCancelSendsCancelAndForwardsCancel() async throws {
+        let fixture = try await makeRelayFixture()
+        let token = UUID()
+        let task = Task {
+            try await fixture.router.call(machine: "win-pc", token: token, tool: "exec",
+                                          arguments: Data("{}".utf8), onOutput: nil)
+        }
+        let pendingRequest = await waitForRequest(fixture.approval)
+        let request = try XCTUnwrap(pendingRequest)
+        XCTAssertNotNil(request)
+        await fixture.router.cancel(machine: "win-pc", token: token)
+        do {
+            _ = try await task.value
+            XCTFail("取消应结束等待")
+        } catch {
+            // 连接关闭或工具错误均可接受。
+        }
+        let cancelled = await fixture.relay.cancelled
+        XCTAssertEqual(cancelled, ["win-pc"])
+        await fixture.server.stop()
+        await fixture.approval.endSession(fixture.sessionID)
+        try? FileManager.default.removeItem(at: fixture.directory)
+    }
+
 }

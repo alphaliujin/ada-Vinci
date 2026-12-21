@@ -2,9 +2,18 @@
 
 ADA-controller 是 ada Vinci 项目面向 macOS 的原生控制端（macOS 14+，SwiftUI，
 Universal 二进制）。它通过 ada-relay 监控被控机器状态，并在应用内以子进程方式
-驱动 Claude Code CLI：用户用自然语言对话，Claude 经由随包的 `ada-mcp` helper
+驱动智能体：用户用自然语言对话，智能体经由随包的 `ada-mcp` helper
 调用 11 个远程工具（exec / 文件 / 进程 / 系统信息 / Windows 保持唤醒），也可以使用本机工具，
 本机工具的权限确认由原生 sheet 把关。
+
+- 多智能体：新建会话时在 **Claude** 与 **Hermes** 中二选一（默认取设置 → 智能体 →
+  默认智能体）；选择写入会话转录并在侧栏与界面标识。Claude 会话驱动 Claude Code CLI
+  （stream-json）；Hermes 会话驱动本机 `hermes-acp`（ACP stdio JSON-RPC，需安装
+  Hermes Agent；可在设置 → 智能体配置路径或「自动检测」）。Hermes 会话与 Claude 会话
+  一样支持绑定被控机器：随包 `ada-mcp` helper 作为 stdio MCP server 传给
+  `session/new` / `session/resume`，机器白名单与直连审批逻辑共用。
+- 远程工具逐次确认：开启后 Claude 会话经 CLI 的 `can_use_tool` 确认；Hermes 会话由
+  helper 配置的 `requireRelayApproval` 经同一审批 socket 在 App 内逐次确认，未批准不触达 relay。
 
 - 连接：App 自己维持一条 relay client 连接（状态监控与机器探活）。
 - 会话：`claude` 子进程使用 `--print --input-format stream-json
@@ -42,6 +51,8 @@ Universal 二进制）。它通过 ada-relay 监控被控机器状态，并在�
 │   ├─ RelayMonitorService ──► RelayConnection ─────► relay (wss) ────────────┐    │
 │   ├─ ClaudeProcessService ──► claude 子进程（stream-json + stdio 控制协议）  │    │
 │   │    └─ ControlChannel（can_use_tool 权限 / interrupt / set_model）       │    │
+│   ├─ HermesProcessService ──► hermes-acp 子进程（ACP JSON-RPC 2.0 NDJSON）  │    │
+│   │    └─ HermesACPClient（session/update、request_permission 等）          │    │
 │   ├─ PermissionCoordinator（一次一个权限 sheet，fail closed）                │    │
 │   └─ MCPConfigBuilder / ClaudeArgumentsBuilder / ClaudeBinaryLocator         │    │
 │ Contents/Helpers/ada-mcp ──► 独立 relay 连接 ──► 11 个远程工具               │    │
@@ -125,7 +136,8 @@ swift scripts/make-icon.swift
 
 1. 一台可用的 ada-relay（默认 `wss://relay.zaowu.team`）以及一个 relay **client token**。
 2. 被控机器上已运行 ada Vinci agent，并知道它的路由名（通常为主机名，如 `win-pc`）。
-3. 本机已安装 Claude Code CLI（`claude`），并已完成登录或准备 `ANTHROPIC_API_KEY`。
+3. 本机已安装 Claude Code CLI（`claude`），并已完成登录或准备 `ANTHROPIC_API_KEY`；
+   如要使用 Hermes 会话，还需安装 Hermes Agent（提供 `hermes-acp`，设置 → 智能体可自动检测路径）。
 
 步骤：
 

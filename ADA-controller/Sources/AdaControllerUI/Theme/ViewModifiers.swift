@@ -104,6 +104,8 @@ enum LogSourceDisplay {
         switch source {
         case "claude": return "Claude"
         case "claude stderr": return "Claude 错误输出"
+        case "hermes": return "Hermes"
+        case "hermes stderr": return "Hermes 错误输出"
         case "relay": return "中继"
         default: return source
         }
