@@ -61,6 +61,11 @@ public final class ChatController: ObservableObject {
     /// 当前（或最近一次）会话的内部副本；持久化时以它为基础。
     public private(set) var activeSession: ChatSession?
 
+    /// 当前会话使用的智能体（无会话时为 Claude）。
+    public var agentKind: AgentKind { activeSession?.agentKind ?? .claude }
+    /// 当前会话智能体的展示名称。
+    public var agentDisplayName: String { agentKind.displayName }
+
     /// 会话落盘成功后的回调；AppState 用它刷新侧栏列表与 activeSession。
     /// 标注 @MainActor：回调只在主线程触发，捕获 AppState 的主线程方法安全。
     public var onSessionUpdate: (@MainActor (ChatSession) -> Void)?
@@ -69,8 +74,10 @@ public final class ChatController: ObservableObject {
 
     /// 权限询问协调器：既交给进程服务做 can_use_tool 回调，也用于换会话时清空规则。
     private let coordinator: PermissionCoordinator
-    /// 子进程服务（每个 ChatController 一个实例，内部支持重复 start）。
-    private let service: ClaudeProcessService
+    /// Claude 子进程服务（每个 ChatController 一个实例，内部支持重复 start）。
+    private let claudeService: ClaudeProcessService
+    /// Hermes ACP 子进程服务。
+    private let hermesService: HermesProcessService
     /// 会话转录存储。
     private let transcriptStore: TranscriptStore
     /// 结构化日志（追加时自动掩码密钥）。
@@ -90,8 +97,9 @@ public final class ChatController: ObservableObject {
     private var generation = 0
     /// 应用退出已开始：此后任何 begin 都必须直接放弃，避免退出后再拉起子进程。
     private var shutdownRequested = false
-    /// 当前 ClaudeProcessService 会话令牌；shutdown 只停止这个会话。
+    /// 当前进程服务的会话令牌与类型；shutdown 只停止这个会话。
     private var serviceSessionToken: Int?
+    private var activeServiceKind: AgentKind = .claude
     /// 最近一次 begin 请求的目标会话 id（在首个 await 之前同步写入）。
     /// AppState 删除会话时据此判断控制器是否正为被删会话启动，
     /// 避免误伤「正在切换到另一个会话」的在途 begin。
@@ -132,8 +140,10 @@ public final class ChatController: ObservableObject {
         self.logStore = logStore
         self.secretStore = secretStore
         self.sessionLog = resolvedSessionLog
-        self.service = ClaudeProcessService(prompting: coordinator,
-                                            interruptTimeout: interruptTimeout)
+        self.claudeService = ClaudeProcessService(prompting: coordinator,
+                                                  interruptTimeout: interruptTimeout)
+        self.hermesService = HermesProcessService(prompting: coordinator,
+                                                  requestTimeout: interruptTimeout)
         resolvedSessionLog.errorHandler = { [weak self] message in
             self?.log(.error, "会话日志", message)
         }
@@ -180,7 +190,7 @@ public final class ChatController: ObservableObject {
         actionableError = nil
         actionNotice = nil
         focusMachine = nil
-        model = config.model
+        model = session.agentKind == .claude ? config.model : nil
         state = .starting
         isTurnActive = false
 
@@ -231,14 +241,27 @@ public final class ChatController: ObservableObject {
             return
         }
 
-        // 4. 定位 claude CLI（显式路径 → PATH/常见路径 → 登录 shell）。
-        let binary = await ClaudeBinaryLocator().locate(explicitPath: config.claudeBinaryPath)
+        // 4. 按会话智能体定位可执行文件（显式路径 → PATH/常见路径 → 登录 shell）。
+        let binary: URL?
+        switch session.agentKind {
+        case .claude:
+            binary = await ClaudeBinaryLocator().locate(explicitPath: config.claudeBinaryPath)
+        case .hermes:
+            binary = await HermesBinaryLocator().locate(explicitPath: config.hermesBinaryPath)
+        }
         guard generation == currentGeneration else { return }
         guard let binary else {
-            fail("未找到 claude CLI：请在设置中指定可执行文件路径，或先安装 Claude Code"
-                 + "（终端运行 claude --version 验证可用）。")
+            if session.agentKind == .claude {
+                fail("未找到 claude CLI：请在设置中指定可执行文件路径，或先安装 Claude Code"
+                     + "（终端运行 claude --version 验证可用）。")
+            } else {
+                fail("未找到 hermes-acp CLI：请在设置中指定可执行文件路径，或先安装 Hermes Agent"
+                     + "（终端运行 hermes-acp --version 验证可用）。")
+            }
             return
         }
+        let isHermes = session.agentKind == .hermes
+        let requireRelayApproval = isHermes && config.remoteToolsRequireApproval
 
         // 5. 随包 helper：本机（无绑定）不加载；relay/直连绑定需要。
         //    由 XcodeGen 拷贝到 Contents/Helpers/ada-mcp。
@@ -271,7 +294,11 @@ public final class ChatController: ObservableObject {
                 withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700])
             if !needsHelper {
-                try MCPConfigBuilder.writeEmptyMCPConfig(to: mcpConfigURL)
+                if !isHermes {
+                    try MCPConfigBuilder.writeEmptyMCPConfig(to: mcpConfigURL)
+                } else if FileManager.default.fileExists(atPath: mcpConfigURL.path) {
+                    try FileManager.default.removeItem(at: mcpConfigURL)
+                }
                 if FileManager.default.fileExists(atPath: helperConfigURL.path) {
                     do {
                         try FileManager.default.removeItem(at: helperConfigURL)
@@ -290,7 +317,8 @@ public final class ChatController: ObservableObject {
                     return
                 }
                 await stopDirectApproval()
-                if !sessionBinding.directIDs.isEmpty {
+                let needsApprovalServer = !sessionBinding.directIDs.isEmpty || requireRelayApproval
+                if needsApprovalServer {
                     let approval = DirectActionApproval()
                     await approval.beginSession(session.id)
                     let server = DirectActionServer(
@@ -301,7 +329,8 @@ public final class ChatController: ObservableObject {
                             config.directMachines.first(where: { $0.id == id })
                         },
                         approval: approval,
-                        executor: makeDirectExecutor(config: config))
+                        executor: makeDirectExecutor(config: config),
+                        allowedRelayMachines: Set(sessionBinding.relayNames))
                     try await server.start()
                     directApproval = approval
                     directApprovalSessionID = session.id
@@ -321,10 +350,15 @@ public final class ChatController: ObservableObject {
                     machines: sessionBinding.relayNames,
                     machineTokenHashes: machineTokenHashes,
                     directMachines: helperDirectMachines,
-                    approvalSocket: sessionBinding.directIDs.isEmpty ? nil : approvalSocketPath)
-                try MCPConfigBuilder.writeMCPConfig(to: mcpConfigURL,
-                                                   helperPath: helperURL.path,
-                                                   helperConfigPath: helperConfigURL.path)
+                    approvalSocket: needsApprovalServer ? approvalSocketPath : nil,
+                    requireRelayApproval: requireRelayApproval)
+                if !isHermes {
+                    try MCPConfigBuilder.writeMCPConfig(to: mcpConfigURL,
+                                                       helperPath: helperURL.path,
+                                                       helperConfigPath: helperConfigURL.path)
+                } else if FileManager.default.fileExists(atPath: mcpConfigURL.path) {
+                    try FileManager.default.removeItem(at: mcpConfigURL)
+                }
             }
         } catch {
             await stopDirectApproval()
@@ -368,36 +402,62 @@ public final class ChatController: ObservableObject {
                 + injectedKeys.sorted().joined(separator: ", "))
         }
 
-        // 9. 组装启动参数；新会话使用全新 CLI session id，恢复会话语义优先 --resume。
-        // “远程工具逐次确认”开启时改用 manual：CLI 不为 mcp__ada__* 预先放行，
-        // 而是通过 stdio 控制通道发 can_use_tool；默认仍用 bypass。
-        let permissionMode: PermissionMode = config.remoteToolsRequireApproval ? .ask : .bypass
-        let options = ClaudeLaunchOptions(
-            binary: binary,
-            mcpConfigPath: mcpConfigURL.path,
-            permissionMode: permissionMode,
-            remoteToolsRequireApproval: config.remoteToolsRequireApproval,
-            inheritUserSettings: config.inheritUserSettings,
-            model: config.model,
-            effort: config.effort,
-            agent: config.agent,
-            sessionID: UUID().uuidString.lowercased(),
-            resumeID: session.claudeSessionID,
-            machines: boundMachines,
-            hasDirectMachines: !sessionBinding.directIDs.isEmpty,
-            customSystemPrompt: config.customSystemPrompt)
-        let spec = LaunchSpec(executable: binary,
-                              arguments: ClaudeArgumentsBuilder.arguments(for: options),
-                              environment: environment,
-                              currentDirectory: workspaceURL)
-
+        // 9. 组装启动参数与选项。
         let bindingText = isLocalSession
             ? "本机会话"
             : "绑定 " + boundMachines.joined(separator: "、")
-        log(.info, "claude",
-            "启动会话 \(session.id.uuidString.lowercased())：\(binary.path)"
-            + "（权限模式 \(permissionMode.cliValue)，\(bindingText)，"
-            + (session.claudeSessionID == nil ? "新会话" : "恢复会话") + "）")
+        let permissionMode: PermissionMode = config.remoteToolsRequireApproval ? .ask : .bypass
+        let spec: LaunchSpec
+        let hermesOptions: HermesLaunchOptions?
+        switch session.agentKind {
+        case .claude:
+            let options = ClaudeLaunchOptions(
+                binary: binary,
+                mcpConfigPath: mcpConfigURL.path,
+                permissionMode: permissionMode,
+                remoteToolsRequireApproval: config.remoteToolsRequireApproval,
+                inheritUserSettings: config.inheritUserSettings,
+                model: config.model,
+                effort: config.effort,
+                agent: config.agent,
+                sessionID: UUID().uuidString.lowercased(),
+                resumeID: session.claudeSessionID,
+                machines: boundMachines,
+                hasDirectMachines: !sessionBinding.directIDs.isEmpty,
+                customSystemPrompt: config.customSystemPrompt)
+            spec = LaunchSpec(executable: binary,
+                              arguments: ClaudeArgumentsBuilder.arguments(for: options),
+                              environment: environment,
+                              currentDirectory: workspaceURL)
+            hermesOptions = nil
+            log(.info, "claude",
+                "启动会话 \(session.id.uuidString.lowercased())：\(binary.path)"
+                + "（权限模式 \(permissionMode.cliValue)，\(bindingText)，"
+                + (session.claudeSessionID == nil ? "新会话" : "恢复会话") + "）")
+        case .hermes:
+            let options = HermesLaunchOptions(
+                resumeSessionID: session.hermesSessionID,
+                mcpServers: needsHelper
+                    ? [HermesMCPServer(name: "ada",
+                                       command: helperURL.path,
+                                       args: ["--config", helperConfigURL.path])]
+                    : [],
+                contextPrompt: AgentPromptBuilder.systemPrompt(
+                    agent: .hermes,
+                    boundMachines: boundMachines,
+                    hasDirectMachines: !sessionBinding.directIDs.isEmpty,
+                    customSystemPrompt: config.customSystemPrompt),
+                autoApprovePermissions: !config.remoteToolsRequireApproval)
+            spec = LaunchSpec(executable: binary,
+                              arguments: [],
+                              environment: environment,
+                              currentDirectory: workspaceURL)
+            hermesOptions = options
+            log(.info, "hermes",
+                "启动会话 \(session.id.uuidString.lowercased())：\(binary.path)"
+                + "（\(bindingText)，"
+                + (session.hermesSessionID == nil ? "新会话" : "恢复会话") + "）")
+        }
 
         // 10. 建立事件桥并启动进程。
         //     service 在任意线程同步发出事件；这里写入 AsyncStream（无界缓冲），
@@ -420,13 +480,25 @@ public final class ChatController: ObservableObject {
             continuation.finish()
             return
         }
-        guard let serviceSession = await service.start(spec, onEvent: sink) else { return }
+        let serviceSession: Int?
+        switch session.agentKind {
+        case .claude:
+            serviceSession = await claudeService.start(spec, onEvent: sink)
+        case .hermes:
+            serviceSession = await hermesService.start(
+                spec, options: hermesOptions ?? HermesLaunchOptions(), onEvent: sink)
+        }
+        guard let serviceSession else { return }
         if generation == currentGeneration {
             serviceSessionToken = serviceSession
+            activeServiceKind = session.agentKind
         } else {
             // start 期间可能又有新的 begin 或应用退出：只停止本次启动的会话，
             // 不能误停 token 已经变化的新会话。
-            await service.stop(expectedSession: serviceSession)
+            switch session.agentKind {
+            case .claude: await claudeService.stop(expectedSession: serviceSession)
+            case .hermes: await hermesService.stop(expectedSession: serviceSession)
+            }
         }
     }
 
@@ -446,8 +518,12 @@ public final class ChatController: ObservableObject {
         // 消息已被接受：此前的中断/切换失败提示不再适用（设计约定允许清除）。
         actionNotice = nil
         let focus = focusMachine
-        Task { [service] in
-            await service.send(text: text, focusMachine: focus)
+        let kind = activeSession?.agentKind ?? .claude
+        Task { [claudeService, hermesService] in
+            switch kind {
+            case .claude: await claudeService.send(text: text, focusMachine: focus)
+            case .hermes: await hermesService.send(text: text, focusMachine: focus)
+            }
         }
     }
 
@@ -459,8 +535,13 @@ public final class ChatController: ObservableObject {
         guard state == .running else { return }
         let currentGeneration = generation
         log(.info, "claude", "请求中断当前轮次")
-        Task { [weak self, service] in
-            let confirmed = await service.interrupt()
+        let kind = activeSession?.agentKind ?? .claude
+        Task { [weak self, claudeService, hermesService] in
+            let confirmed: Bool
+            switch kind {
+            case .claude: confirmed = await claudeService.interrupt()
+            case .hermes: confirmed = await hermesService.interrupt()
+            }
             // 等待期间可能已切换会话：迟到的结果不得污染新会话的提示。
             guard let self, self.generation == currentGeneration else { return }
             if confirmed {
@@ -483,8 +564,13 @@ public final class ChatController: ObservableObject {
         guard !trimmed.isEmpty else { return }
         let currentGeneration = generation
         log(.info, "claude", "切换模型：\(trimmed)")
-        Task { [weak self, service] in
-            let confirmed = await service.setModel(trimmed)
+        let kind = activeSession?.agentKind ?? .claude
+        Task { [weak self, claudeService, hermesService] in
+            let confirmed: Bool
+            switch kind {
+            case .claude: confirmed = await claudeService.setModel(trimmed)
+            case .hermes: confirmed = await hermesService.setModel(trimmed)
+            }
             guard let self, self.generation == currentGeneration else { return }
             if confirmed {
                 self.model = trimmed
@@ -502,8 +588,13 @@ public final class ChatController: ObservableObject {
     public func setPermissionMode(_ mode: PermissionMode) {
         let currentGeneration = generation
         log(.info, "claude", "切换权限模式：\(mode.rawValue)")
-        Task { [weak self, service] in
-            let confirmed = await service.setPermissionMode(mode)
+        let kind = activeSession?.agentKind ?? .claude
+        Task { [weak self, claudeService, hermesService] in
+            let confirmed: Bool
+            switch kind {
+            case .claude: confirmed = await claudeService.setPermissionMode(mode)
+            case .hermes: confirmed = await hermesService.setPermissionMode(mode)
+            }
             guard let self, self.generation == currentGeneration else { return }
             if confirmed {
                 self.actionNotice = nil
@@ -663,7 +754,11 @@ public final class ChatController: ObservableObject {
         sessionLog.flush()
         let hadSession = activeSession != nil
         let token = serviceSessionToken
-        await service.stop(expectedSession: token)
+        switch activeServiceKind {
+        case .claude: await claudeService.stop(expectedSession: token)
+        case .hermes: await hermesService.stop(expectedSession: token)
+        }
+        serviceSessionToken = nil
         // 进程已停止：关闭事件桥，避免消费者任务悬挂。
         eventContinuation?.finish()
         eventContinuation = nil
@@ -871,8 +966,13 @@ public final class ChatController: ObservableObject {
             }
 
         case .sessionID(let identifier):
-            activeSession?.claudeSessionID = identifier
-            log(.info, "claude", "CLI 会话 id：\(identifier)")
+            if activeSession?.agentKind == .hermes {
+                activeSession?.hermesSessionID = identifier
+                log(.info, "hermes", "ACP 会话 id：\(identifier)")
+            } else {
+                activeSession?.claudeSessionID = identifier
+                log(.info, "claude", "CLI 会话 id：\(identifier)")
+            }
             schedulePersist()
 
         case .modelChanged(let newModel):

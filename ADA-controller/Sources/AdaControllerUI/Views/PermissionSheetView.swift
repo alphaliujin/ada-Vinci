@@ -128,7 +128,7 @@ struct DirectActionApprovalSheet: View {
                     .font(.title2)
                     .foregroundStyle(.orange)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("确认直连操作")
+                    Text(request.isRelay ? "确认远程操作" : "确认直连操作")
                         .font(.headline)
                     Text("\(request.machineName) · \(ToolDisplayName.zh(request.tool))")
                         .font(.system(.callout, design: .monospaced))
