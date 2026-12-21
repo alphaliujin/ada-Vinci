@@ -219,6 +219,27 @@ func (r *Registry) AddMachine(m *machineEntry) (old *machineEntry) {
 	return old
 }
 
+// AddMachineIfAllowed 按唯一键注册机器；若该键已被不同 tokenHash 的连接占用，
+// 拒绝新连接（conflict=true）并保留旧条目，避免别的机器 token 冒用身份踢人。
+func (r *Registry) AddMachineIfAllowed(m *machineEntry) (old *machineEntry, conflict bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if existing := r.machines[m.key]; existing != nil &&
+		existing.tokenHash != m.tokenHash {
+		return existing, true
+	}
+	old = r.machines[m.key]
+	r.machines[m.key] = m
+	return old, false
+}
+
+// MachineByKey 按唯一键精确查找在线机器（不做分组名回退），返回其 tokenHash。
+func (r *Registry) MachineByKey(key string) *machineEntry {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.machines[key]
+}
+
 // RemoveMachine 仅当 connID 与现存条目一致才删除（归属校验：旧连接的
 // 迟到清理不得误删顶替它的新条目）；不匹配或不存在返回 nil。
 func (r *Registry) RemoveMachine(key, connID string) *machineEntry {

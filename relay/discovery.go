@@ -44,18 +44,20 @@ func (s *Server) handleDiscoveryMachines(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var machines []MachineInfo
+	var allowed map[string]struct{}
 	if s.cfg.Access.MachineVisibility == machineVisibilityAll {
 		machines, _ = s.reg.Snapshot()
 	} else {
-		allowed, err := parseMachineTokenHashes(r.Header.Values(machineTokenHashesHeader))
+		parsed, err := parseMachineTokenHashes(r.Header.Values(machineTokenHashesHeader))
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest,
 				map[string]string{"error": "invalid machine token hashes"})
 			return
 		}
+		allowed = parsed
 		machines = s.reg.VisibleMachines(allowed)
 	}
-	machines = s.applyAliases(machines)
+	machines = s.applyAliases(machines, allowed)
 	views := make([]discoveredMachineView, 0, len(machines))
 	for _, m := range machines {
 		views = append(views, discoveredMachineView{

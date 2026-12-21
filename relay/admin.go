@@ -414,7 +414,7 @@ func (s *Server) handleMailSettingsTest(w http.ResponseWriter, _ *http.Request) 
 
 func (s *Server) handleMachines(w http.ResponseWriter, _ *http.Request) {
 	machines, _ := s.reg.Snapshot()
-	writeJSON(w, http.StatusOK, map[string]any{"machines": s.applyAliases(machines)})
+	writeJSON(w, http.StatusOK, map[string]any{"machines": s.applyAliases(machines, nil)})
 }
 
 func (s *Server) handleClients(w http.ResponseWriter, _ *http.Request) {

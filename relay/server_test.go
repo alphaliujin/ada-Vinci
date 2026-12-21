@@ -203,6 +203,38 @@ func TestDuplicateAgentReplaces(t *testing.T) {
 	}
 }
 
+func TestAgentRegisterIdentityConflictRejected(t *testing.T) {
+	r := startRelay(t, nil)
+	victim := dialAgentAs(t, r, testMachineName, testMachineToken, "laptop-02", "10.9.9.9")
+	key := "laptop-02（10.9.9.9）"
+	before := r.srv.reg.MachineByKey(key)
+	if before == nil {
+		t.Fatal("受害者机器未注册")
+	}
+
+	attacker := dialRaw(t, r, "/agent", testOtherMachineToken, proto.RoleAcceptor)
+	ev := proto.NewRegisterEvent(roleAgent, testOtherMachineName)
+	ev.Hostname = "laptop-02"
+	ev.PrivateIP = "10.9.9.9"
+	sendEvent(t, attacker, ev)
+	if got := waitEvent(t, attacker); got["type"] != "error" || got["code"] != "MACHINE_CONFLICT" {
+		t.Fatalf("身份冲突应回 MACHINE_CONFLICT error，得到 %v", got)
+	}
+	select {
+	case <-attacker.Done():
+	case <-time.After(testTimeout):
+		t.Fatal("身份冲突的新连接应被关闭")
+	}
+	select {
+	case <-victim.Done():
+		t.Fatal("原机器不应被不同 token 踢下线")
+	default:
+	}
+	if after := r.srv.reg.MachineByKey(key); after != before {
+		t.Fatal("注册表不应被冲突连接替换")
+	}
+}
+
 // TestSameGroupAgentsCoexist 分组名相同、主机身份不同的两台 agent 必须同时
 // 在线：唯一键由 hostname + 私网 IP 组成，与分组名无关。
 func TestSameGroupAgentsCoexist(t *testing.T) {

@@ -75,11 +75,13 @@ relay 对通道做桥接（盲转发字节），仅解析 OPEN 的路由字段�
   忽略。非法格式或超限回 `{"type":"error","code":"INVALID_MACHINE_TOKEN_HASHES"}` 并断开
 - relay 为每条 client 连接生成展示标识 `<主机名>（<私网IP>）`（私网 IP 未上报时省略括号段），并发重名时追加 `-2`、`-3`…
 - relay 为每台 agent 生成展示标识 `<主机名>（<私网IP>）`（私网 IP 未上报时省略括号段）。
-  该标识同时是机器唯一键与路由标识：注册表按它去重，同一标识重连时顶替旧连接；
+  该标识同时是机器唯一键与路由标识：注册表按它去重，同一标识重连时顶替旧连接（仅限同一 token）；
   不同机器即使分组名相同也可同时在线。`target` 使用该标识（见 §6.2）
 - relay 成功 → 回 `{"type":"registered","protoVersion":1,"machineName":"web-server","attached":false}`
   （agent 重连后由 `attached` 恢复在场状态，§8）
 - 版本不兼容 → 回 `{"type":"error","code":"VERSION_MISMATCH","supported":[1]}` 并断开
+- 机器标识已被其他 token 的连接占用 → 回 `{"type":"error","code":"MACHINE_CONFLICT"}` 并断开，
+  原连接保持在线
 - 注册前收到其他帧 → 协议错误断开
 
 ## 6. 通道生命周期

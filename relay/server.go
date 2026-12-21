@@ -164,7 +164,7 @@ func newServer(cfg *Config, logger *slog.Logger, deps ServerDeps) *Server {
 		now:           deps.Now,
 	}
 	s.sseTick.Store(int64(5 * time.Second))
-	s.aliases = &machineAliasStore{path: cfg.MachineAliasesFile, aliases: map[string]string{}}
+	s.aliases = &machineAliasStore{path: cfg.MachineAliasesFile, records: map[string]machineAliasRecord{}}
 	if loaded, err := loadMachineAliasStore(cfg.MachineAliasesFile); err != nil {
 		logger.Error("加载机器别名存储失败", "path", cfg.MachineAliasesFile, "err", err)
 	} else {
@@ -551,7 +551,15 @@ func (s *Server) awaitRegister(sess *proto.Session, role, tokenMachine, tokenHas
 
 		entry := newMachineEntry(machineName, sess, connID, remoteAddr, ev)
 		entry.tokenHash = tokenHash
-		if old := s.reg.AddMachine(entry); old != nil {
+		old, conflict := s.reg.AddMachineIfAllowed(entry)
+		if conflict {
+			// 不同 token 不能占用同一机器身份：拒绝新连接，旧连接保持在线。
+			s.sendEvent(sess, proto.ErrorEvent{Type: "error", Code: "MACHINE_CONFLICT"})
+			sess.Close()
+			s.log.Warn("机器身份冲突，拒绝注册", "machine", entry.key, "group", machineName)
+			return "", fmt.Errorf("机器身份冲突: %q 已被其他令牌占用", entry.key)
+		}
+		if old != nil {
 			// 同一台机器（唯一键相同）重连顶替：新连接获胜，旧连接踢下线
 			// （旧通道全部作废 → client 侧收 0x0001）。同组不同机器互不影响。
 			s.log.Info("机器重连顶替", "machine", entry.key, "group", machineName, "oldConn", old.connID)

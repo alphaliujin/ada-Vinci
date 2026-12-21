@@ -2,6 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -17,7 +20,7 @@ func TestMachineAliasStorePersistsAndClears(t *testing.T) {
 	if got := st.get("box"); got != "" {
 		t.Fatalf("初始别名应为空，得到 %q", got)
 	}
-	if err := st.set("box", "办公室机器"); err != nil {
+	if err := st.set("box", "办公室机器", nil); err != nil {
 		t.Fatal(err)
 	}
 	reloaded, err := loadMachineAliasStore(path)
@@ -27,7 +30,7 @@ func TestMachineAliasStorePersistsAndClears(t *testing.T) {
 	if got := reloaded.get("box"); got != "办公室机器" {
 		t.Fatalf("重启后别名 = %q", got)
 	}
-	if err := st.set("box", ""); err != nil {
+	if err := st.set("box", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	cleared, err := loadMachineAliasStore(path)
@@ -139,4 +142,90 @@ func TestMachineAliasAppliesWhenMachineComesOnlineLater(t *testing.T) {
 	if len(mresp.Machines) != 1 || mresp.Machines[0].Alias != "笔记本" {
 		t.Fatalf("上线后应显示已保存别名: %+v", mresp.Machines)
 	}
+}
+
+func TestMachineAliasStoreEntryLimit(t *testing.T) {
+	st := &machineAliasStore{records: map[string]machineAliasRecord{}}
+	for i := 0; i < maxMachineAliasEntries; i++ {
+		key := fmt.Sprintf("machine-%d", i)
+		if err := st.set(key, "x", nil); err != nil {
+			t.Fatalf("第 %d 条别名写入失败: %v", i+1, err)
+		}
+	}
+	if err := st.set("overflow", "x", nil); !errors.Is(err, errMachineAliasLimit) {
+		t.Fatalf("超过上限应返回 errMachineAliasLimit，得到 %v", err)
+	}
+	if err := st.set("machine-0", "y", nil); err != nil {
+		t.Fatalf("更新已有条目不受上限影响: %v", err)
+	}
+}
+
+func TestMachineAliasScopedVisibilityIsolation(t *testing.T) {
+	r := startRelay(t, func(c *Config) {
+		c.Access.MachineVisibility = machineVisibilityScoped
+	})
+	dialAgentAs(t, r, testMachineName, testMachineToken, "web-01", "10.1.1.1")
+	dialAgentAs(t, r, testOtherMachineName, testOtherMachineToken, "other-01", "10.1.1.2")
+	keyA := "web-01（10.1.1.1）"
+	pathA := "/api/discovery/machines/" + url.PathEscape(keyA) + "/alias"
+	hashA := hashToken(testMachineToken)
+	hashB := hashToken(testOtherMachineToken)
+
+	resp, _ := putAliasWithHashes(t, r, pathA, testClientToken, "", `{"alias":"A"}`)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("scoped 模式无哈希头应 403，得到 %d", resp.StatusCode)
+	}
+	resp, _ = putAliasWithHashes(t, r, pathA, testClientToken, hashB, `{"alias":"A"}`)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("scoped 模式跨范围写别名应 403，得到 %d", resp.StatusCode)
+	}
+	resp, _ = putAliasWithHashes(t, r, pathA, testClientToken, hashA, `{"alias":"A"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("可见机器设置别名应 200，得到 %d", resp.StatusCode)
+	}
+
+	// 离线别名：A 可先保存，B 不能篡改或清除。
+	offlineKey := "future（10.9.9.9）"
+	offlinePath := "/api/discovery/machines/" + url.PathEscape(offlineKey) + "/alias"
+	resp, _ = putAliasWithHashes(t, r, offlinePath, testClientToken, hashA, `{"alias":"A未来"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("离线预存别名应 200，得到 %d", resp.StatusCode)
+	}
+	resp, _ = putAliasWithHashes(t, r, offlinePath, testClientToken, hashB, `{"alias":"B篡改"}`)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("跨范围篡改离线别名应 403，得到 %d", resp.StatusCode)
+	}
+	resp, _ = putAliasWithHashes(t, r, offlinePath, testClientToken, hashB, `{"alias":""}`)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("跨范围清除离线别名应 403，得到 %d", resp.StatusCode)
+	}
+
+	// 管理面仍可见全部别名。
+	_, adminBody := adminReq(t, r, http.MethodGet, "/api/machines", testAdminToken, nil, "")
+	if !strings.Contains(string(adminBody), `"A"`) {
+		t.Fatalf("管理面应看到全部别名: %s", adminBody)
+	}
+}
+
+func putAliasWithHashes(t *testing.T, r *testRelay, path, token, hash, body string) (*http.Response, []byte) {
+	t.Helper()
+	base := strings.Replace(r.wsURL, "ws://", "http://", 1)
+	req, err := http.NewRequest(http.MethodPut, base+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	if hash != "" {
+		req.Header.Set(machineTokenHashesHeader, hash)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp, data
 }
