@@ -875,6 +875,10 @@ public final class ChatController: ObservableObject {
             log(.info, "claude", "CLI 会话 id：\(identifier)")
             schedulePersist()
 
+        case .modelChanged(let newModel):
+            model = newModel
+            schedulePersist()
+
         case .stderrLine(let line):
             // LogStore.append 内部会做全局密钥掩码。
             log(.debug, "claude stderr", line)

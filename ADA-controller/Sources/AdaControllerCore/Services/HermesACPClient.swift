@@ -69,6 +69,20 @@ public actor HermesACPClient {
     public func request(_ method: String,
                         params: [String: Any],
                         timeout: TimeInterval? = nil) async -> Result<[String: Any], HermesACPError> {
+        await performRequest(method, params: params,
+                             timeout: timeout ?? defaultTimeout, hasTimeout: true)
+    }
+
+    /// 发送不设超时的请求（例如等待整轮完成的 session/prompt）。
+    public func requestWithoutTimeout(_ method: String,
+                                      params: [String: Any]) async -> Result<[String: Any], HermesACPError> {
+        await performRequest(method, params: params, timeout: 0, hasTimeout: false)
+    }
+
+    private func performRequest(_ method: String,
+                                params: [String: Any],
+                                timeout: TimeInterval,
+                                hasTimeout: Bool) async -> Result<[String: Any], HermesACPError> {
         nextID += 1
         let id = nextID
         let message: [String: Any] = [
@@ -81,15 +95,15 @@ public actor HermesACPClient {
             return .failure(.invalidResponse("请求无法序列化"))
         }
         await write(line)
-        let interval = timeout ?? defaultTimeout
         return await withCheckedContinuation { continuation in
             if let early = earlyResponses.removeValue(forKey: id) {
                 continuation.resume(returning: early)
                 return
             }
             pending[id] = continuation
+            guard hasTimeout else { return }
             timeoutTasks[id] = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(max(0, interval)))
+                try? await Task.sleep(for: .seconds(max(0, timeout)))
                 guard !Task.isCancelled else { return }
                 await self?.timeout(id)
             }

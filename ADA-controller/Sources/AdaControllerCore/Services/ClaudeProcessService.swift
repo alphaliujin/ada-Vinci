@@ -79,6 +79,8 @@ public enum ClaudeProcessEvent: Equatable, Sendable {
     case stderrLine(String)
     /// CLI 会话 id（init 或 result 事件携带；重复 id 去重）。
     case sessionID(String)
+    /// 当前模型变化（Hermes ACP 握手/切换模型后发出；Claude 服务不发送）。
+    case modelChanged(String?)
 }
 
 /// 单个会话的 claude 子进程服务（actor）。
