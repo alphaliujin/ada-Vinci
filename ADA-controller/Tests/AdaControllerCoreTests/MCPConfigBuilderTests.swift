@@ -156,6 +156,24 @@ final class MCPConfigBuilderTests: XCTestCase {
         }
     }
 
+    func testHelperConfigCarriesMachineAliases() throws {
+        try withTempDir { dir in
+            let data = try MCPConfigBuilder.helperConfig(
+                relayURL: "wss://relay.example",
+                clientToken: "client-token-abc",
+                machines: ["CDG-S"],
+                machineAliases: ["CDG-S": "CDG 融合-S"])
+            let json = try jsonObject(data)
+            XCTAssertEqual(json["machineAliases"] as? [String: String],
+                           ["CDG-S": "CDG 融合-S"])
+
+            let url = dir.appendingPathComponent("helper.json")
+            try data.write(to: url)
+            let loaded = try MCPHelperConfig.load(from: url)
+            XCTAssertEqual(loaded.machineAliases, ["CDG-S": "CDG 融合-S"])
+        }
+    }
+
     // MARK: - 落盘权限
 
     /// writeMCPConfig：父目录 0700、文件 0600，内容与 mcpConfig 返回值一致。

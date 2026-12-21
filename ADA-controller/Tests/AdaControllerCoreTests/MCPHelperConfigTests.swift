@@ -317,6 +317,36 @@ final class MCPHelperConfigTests: XCTestCase {
         }
     }
 
+    func testMachineAliasesRoundTripAndNormalization() throws {
+        try withTempDir { dir in
+            let config = MCPHelperConfig(relayURL: "wss://relay.example",
+                                         clientToken: "tok-123456",
+                                         machines: ["CDG-S"],
+                                         machineAliases: ["CDG-S": "CDG 融合-S"])
+            let url = dir.appendingPathComponent("alias.json")
+            try JSONEncoder().encode(config).write(to: url)
+            XCTAssertEqual(try MCPHelperConfig.load(from: url), config)
+
+            let spaced = """
+            {"relayURL":"wss://relay.example","clientToken":"tok-123456",
+             "machines":["CDG-S"],
+             "machineAliases":{" CDG-S ":" CDG 融合-S ","empty":"  ","blankkey":""}}
+            """
+            let loaded = try MCPHelperConfig.load(
+                from: try writeHelperConfig(spaced, in: dir, name: "spaced.json"))
+            XCTAssertEqual(loaded.machineAliases, ["CDG-S": "CDG 融合-S"],
+                           "别名应去除首尾空白并丢弃空项")
+
+            let plain = MCPHelperConfig(relayURL: "wss://relay.example",
+                                        clientToken: "tok-123456",
+                                        machines: ["CDG-S"])
+            let object = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: try JSONEncoder().encode(plain))
+                    as? [String: Any])
+            XCTAssertNil(object["machineAliases"], "空别名表不应写出该键")
+        }
+    }
+
     func testRequireRelayApprovalRequiresApprovalSocket() throws {
         try withTempDir { dir in
             let json = """

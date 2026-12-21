@@ -398,6 +398,19 @@ final class AppStateAliasTests: XCTestCase {
                        "最后一次重试应携带最新别名")
     }
 
+    func testAliasSyncStopsRetryingOnPermanentHTTPError() async throws {
+        aliasBox.setForcedStatusCode(400)
+        XCTAssertNil(state.save(config: AppConfig(relayURL: "ws://127.0.0.1:1",
+                                                  machines: ["box-2"]),
+                                token: "C-client-token", environmentValues: [:]))
+        XCTAssertNil(state.setMachineAlias("办公室", forMachine: "box-2"))
+
+        let requested = try await aliasBox.waitForRequests(count: 1)
+        XCTAssertTrue(requested)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(aliasBox.requests.count, 1, "4xx 永久错误不应继续重试")
+    }
+
     func testAliasSyncsToRelayWithClientToken() async throws {
         XCTAssertNil(state.save(config: AppConfig(relayURL: "ws://127.0.0.1:1",
                                                   machines: ["box-2"]),
@@ -426,20 +439,25 @@ private final class AliasCaptureBox: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: [URLRequest] = []
     private var failuresRemaining = 0
+    private var forcedStatusCode: Int?
     var requests: [URLRequest] {
         lock.lock(); defer { lock.unlock() }; return stored
     }
     func setFailures(_ count: Int) {
         lock.lock(); failuresRemaining = count; lock.unlock()
     }
+    func setForcedStatusCode(_ code: Int?) {
+        lock.lock(); forcedStatusCode = code; lock.unlock()
+    }
     func fetch(_ request: URLRequest) async throws -> (Data, URLResponse) {
         lock.lock()
         stored.append(request)
         let shouldFail = failuresRemaining > 0
         if shouldFail { failuresRemaining -= 1 }
+        let statusCode = forcedStatusCode ?? 200
         lock.unlock()
         if shouldFail { throw URLError(.cannotConnectToHost) }
-        let response = HTTPURLResponse(url: request.url!, statusCode: 200,
+        let response = HTTPURLResponse(url: request.url!, statusCode: statusCode,
                                        httpVersion: nil, headerFields: nil)!
         return (Data(), response)
     }

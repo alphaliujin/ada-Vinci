@@ -90,6 +90,9 @@ struct AdaMCPMain {
                 machineAliases[machine.name, default: []].append(host)
             }
         }
+        for (machine, alias) in config.machineAliases {
+            machineAliases[machine, default: []].append(alias)
+        }
         let server = MCPServer(router: router,
                                allowedMachines: allowed,
                                machineAliases: machineAliases,

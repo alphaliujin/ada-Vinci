@@ -94,11 +94,14 @@ public final class AppState: ObservableObject {
 
     /// 会话绑定主机列表的展示文本：优先机器别名/展示名，未知机器回落原名。
     public func bindingDisplayText(_ names: [String]) -> String {
-        names.map { name in
-            machines.first { $0.name == name }?.label
-                ?? MachineAliases.normalized(config.machineAliases[name])
-                ?? name
-        }.joined(separator: "、")
+        names.map { displayLabel(for: $0) }.joined(separator: "、")
+    }
+
+    /// 单台机器的展示名：当前机器列表（含 relay 别名/身份）优先，其次本地别名，最后原名。
+    private func displayLabel(for name: String) -> String {
+        machines.first { $0.name == name }?.label
+            ?? MachineAliases.normalized(config.machineAliases[name])
+            ?? name
     }
 
     /// 设置或清除机器别名：本地校验并落盘后，中继机器立即同步到 relay。
@@ -459,8 +462,16 @@ public final class AppState: ObservableObject {
     private func beginChat(_ session: ChatSession) {
         let config = self.config
         let token = clientToken ?? ""
+        var aliases: [String: String] = [:]
+        for name in MachineNames.normalized(session.boundMachines) {
+            let label = displayLabel(for: name)
+            if label != name {
+                aliases[name] = label
+            }
+        }
         Task { [chatController] in
-            await chatController.begin(session: session, config: config, token: token)
+            await chatController.begin(session: session, config: config, token: token,
+                                      machineAliases: aliases)
         }
     }
 
@@ -1416,10 +1427,19 @@ public final class AppState: ObservableObject {
                         self.log(.info, "机器", "已通知中转服务器恢复机器原名：\(key)")
                     }
                     self.aliasSyncTasks.removeValue(forKey: key)
+                    self.aliasSyncGenerations.removeValue(forKey: key)
                     return
                 } catch {
                     if Task.isCancelled { return }
                     guard let self, self.aliasSyncGenerations[key] == generation else { return }
+                    guard Self.isRetryableAliasSyncError(error) else {
+                        self.log(.error, "机器",
+                                 "同步别名到中转服务器失败（\(key)，不再重试）："
+                                    + error.localizedDescription)
+                        self.aliasSyncTasks.removeValue(forKey: key)
+                        self.aliasSyncGenerations.removeValue(forKey: key)
+                        return
+                    }
                     if attempt == 0 {
                         self.log(.warn, "机器",
                                  "同步别名到中转服务器失败，将自动重试：\(error.localizedDescription)")
@@ -1433,6 +1453,19 @@ public final class AppState: ObservableObject {
                     }
                 }
             }
+        }
+    }
+
+    /// 别名同步错误分类：网络/超时与可恢复的 HTTP 状态才重试；
+    /// 4xx（除 408/425/429）与响应格式/地址错误重试也不会成功。
+    private static func isRetryableAliasSyncError(_ error: Error) -> Bool {
+        if error is CancellationError { return false }
+        guard let clientError = error as? RelayAliasClient.ClientError else { return true }
+        switch clientError {
+        case .invalidRelayURL, .invalidResponse:
+            return false
+        case .httpStatus(let code):
+            return code == 408 || code == 425 || code == 429 || code >= 500
         }
     }
 

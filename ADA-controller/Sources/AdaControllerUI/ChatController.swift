@@ -163,7 +163,8 @@ public final class ChatController: ObservableObject {
     /// 启动子进程并把事件桥接回主线程。
     /// 本机会话写空 MCP 配置且不启动 helper；绑定会话的 helper 只接受会话绑定列表。
     /// 任一准备步骤失败都以 `.failed(可操作文案)` 收尾，不启动进程、不崩溃。
-    public func begin(session: ChatSession, config: AppConfig, token: String) async {
+    public func begin(session: ChatSession, config: AppConfig, token: String,
+                      machineAliases: [String: String] = [:]) async {
         // 退出已开始：即使 begin Task 在 shutdown 之后才被调度，也不得再启动进程。
         guard !shutdownRequested else { return }
         // 0. 先递增代际：此后旧进程的任何迟到事件都会被本轮 begin 丢弃。
@@ -348,6 +349,9 @@ public final class ChatController: ObservableObject {
                         }
                     }
                 }
+                let boundAliases = machineAliases.filter {
+                    boundMachines.contains($0.key)
+                }
                 try MCPConfigBuilder.writeHelperConfig(
                     to: helperConfigURL,
                     relayURL: config.relayURL,
@@ -356,7 +360,8 @@ public final class ChatController: ObservableObject {
                     machineTokenHashes: machineTokenHashes,
                     directMachines: helperDirectMachines,
                     approvalSocket: needsApprovalServer ? approvalSocketPath : nil,
-                    requireRelayApproval: requireRelayApproval)
+                    requireRelayApproval: requireRelayApproval,
+                    machineAliases: boundAliases)
                 if !isHermes {
                     try MCPConfigBuilder.writeMCPConfig(to: mcpConfigURL,
                                                        helperPath: helperURL.path,

@@ -93,7 +93,8 @@ public enum MCPConfigBuilder {
                                     machineTokenHashes: [String] = [],
                                     directMachines: [HelperDirectMachine] = [],
                                     approvalSocket: String? = nil,
-                                    requireRelayApproval: Bool = false) throws -> Data {
+                                    requireRelayApproval: Bool = false,
+                                    machineAliases: [String: String] = [:]) throws -> Data {
         let token = clientToken.trimmingCharacters(in: .whitespacesAndNewlines)
         // 纯直连会话允许空 token；其余情况仍要求 relay token（既有契约）。
         let directOnly = machines.isEmpty && !directMachines.isEmpty
@@ -108,7 +109,8 @@ public enum MCPConfigBuilder {
                                       machineTokenHashes: machineTokenHashes,
                                       directMachines: directMachines,
                                       approvalSocket: approvalSocket,
-                                      requireRelayApproval: requireRelayApproval)
+                                      requireRelayApproval: requireRelayApproval,
+                                      machineAliases: machineAliases)
         return try encode(payload)
     }
 
@@ -120,14 +122,16 @@ public enum MCPConfigBuilder {
                                          machineTokenHashes: [String] = [],
                                          directMachines: [HelperDirectMachine] = [],
                                          approvalSocket: String? = nil,
-                                         requireRelayApproval: Bool = false) throws {
+                                         requireRelayApproval: Bool = false,
+                                         machineAliases: [String: String] = [:]) throws {
         let data = try helperConfig(relayURL: relayURL,
                                     clientToken: clientToken,
                                     machines: machines,
                                     machineTokenHashes: machineTokenHashes,
                                     directMachines: directMachines,
                                     approvalSocket: approvalSocket,
-                                    requireRelayApproval: requireRelayApproval)
+                                    requireRelayApproval: requireRelayApproval,
+                                    machineAliases: machineAliases)
         try write(data, to: url)
     }
 

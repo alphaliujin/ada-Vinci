@@ -67,6 +67,8 @@ public struct MCPHelperConfig: Codable, Equatable, Sendable {
     public var approvalSocket: String?
     /// 中继远程工具是否逐次经 App 审批（Hermes + 远程工具逐次确认时开启）。
     public var requireRelayApproval: Bool
+    /// 本会话绑定机器的展示别名（规范机器标识 → 别名），供 machine 参数解析。
+    public var machineAliases: [String: String]
 
     public init(relayURL: String = "",
                 clientToken: String = "",
@@ -74,7 +76,8 @@ public struct MCPHelperConfig: Codable, Equatable, Sendable {
                 machineTokenHashes: [String] = [],
                 directMachines: [HelperDirectMachine] = [],
                 approvalSocket: String? = nil,
-                requireRelayApproval: Bool = false) {
+                requireRelayApproval: Bool = false,
+                machineAliases: [String: String] = [:]) {
         self.relayURL = relayURL
         self.clientToken = clientToken
         self.machines = machines
@@ -82,13 +85,14 @@ public struct MCPHelperConfig: Codable, Equatable, Sendable {
         self.directMachines = directMachines
         self.approvalSocket = approvalSocket
         self.requireRelayApproval = requireRelayApproval
+        self.machineAliases = machineAliases
     }
 
     // MARK: - Codable
 
     private enum CodingKeys: String, CodingKey {
         case relayURL, clientToken, machines, machineTokenHashes, directMachines, approvalSocket
-        case requireRelayApproval
+        case requireRelayApproval, machineAliases
     }
 
     /// 旧配置可缺省直连字段；有 relay 机器时 clientToken 键缺失仍按解析失败处理
@@ -111,6 +115,8 @@ public struct MCPHelperConfig: Codable, Equatable, Sendable {
         approvalSocket = try container.decodeIfPresent(String.self, forKey: .approvalSocket)
         requireRelayApproval = try container.decodeIfPresent(Bool.self,
                                                              forKey: .requireRelayApproval) ?? false
+        machineAliases = try container.decodeIfPresent([String: String].self,
+                                                       forKey: .machineAliases) ?? [:]
     }
 
     /// 纯 relay 配置只写固定字段；直连字段仅在非空时出现。
@@ -128,6 +134,9 @@ public struct MCPHelperConfig: Codable, Equatable, Sendable {
         }
         if requireRelayApproval {
             try container.encode(true, forKey: .requireRelayApproval)
+        }
+        if !machineAliases.isEmpty {
+            try container.encode(machineAliases, forKey: .machineAliases)
         }
     }
 
@@ -201,6 +210,16 @@ public struct MCPHelperConfig: Codable, Equatable, Sendable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let approvalSocket = (socket?.isEmpty == false) ? socket : nil
 
+        // 别名只是额外的 machine 参数解析入口：非法项直接丢弃，不阻止 helper 启动。
+        var machineAliases: [String: String] = [:]
+        for (rawKey, rawAlias) in config.machineAliases {
+            let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            let alias = rawAlias.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty, !alias.isEmpty,
+                  MachineAliases.validationError(alias) == nil else { continue }
+            machineAliases[key] = alias
+        }
+
         let directOnly = machines.isEmpty && !directMachines.isEmpty
         if !directOnly {
             try validateRelayURL(relayURL, raw: config.relayURL)
@@ -229,7 +248,8 @@ public struct MCPHelperConfig: Codable, Equatable, Sendable {
                                machineTokenHashes: config.machineTokenHashes,
                                directMachines: directMachines,
                                approvalSocket: approvalSocket,
-                               requireRelayApproval: config.requireRelayApproval)
+                               requireRelayApproval: config.requireRelayApproval,
+                               machineAliases: machineAliases)
     }
 
     private static func validateRelayURL(_ relayURL: String, raw: String) throws {
