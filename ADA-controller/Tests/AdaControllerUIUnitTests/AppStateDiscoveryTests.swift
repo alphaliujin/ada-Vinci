@@ -216,6 +216,65 @@ final class AppStateDiscoveryTests: XCTestCase {
                        "失败后不应留下部分迁移的 token")
         await other.shutdown()
     }
+
+    // MARK: - 多智能体会话（AgentKind）
+
+    func testRequestNewChatWithoutMachinesStillPresentsPicker() {
+        XCTAssertTrue(state.machines.isEmpty)
+        state.requestNewChat()
+        XCTAssertTrue(state.isNewChatPickerPresented,
+                      "未配置机器时也必须弹出选择框以选择智能体")
+        state.cancelNewChat()
+        XCTAssertFalse(state.isNewChatPickerPresented)
+    }
+
+    private func makeFakeExitScript() throws -> URL {
+        let url = tempDir.appendingPathComponent("fake-exit-\(UUID().uuidString).sh")
+        try "#!/bin/sh\nexit 0\n".write(to: url, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700],
+                                              ofItemAtPath: url.path)
+        return url
+    }
+
+    func testCreateNewChatRecordsAgentKindAndPersists() throws {
+        let script = try makeFakeExitScript()
+        let store = ConfigStore(url: tempDir.appendingPathComponent("agent-config.json"))
+        try store.save(AppConfig(claudeBinaryPath: script.path,
+                                 hermesBinaryPath: script.path))
+        let transcripts = TranscriptStore(directory: tempDir.appendingPathComponent("agent-sessions"))
+        let other = AppState(
+            configStore: store,
+            secretStore: InMemorySecretStore(),
+            transcriptStore: transcripts,
+            logStore: LogStore(capacity: 10,
+                               fileURL: tempDir.appendingPathComponent("agent-logs.ndjson")))
+        other.start()
+        addTeardownBlock { await other.shutdown() }
+
+        other.createNewChat(boundMachines: [], agent: .hermes)
+        XCTAssertEqual(other.activeSession?.agentKind, .hermes)
+        let id = try XCTUnwrap(other.activeSession?.id)
+        let saved = try transcripts.load(id: id)
+        XCTAssertEqual(saved.agentKind, .hermes)
+    }
+
+    func testCreateNewChatDefaultsToClaude() throws {
+        let script = try makeFakeExitScript()
+        let store = ConfigStore(url: tempDir.appendingPathComponent("claude-config.json"))
+        try store.save(AppConfig(claudeBinaryPath: script.path))
+        let transcripts = TranscriptStore(directory: tempDir.appendingPathComponent("claude-sessions"))
+        let other = AppState(
+            configStore: store,
+            secretStore: InMemorySecretStore(),
+            transcriptStore: transcripts,
+            logStore: LogStore(capacity: 10,
+                               fileURL: tempDir.appendingPathComponent("claude-logs.ndjson")))
+        other.start()
+        addTeardownBlock { await other.shutdown() }
+
+        other.createNewChat(boundMachines: [])
+        XCTAssertEqual(other.activeSession?.agentKind, .claude)
+    }
 }
 
 /// 模拟 Keychain 写入被控端 token 失败，其余账户正常。
@@ -425,4 +484,6 @@ final class SettingsDraftMergeTests: XCTestCase {
         let second = draft.makeConfig(preserving: merged)
         XCTAssertEqual(second.relayURL, "wss://imported.example")
     }
+
+
 }

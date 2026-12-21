@@ -280,8 +280,17 @@ struct SidebarView: View {
             appState.open(session)
         } label: {
             VStack(alignment: .leading, spacing: 2) {
-                Text(session.title)
-                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(session.title)
+                        .lineLimit(1)
+                    Text(session.agentKind.displayName)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(.quaternary, in: Capsule())
+                        .accessibilityIdentifier("session-agent-\(session.id.uuidString.lowercased())")
+                }
                 HStack(spacing: 4) {
                     Text(Formatters.relativeTime(session.updatedAt))
                     Text("·")

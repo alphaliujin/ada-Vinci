@@ -373,17 +373,12 @@ public final class AppState: ObservableObject {
 
     // MARK: - 会话操作
 
-    /// 发起新建会话：已配置机器时先让用户选择绑定主机；未配置机器时直接创建本机会话。
+    /// 发起新建会话：总是先让用户选择智能体（以及可选的绑定主机）。
     /// - Parameter prefill: 新建后一次性填入输入框的文本（空态示例使用）。
     public func requestNewChat(prefill: String? = nil) {
-        if machines.isEmpty {
-            pendingComposerPrefill = prefill
-            createNewChat(boundMachines: [])
-        } else {
-            // 先置位选择框，再发布 prefill，确保 ChatView 不会在弹窗期间消费草稿。
-            isNewChatPickerPresented = true
-            pendingComposerPrefill = prefill
-        }
+        // 先置位选择框，再发布 prefill，确保 ChatView 不会在弹窗期间消费草稿。
+        isNewChatPickerPresented = true
+        pendingComposerPrefill = prefill
     }
 
     /// 取消新建会话选择，并丢弃待填入的示例文本。
@@ -397,7 +392,8 @@ public final class AppState: ObservableObject {
     /// 绑定列表只来自选择界面（配置中的机器）；这里仍做规范化与去重，
     /// 防止调用方传入空白项。绑定写入转录，之后的恢复沿用同一列表。
     public func createNewChat(boundMachines: [String],
-                              directBindings: [String: UUID] = [:]) {
+                              directBindings: [String: UUID] = [:],
+                              agent: AgentKind = .claude) {
         isNewChatPickerPresented = false
         let bound = MachineNames.normalized(boundMachines)
         let now = Date()
@@ -406,7 +402,8 @@ public final class AppState: ObservableObject {
                                   updatedAt: now,
                                   messages: [],
                                   boundMachines: bound,
-                                  directBindings: directBindings)
+                                  directBindings: directBindings,
+                                  agentKind: agent)
         do {
             try transcriptStore.save(session)
         } catch {
@@ -417,7 +414,7 @@ public final class AppState: ObservableObject {
         beginChat(session)
         let binding = bound.isEmpty ? "本机会话" : "绑定 " + bound.joined(separator: "、")
         log(.info, "会话",
-            "新建会话 \(session.id.uuidString.lowercased())（\(binding)）")
+            "新建会话 \(session.id.uuidString.lowercased())（\(binding) · \(agent.displayName)）")
     }
 
     /// 打开历史会话：以 --resume 语义启动新进程（设计文档 §6.9）。

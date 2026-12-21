@@ -268,7 +268,7 @@ struct ChatView: View {
             case .starting:
                 ProgressView()
                     .controlSize(.small)
-                Text("正在启动 Claude…")
+                Text("正在启动 \(chat.agentDisplayName)…")
             case .running:
                 ProgressView()
                     .controlSize(.small)

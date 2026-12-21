@@ -65,10 +65,10 @@ struct ComposerView: View {
         switch chat.state {
         case .running:
             return chat.isTurnActive
-                ? "Claude 正在执行任务；可先输入，结束后发送"
+                ? "\(chat.agentDisplayName) 正在执行任务；可先输入，结束后发送"
                 : "输入消息，回车发送；⇧回车换行"
         case .starting:
-            return "正在启动 Claude…"
+            return "正在启动 \(chat.agentDisplayName)…"
         case .failed, .stopped, .idle:
             return "可先输入；当前会话不可发送"
         }
@@ -158,14 +158,14 @@ struct ComposerView: View {
             switch chat.state {
             case .running:
                 if chat.isTurnActive {
-                    Text("Claude 正在执行任务；完成或点终止后可发送。")
+                    Text("\(chat.agentDisplayName) 正在执行任务；完成或点终止后可发送。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
                     EmptyView()
                 }
             case .starting:
-                Label("正在启动 Claude…", systemImage: "hourglass")
+                Label("正在启动 \(chat.agentDisplayName)…", systemImage: "hourglass")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             case .stopped:
@@ -179,7 +179,7 @@ struct ComposerView: View {
                     .lineLimit(2)
                     .help(message)
             case .idle:
-                Text("Claude 尚未启动。")
+                Text("\(chat.agentDisplayName) 尚未启动。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
