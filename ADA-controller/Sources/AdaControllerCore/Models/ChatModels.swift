@@ -17,6 +17,23 @@
 
 import Foundation
 
+/// 会话使用的后台智能体。
+public enum AgentKind: String, Codable, Sendable, CaseIterable {
+    case claude
+    case hermes
+
+    /// 界面展示名称。
+    public var displayName: String {
+        switch self {
+        case .claude: return "Claude"
+        case .hermes: return "Hermes"
+        }
+    }
+
+    /// 结构化日志的来源标签。
+    public var logSource: String { rawValue }
+}
+
 /// 一条聊天消息：稳定 id + 载荷（kind）+ 发生时间。
 ///
 /// id 由归约器用默认值生成，写入磁盘后保持不变，SwiftUI 列表据此做增量更新；
@@ -108,6 +125,10 @@ public struct ChatSession: Identifiable, Codable, Equatable, Sendable {
     public var directBindings: [String: UUID]
     /// 会话日志目录名（日志功能启用时写入；旧转录缺省 nil）。
     public var sessionLogDirectory: String?
+    /// 会话使用的后台智能体；旧转录缺省视为 Claude。
+    public var agentKind: AgentKind
+    /// Hermes ACP 会话 id（用于 session/resume）；旧转录缺省 nil。
+    public var hermesSessionID: String?
 
     /// 是否为不绑定任何被控主机的本机会话。
     public var isLocalSession: Bool { boundMachines.isEmpty }
@@ -122,7 +143,9 @@ public struct ChatSession: Identifiable, Codable, Equatable, Sendable {
                 usage: UsageSummary? = nil,
                 boundMachines: [String] = [],
                 directBindings: [String: UUID] = [:],
-                sessionLogDirectory: String? = nil) {
+                sessionLogDirectory: String? = nil,
+                agentKind: AgentKind = .claude,
+                hermesSessionID: String? = nil) {
         self.id = id
         self.claudeSessionID = claudeSessionID
         self.title = title
@@ -134,6 +157,8 @@ public struct ChatSession: Identifiable, Codable, Equatable, Sendable {
         self.boundMachines = MachineNames.normalized(boundMachines)
         self.directBindings = Self.normalizedBindings(directBindings)
         self.sessionLogDirectory = sessionLogDirectory
+        self.agentKind = agentKind
+        self.hermesSessionID = hermesSessionID
     }
 
     // MARK: - Codable
@@ -149,6 +174,8 @@ public struct ChatSession: Identifiable, Codable, Equatable, Sendable {
         case boundMachines
         case directBindings
         case sessionLogDirectory
+        case agentKind
+        case hermesSessionID
     }
 
     /// 解码：boundMachines 使用 decodeIfPresent，保证旧转录（无该字段）
@@ -169,6 +196,8 @@ public struct ChatSession: Identifiable, Codable, Equatable, Sendable {
         directBindings = Self.normalizedBindings(decodedBindings)
         sessionLogDirectory = try container.decodeIfPresent(String.self,
                                                             forKey: .sessionLogDirectory)
+        agentKind = try container.decodeIfPresent(AgentKind.self, forKey: .agentKind) ?? .claude
+        hermesSessionID = try container.decodeIfPresent(String.self, forKey: .hermesSessionID)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -183,6 +212,8 @@ public struct ChatSession: Identifiable, Codable, Equatable, Sendable {
         try container.encode(boundMachines, forKey: .boundMachines)
         try container.encode(directBindings, forKey: .directBindings)
         try container.encodeIfPresent(sessionLogDirectory, forKey: .sessionLogDirectory)
+        try container.encode(agentKind, forKey: .agentKind)
+        try container.encodeIfPresent(hermesSessionID, forKey: .hermesSessionID)
     }
 
     /// 绑定键去首尾空白；空键丢弃。UUID 是身份，不在此处按配置校验。

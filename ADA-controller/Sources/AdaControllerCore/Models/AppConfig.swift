@@ -77,6 +77,10 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var sessionLogPath: String?
     /// 被控机器别名：机器标识（路由键）→ 显示别名；旧配置缺省为空。
     public var machineAliases: [String: String]
+    /// 新建会话时默认选择的智能体；旧配置缺省 Claude。
+    public var defaultAgent: AgentKind
+    /// hermes-acp 可执行文件路径；nil 表示按 HermesBinaryLocator 顺序自动发现。
+    public var hermesBinaryPath: String?
 
     /// 构造配置；所有参数都有默认值，调用方只需覆盖关心的字段。
     public init(relayURL: String = AppConfig.defaultRelayURL,
@@ -93,7 +97,9 @@ public struct AppConfig: Codable, Equatable, Sendable {
                 inheritUserSettings: Bool = true,
                 workspacePath: String? = nil,
                 sessionLogPath: String? = nil,
-                machineAliases: [String: String] = [:]) {
+                machineAliases: [String: String] = [:],
+                defaultAgent: AgentKind = .claude,
+                hermesBinaryPath: String? = nil) {
         self.relayURL = relayURL
         self.machines = machines
         self.directMachines = directMachines
@@ -109,6 +115,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.workspacePath = workspacePath
         self.sessionLogPath = sessionLogPath
         self.machineAliases = machineAliases
+        self.defaultAgent = defaultAgent
+        self.hermesBinaryPath = hermesBinaryPath
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -119,6 +127,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         case environmentKeys
         case customSystemPrompt
         case inheritUserSettings, workspacePath, sessionLogPath, machineAliases
+        case defaultAgent, hermesBinaryPath
     }
 
     /// 自定义解码：字段缺失时使用文档化默认值，兼容部分/旧版 JSON。
@@ -154,6 +163,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
         sessionLogPath = try container.decodeIfPresent(String.self, forKey: .sessionLogPath)
         machineAliases = try container.decodeIfPresent([String: String].self,
                                                        forKey: .machineAliases) ?? [:]
+        defaultAgent = try container.decodeIfPresent(AgentKind.self, forKey: .defaultAgent) ?? .claude
+        hermesBinaryPath = try container.decodeIfPresent(String.self, forKey: .hermesBinaryPath)
     }
 
     /// 自定义编码：环境变量只写排序后的键名（environmentKeys），
@@ -177,5 +188,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         if !machineAliases.isEmpty {
             try container.encode(machineAliases, forKey: .machineAliases)
         }
+        try container.encode(defaultAgent, forKey: .defaultAgent)
+        try container.encodeIfPresent(hermesBinaryPath, forKey: .hermesBinaryPath)
     }
 }
