@@ -566,9 +566,90 @@ public actor HermesProcessService {
             handleChunk(update, thought: false)
         case "agent_thought_chunk":
             handleChunk(update, thought: true)
+        case "tool_call":
+            handleToolCall(update)
+        case "tool_call_update":
+            handleToolCallUpdate(update)
         default:
             emitRawUpdate(kind)
         }
+    }
+
+    private func handleToolCall(_ update: [String: Any]) {
+        flushSegments()
+        guard let id = nonEmptyString(update["toolCallId"]) ?? nonEmptyString(update["id"]) else {
+            return
+        }
+        let name = nonEmptyString(update["title"])
+            ?? nonEmptyString(update["kind"]) ?? "tool"
+        let inputJSON = compactJSON(update["rawInput"]) ?? "{}"
+        toolNames[id] = name
+        toolStartTimes[id] = ContinuousClock.now
+        emit(.item(.event(.toolUse(id: id, name: name, inputJSON: inputJSON))))
+    }
+
+    private func handleToolCallUpdate(_ update: [String: Any]) {
+        guard let id = nonEmptyString(update["toolCallId"]) ?? nonEmptyString(update["id"]) else {
+            return
+        }
+        if let title = nonEmptyString(update["title"]) {
+            toolNames[id] = title
+        }
+        let status = update["status"] as? String ?? ""
+        switch status {
+        case "pending", "in_progress":
+            let name = toolNames[id] ?? "tool"
+            let elapsed = toolStartTimes[id].map {
+                Int((ContinuousClock.now - $0).components.seconds)
+            } ?? 0
+            emit(.item(.event(.toolProgress(id: id, name: name, elapsedSeconds: elapsed))))
+        case "completed", "failed":
+            guard !completedToolIDs.contains(id) else { return }
+            completedToolIDs.insert(id)
+            toolStartTimes.removeValue(forKey: id)
+            let output = toolOutputText(update)
+            emit(.item(.event(.toolResult(id: id, output: output,
+                                          isError: status == "failed"))))
+        default:
+            break
+        }
+    }
+
+    private func toolOutputText(_ update: [String: Any]) -> String {
+        if let raw = update["rawOutput"], !(raw is NSNull) {
+            if let text = raw as? String { return text }
+            if let json = compactJSON(raw) { return json }
+            return String(describing: raw)
+        }
+        if let blocks = update["content"] as? [[String: Any]] {
+            var texts: [String] = []
+            for block in blocks {
+                if block["type"] as? String == "text", let text = block["text"] as? String {
+                    texts.append(text)
+                } else if let inner = block["content"] as? [String: Any],
+                          inner["type"] as? String == "text",
+                          let text = inner["text"] as? String {
+                    texts.append(text)
+                }
+            }
+            return texts.joined(separator: "\n")
+        }
+        return ""
+    }
+
+    private func nonEmptyString(_ value: Any?) -> String? {
+        guard let string = value as? String else { return nil }
+        let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private func compactJSON(_ value: Any?) -> String? {
+        guard let value, JSONSerialization.isValidJSONObject(value),
+              let data = try? JSONSerialization.data(withJSONObject: value,
+                                                     options: [.sortedKeys]) else {
+            return nil
+        }
+        return String(decoding: data, as: UTF8.self)
     }
 
     private func handleChunk(_ update: [String: Any], thought: Bool) {
@@ -628,9 +709,77 @@ public actor HermesProcessService {
 
     private func handleAgentRequest(id: Int, method: String,
                                     params: [String: Any]) async -> HermesACPClient.Reply? {
-        // session/request_permission 在 Task 6 实现；未知方法返回 nil → -32601。
-        _ = (id, method, params)
-        return nil
+        guard method == "session/request_permission" else { return nil }
+        guard let toolCall = params["toolCall"] as? [String: Any],
+              let options = params["options"] as? [[String: Any]] else {
+            return .result(["outcome": ["outcome": "cancelled"]])
+        }
+        // 澄清问题卡片（选项含 skip 或 choice-*）：直接回 skip，不套用允许规则。
+        if options.contains(where: { ($0["optionId"] as? String) == "skip" }) {
+            return .result(["outcome": ["outcome": "selected", "optionId": "skip"]])
+        }
+        let autoApprove = options_autoApprove()
+        if autoApprove {
+            guard let optionID = chooseAutoAllow(options) else {
+                return .result(["outcome": ["outcome": "cancelled"]])
+            }
+            return .result(["outcome": ["outcome": "selected", "optionId": optionID]])
+        }
+        let requestID = "acp-\(id)"
+        let title = nonEmptyString(toolCall["title"])
+            ?? nonEmptyString(toolCall["kind"]) ?? "Hermes 工具"
+        let request = PermissionRequest(
+            id: requestID,
+            toolName: title,
+            inputJSON: compactJSON(toolCall["rawInput"]) ?? "{}",
+            toolUseID: toolCall["toolCallId"] as? String,
+            requestedAt: Date())
+        pendingPermissionRPCIDs.insert(id)
+        let decision = await prompting.ask(request)
+        pendingPermissionRPCIDs.remove(id)
+        guard let optionID = chooseOption(for: decision.choice, options: options) else {
+            return .result(["outcome": ["outcome": "cancelled"]])
+        }
+        return .result(["outcome": ["outcome": "selected", "optionId": optionID]])
+    }
+
+    private func options_autoApprove() -> Bool {
+        self.options?.autoApprovePermissions ?? true
+    }
+
+    private func chooseAutoAllow(_ options: [[String: Any]]) -> String? {
+        if let option = options.first(where: { ($0["optionId"] as? String) == "allow_session" }) {
+            return option["optionId"] as? String
+        }
+        if let option = options.first(where: { ($0["kind"] as? String) == "allow_once" }) {
+            return option["optionId"] as? String
+        }
+        return options.first {
+            ($0["kind"] as? String)?.hasPrefix("allow") == true
+        }?["optionId"] as? String
+    }
+
+    private func chooseOption(for choice: PermissionPromptChoice,
+                              options: [[String: Any]]) -> String? {
+        func kind(_ option: [String: Any]) -> String { option["kind"] as? String ?? "" }
+        func optionID(_ option: [String: Any]) -> String? { option["optionId"] as? String }
+        switch choice {
+        case .allowOnce:
+            if let option = options.first(where: { kind($0) == "allow_once" }) {
+                return optionID(option)
+            }
+            return options.first { kind($0).hasPrefix("allow") }.flatMap(optionID)
+        case .allowSession:
+            if let option = options.first(where: { optionID($0) == "allow_session" }) {
+                return optionID(option)
+            }
+            return options.first { kind($0).hasPrefix("allow") }.flatMap(optionID)
+        case .deny:
+            if let option = options.first(where: { optionID($0) == "deny" }) {
+                return optionID(option)
+            }
+            return options.first { kind($0).hasPrefix("reject") }.flatMap(optionID)
+        }
     }
 
     private func emitStderrLine(_ line: Data, generation: Int) {

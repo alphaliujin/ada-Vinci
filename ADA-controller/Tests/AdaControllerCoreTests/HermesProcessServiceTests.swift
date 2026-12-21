@@ -481,4 +481,458 @@ final class HermesProcessServiceTests: XCTestCase {
         }
         XCTAssertTrue(failed, "超长行应以 failed 收尾：\(recorder.stateChanges)")
     }
+
+    // MARK: - Task 6: 流式提交、工具与权限
+
+    private func permissionResponses(_ fixture: FakeHermesAgent.Fixture) -> [[String: Any]] {
+        FakeHermesAgent.logObjects(fixture.log).compactMap {
+            $0["permissionResponse"] as? [String: Any]
+        }
+    }
+
+    private func outcomeOptionID(_ response: [String: Any]) -> String? {
+        ((response["result"] as? [String: Any])?["outcome"] as? [String: Any])?["optionId"] as? String
+    }
+
+    private func outcomeKind(_ response: [String: Any]) -> String? {
+        ((response["result"] as? [String: Any])?["outcome"] as? [String: Any])?["outcome"] as? String
+    }
+
+    private func startRunning(_ fixture: FakeHermesAgent.Fixture,
+                              service: HermesProcessService,
+                              recorder: HermesEventRecorder,
+                              options: HermesLaunchOptions = HermesLaunchOptions()) async {
+        _ = await service.start(makeSpec(fixture), options: options,
+                                onEvent: { recorder.record($0) })
+        _ = await waitUntilContains(recorder) {
+            if case .stateChanged(.running) = $0 { return true }
+            return false
+        }
+    }
+
+    func testChunksEmitDeltasAndCommitOnToolAndTurnEnd() async throws {
+        let fixture = try makeFixture(scenario: [
+            "sessionId": "s1", "model": "m1",
+            "promptActions": [
+                ["text": "Hel", "messageId": "m1"],
+                ["text": "lo", "messageId": "m1"],
+                ["toolCall": ["toolCallId": "t1", "title": "读出文件", "kind": "read",
+                              "status": "pending", "rawInput": ["path": "/a"]]],
+                ["toolUpdate": ["toolCallId": "t1", "status": "completed", "rawOutput": "data"]],
+                ["text": "Done", "messageId": "m2"],
+            ],
+        ])
+        let service = HermesProcessService(prompting: HermesFakePrompter())
+        let recorder = HermesEventRecorder()
+        await startRunning(fixture, service: service, recorder: recorder)
+        await service.send(text: "hi", focusMachine: nil)
+        let done = await waitUntilContains(recorder) {
+            if case .item(.event(.result)) = $0 { return true }
+            return false
+        }
+        XCTAssertTrue(done)
+        let events = recorder.events2
+        let texts = events.compactMap { event -> String? in
+            if case .textDelta(let text) = event { return text }
+            return nil
+        }
+        XCTAssertEqual(texts, ["Hel", "lo", "Done"])
+        let assistantIndex = events.firstIndex {
+            if case .assistantText("Hello") = $0 { return true }
+            return false
+        }
+        let toolIndex = events.firstIndex {
+            if case .toolUse(id: "t1", name: _, inputJSON: _) = $0 { return true }
+            return false
+        }
+        let doneIndex = events.firstIndex {
+            if case .assistantText("Done") = $0 { return true }
+            return false
+        }
+        XCTAssertNotNil(assistantIndex)
+        XCTAssertNotNil(toolIndex)
+        XCTAssertNotNil(doneIndex)
+        if let assistantIndex, let toolIndex, let doneIndex {
+            XCTAssertLessThan(assistantIndex, toolIndex, "工具前的旁白应先提交")
+            XCTAssertLessThan(toolIndex, doneIndex)
+        }
+        await service.stop()
+    }
+
+    func testThoughtFlushesWhenTextStarts() async throws {
+        let fixture = try makeFixture(scenario: [
+            "sessionId": "s1", "model": "m1",
+            "promptActions": [
+                ["text": "think1", "messageId": "m1", "thought": true],
+                ["text": "think2", "messageId": "m1", "thought": true],
+                ["text": "ans", "messageId": "m1"],
+            ],
+        ])
+        let service = HermesProcessService(prompting: HermesFakePrompter())
+        let recorder = HermesEventRecorder()
+        await startRunning(fixture, service: service, recorder: recorder)
+        await service.send(text: "hi", focusMachine: nil)
+        _ = await waitUntilContains(recorder) {
+            if case .item(.event(.result)) = $0 { return true }
+            return false
+        }
+        let events = recorder.events2
+        let thinking = events.firstIndex {
+            if case .assistantThinking("think1think2") = $0 { return true }
+            return false
+        }
+        let text = events.firstIndex {
+            if case .assistantText("ans") = $0 { return true }
+            return false
+        }
+        XCTAssertNotNil(thinking)
+        XCTAssertNotNil(text)
+        if let thinking, let text {
+            XCTAssertLessThan(thinking, text)
+        }
+        await service.stop()
+    }
+
+    func testBlankChunkDoesNotProduceAssistantMessage() async throws {
+        let fixture = try makeFixture(scenario: [
+            "sessionId": "s1", "model": "m1",
+            "promptActions": [["text": "   ", "messageId": "m1"]],
+        ])
+        let service = HermesProcessService(prompting: HermesFakePrompter())
+        let recorder = HermesEventRecorder()
+        await startRunning(fixture, service: service, recorder: recorder)
+        await service.send(text: "hi", focusMachine: nil)
+        _ = await waitUntilContains(recorder) {
+            if case .item(.event(.result)) = $0 { return true }
+            return false
+        }
+        XCTAssertTrue(recorder.assistantTexts.isEmpty)
+        let thinking = recorder.events2.filter {
+            if case .assistantThinking = $0 { return true }
+            return false
+        }
+        XCTAssertTrue(thinking.isEmpty)
+        await service.stop()
+    }
+
+    func testChunkWithoutMessageIDStillCommitsOnToolAndEnd() async throws {
+        let fixture = try makeFixture(scenario: [
+            "sessionId": "s1", "model": "m1",
+            "promptActions": [
+                ["text": "a"],
+                ["toolCall": ["toolCallId": "t1", "title": "T", "kind": "other",
+                              "status": "pending", "rawInput": [:]]],
+                ["toolUpdate": ["toolCallId": "t1", "status": "completed", "rawOutput": "ok"]],
+                ["text": "b"],
+            ],
+        ])
+        let service = HermesProcessService(prompting: HermesFakePrompter())
+        let recorder = HermesEventRecorder()
+        await startRunning(fixture, service: service, recorder: recorder)
+        await service.send(text: "hi", focusMachine: nil)
+        _ = await waitUntilContains(recorder) {
+            if case .item(.event(.result)) = $0 { return true }
+            return false
+        }
+        XCTAssertEqual(recorder.assistantTexts, ["a", "b"])
+        await service.stop()
+    }
+
+    func testToolCallAndUpdatesMapToSingleResult() async throws {
+        let fixture = try makeFixture(scenario: [
+            "sessionId": "s1", "model": "m1",
+            "promptActions": [
+                ["toolCall": ["toolCallId": "t1", "title": "运行命令", "kind": "execute",
+                              "status": "pending", "rawInput": ["command": "ls", "a": 1]]],
+                ["toolUpdate": ["toolCallId": "t1", "status": "in_progress"]],
+                ["toolUpdate": ["toolCallId": "t1", "status": "completed", "rawOutput": "ok"]],
+                ["toolUpdate": ["toolCallId": "t1", "status": "completed", "rawOutput": "dup"]],
+            ],
+        ])
+        let service = HermesProcessService(prompting: HermesFakePrompter())
+        let recorder = HermesEventRecorder()
+        await startRunning(fixture, service: service, recorder: recorder)
+        await service.send(text: "hi", focusMachine: nil)
+        _ = await waitUntilContains(recorder) {
+            if case .item(.event(.result)) = $0 { return true }
+            return false
+        }
+        let events = recorder.events2
+        let toolUse = events.first {
+            if case .toolUse(id: "t1", name: "运行命令", inputJSON: let input) = $0 {
+                return input == "{\"a\":1,\"command\":\"ls\"}"
+            }
+            return false
+        }
+        XCTAssertNotNil(toolUse)
+        let progress = events.contains {
+            if case .toolProgress(id: "t1", name: "运行命令", elapsedSeconds: _) = $0 { return true }
+            return false
+        }
+        XCTAssertTrue(progress)
+        let results = events.compactMap { event -> (String, Bool)? in
+            if case .toolResult(id: "t1", output: let output, isError: let isError) = event {
+                return (output, isError)
+            }
+            return nil
+        }
+        XCTAssertEqual(results.count, 1)
+        XCTAssertEqual(results.first?.0, "ok")
+        XCTAssertEqual(results.first?.1, false)
+        await service.stop()
+    }
+
+    func testRawOutputObjectSerializedAndContentFallback() async throws {
+        let fixture = try makeFixture(scenario: [
+            "sessionId": "s1", "model": "m1",
+            "promptActions": [
+                ["toolCall": ["toolCallId": "t1", "title": "T1", "kind": "other",
+                              "status": "pending", "rawInput": [:]]],
+                ["toolUpdate": ["toolCallId": "t1", "status": "completed",
+                                "rawOutput": ["b": 2, "a": 1]]],
+                ["toolCall": ["toolCallId": "t2", "title": "T2", "kind": "other",
+                              "status": "pending", "rawInput": [:]]],
+                ["toolUpdate": ["toolCallId": "t2", "status": "failed",
+                                "content": [
+                                    ["type": "content", "content": ["type": "text", "text": "hello"]],
+                                    ["type": "content", "content": ["type": "text", "text": "world"]],
+                                ]]],
+            ],
+        ])
+        let service = HermesProcessService(prompting: HermesFakePrompter())
+        let recorder = HermesEventRecorder()
+        await startRunning(fixture, service: service, recorder: recorder)
+        await service.send(text: "hi", focusMachine: nil)
+        _ = await waitUntilContains(recorder) {
+            if case .item(.event(.result)) = $0 { return true }
+            return false
+        }
+        let results: [String: (String, Bool)] = Dictionary(
+            uniqueKeysWithValues: recorder.events2.compactMap { event in
+                if case .toolResult(id: let id, output: let output, isError: let isError) = event {
+                    return (id, (output, isError))
+                }
+                return nil
+            })
+        XCTAssertEqual(results["t1"]?.0, "{\"a\":1,\"b\":2}")
+        XCTAssertEqual(results["t1"]?.1, false)
+        XCTAssertEqual(results["t2"]?.0, "hello\nworld")
+        XCTAssertEqual(results["t2"]?.1, true)
+        await service.stop()
+    }
+
+    func testOtherUpdatesSurfaceOnlyAsRawSystemEvents() async throws {
+        let fixture = try makeFixture(scenario: [
+            "sessionId": "s1", "model": "m1",
+            "promptActions": [
+                ["update": ["sessionUpdate": "plan", "entries": []]],
+                ["update": ["sessionUpdate": "usage_update", "used": 1, "size": 10]],
+                ["update": ["sessionUpdate": "session_info_update", "title": "x"]],
+            ],
+        ])
+        let service = HermesProcessService(prompting: HermesFakePrompter())
+        let recorder = HermesEventRecorder()
+        await startRunning(fixture, service: service, recorder: recorder)
+        await service.send(text: "hi", focusMachine: nil)
+        _ = await waitUntilContains(recorder) {
+            if case .item(.event(.result)) = $0 { return true }
+            return false
+        }
+        let subtypes = recorder.events2.compactMap { event -> String? in
+            if case .system(let subtype, _) = event { return subtype }
+            return nil
+        }
+        XCTAssertEqual(subtypes, ["acp_plan", "acp_usage_update", "acp_session_info_update"])
+        XCTAssertTrue(recorder.assistantTexts.isEmpty)
+        await service.stop()
+    }
+
+    func testPromptStopReasonsMapToResults() async throws {
+        let fixture = try makeFixture(scenario: [
+            "sessionId": "s1", "model": "m1",
+            "promptScripts": [
+                ["actions": [], "stopReason": "end_turn"],
+                ["actions": [], "stopReason": "cancelled"],
+                ["actions": [], "stopReason": "refusal"],
+            ],
+        ])
+        let service = HermesProcessService(prompting: HermesFakePrompter())
+        let recorder = HermesEventRecorder()
+        await startRunning(fixture, service: service, recorder: recorder)
+        for index in 1...3 {
+            await service.send(text: "m\(index)", focusMachine: nil)
+            let ok = await waitUntil(timeout: .seconds(5)) { recorder.results.count >= index }
+            XCTAssertTrue(ok)
+        }
+        XCTAssertEqual(recorder.results.map(\.summary), ["完成", "已中断", "拒绝回答"])
+        XCTAssertEqual(recorder.results.map(\.isError), [false, false, false])
+        await service.stop()
+    }
+
+    func testPromptRPCErrorEmitsErrorResult() async throws {
+        let fixture = try makeFixture(scenario: [
+            "sessionId": "s1", "model": "m1",
+            "promptScripts": [[
+                "actions": [],
+                "error": ["code": -32000, "message": "boom"],
+            ]],
+        ])
+        let service = HermesProcessService(prompting: HermesFakePrompter())
+        let recorder = HermesEventRecorder()
+        await startRunning(fixture, service: service, recorder: recorder)
+        await service.send(text: "hi", focusMachine: nil)
+        _ = await waitUntil(timeout: .seconds(5)) { recorder.results.count >= 1 }
+        XCTAssertEqual(recorder.results.first?.isError, true)
+        XCTAssertEqual(recorder.results.first?.summary, "Hermes 错误：boom")
+        await service.stop()
+    }
+
+    private func permissionScenario(options: [[String: Any]]) -> [String: Any] {
+        [
+            "sessionId": "s1", "model": "m1",
+            "promptActions": [[
+                "permission": [
+                    "id": 9100,
+                    "toolCall": ["toolCallId": "perm-check-1", "title": "Pick",
+                                 "kind": "other", "status": "pending",
+                                 "rawInput": ["question": "Q"]],
+                    "options": options,
+                ],
+            ]],
+        ]
+    }
+
+    func testClarifyCardSelectsSkipEvenInManualMode() async throws {
+        let options: [[String: Any]] = [
+            ["optionId": "choice-0", "kind": "allow_once", "name": "A"],
+            ["optionId": "choice-1", "kind": "allow_once", "name": "B"],
+            ["optionId": "skip", "kind": "reject_once", "name": "Skip"],
+        ]
+        for autoApprove in [true, false] {
+            let fixture = try makeFixture(scenario: permissionScenario(options: options))
+            let prompter = HermesFakePrompter(decisions: [
+                PermissionDecision(choice: .allowOnce),
+            ])
+            let service = HermesProcessService(prompting: prompter)
+            let recorder = HermesEventRecorder()
+            await startRunning(fixture, service: service, recorder: recorder,
+                               options: HermesLaunchOptions(autoApprovePermissions: autoApprove))
+            await service.send(text: "hi", focusMachine: nil)
+            _ = await waitUntil(timeout: .seconds(5)) { recorder.results.count >= 1 }
+            let responses = permissionResponses(fixture)
+            XCTAssertEqual(responses.count, 1, "autoApprove=\(autoApprove)")
+            XCTAssertEqual(outcomeOptionID(responses.first ?? [:]), "skip",
+                           "澄清卡片必须回 skip（autoApprove=\(autoApprove)）")
+            let asked = await prompter.asked
+            XCTAssertTrue(asked.isEmpty, "澄清卡片不应询问用户")
+            await service.stop()
+        }
+    }
+
+    func testAutoApproveSelectsAllowSessionPriority() async throws {
+        let fixture = try makeFixture(scenario: permissionScenario(options: [
+            ["optionId": "allow_once", "kind": "allow_once", "name": "Allow once"],
+            ["optionId": "allow_session", "kind": "allow_always", "name": "Allow for session"],
+            ["optionId": "deny", "kind": "reject_once", "name": "Deny"],
+        ]))
+        let prompter = HermesFakePrompter()
+        let service = HermesProcessService(prompting: prompter)
+        let recorder = HermesEventRecorder()
+        await startRunning(fixture, service: service, recorder: recorder,
+                           options: HermesLaunchOptions(autoApprovePermissions: true))
+        await service.send(text: "hi", focusMachine: nil)
+        _ = await waitUntil(timeout: .seconds(5)) { recorder.results.count >= 1 }
+        let responses = permissionResponses(fixture)
+        XCTAssertEqual(responses.count, 1)
+        XCTAssertEqual(outcomeOptionID(responses.first ?? [:]), "allow_session")
+        let asked = await prompter.asked
+        XCTAssertTrue(asked.isEmpty)
+        await service.stop()
+    }
+
+    func testManualApprovalMapsChoicesToOptionIDs() async throws {
+        let options: [[String: Any]] = [
+            ["optionId": "allow_once", "kind": "allow_once", "name": "Allow once"],
+            ["optionId": "allow_session", "kind": "allow_always", "name": "Allow for session"],
+            ["optionId": "deny", "kind": "reject_once", "name": "Deny"],
+        ]
+        let fixture = try makeFixture(scenario: [
+            "sessionId": "s1", "model": "m1",
+            "promptScripts": [
+                ["actions": [["permission": ["id": 9100, "toolCall": ["toolCallId": "perm-check-1",
+                                      "title": "Pick", "kind": "other", "status": "pending",
+                                      "rawInput": ["question": "Q"]], "options": options]]]],
+                ["actions": [["permission": ["id": 9101, "toolCall": ["toolCallId": "perm-check-2",
+                                      "title": "Pick", "kind": "other", "status": "pending",
+                                      "rawInput": ["question": "Q"]], "options": options]]]],
+                ["actions": [["permission": ["id": 9102, "toolCall": ["toolCallId": "perm-check-3",
+                                      "title": "Pick", "kind": "other", "status": "pending",
+                                      "rawInput": ["question": "Q"]], "options": options]]]],
+            ],
+        ])
+        let prompter = HermesFakePrompter(decisions: [
+            PermissionDecision(choice: .allowOnce),
+            PermissionDecision(choice: .allowSession),
+            PermissionDecision(choice: .deny, message: "用户拒绝"),
+        ])
+        let service = HermesProcessService(prompting: prompter)
+        let recorder = HermesEventRecorder()
+        await startRunning(fixture, service: service, recorder: recorder,
+                           options: HermesLaunchOptions(autoApprovePermissions: false))
+        for index in 1...3 {
+            await service.send(text: "m\(index)", focusMachine: nil)
+            let ok = await waitUntil(timeout: .seconds(5)) { recorder.results.count >= index }
+            XCTAssertTrue(ok)
+        }
+        let responses = permissionResponses(fixture)
+        XCTAssertEqual(responses.count, 3)
+        XCTAssertEqual(outcomeOptionID(responses[0]), "allow_once")
+        XCTAssertEqual(outcomeOptionID(responses[1]), "allow_session")
+        XCTAssertEqual(outcomeOptionID(responses[2]), "deny")
+        let asked = await prompter.asked
+        XCTAssertEqual(asked.count, 3)
+        XCTAssertEqual(asked[0].id, "acp-9100")
+        XCTAssertEqual(asked[0].toolName, "Pick")
+        XCTAssertEqual(asked[0].toolUseID, "perm-check-1")
+        XCTAssertEqual(asked[0].inputJSON, "{\"question\":\"Q\"}")
+        await service.stop()
+    }
+
+    func testManualApprovalWithoutMatchingOptionReturnsCancelled() async throws {
+        let fixture = try makeFixture(scenario: permissionScenario(options: [
+            ["optionId": "other", "kind": "info", "name": "x"],
+        ]))
+        let prompter = HermesFakePrompter(decisions: [PermissionDecision(choice: .allowOnce)])
+        let service = HermesProcessService(prompting: prompter)
+        let recorder = HermesEventRecorder()
+        await startRunning(fixture, service: service, recorder: recorder,
+                           options: HermesLaunchOptions(autoApprovePermissions: false))
+        await service.send(text: "hi", focusMachine: nil)
+        _ = await waitUntil(timeout: .seconds(5)) { recorder.results.count >= 1 }
+        let responses = permissionResponses(fixture)
+        XCTAssertEqual(responses.count, 1)
+        XCTAssertEqual(outcomeKind(responses.first ?? [:]), "cancelled")
+        await service.stop()
+    }
+
+    func testStopCancelsPendingPermissionPrompt() async throws {
+        let fixture = try makeFixture(scenario: permissionScenario(options: [
+            ["optionId": "allow_once", "kind": "allow_once", "name": "Allow once"],
+            ["optionId": "deny", "kind": "reject_once", "name": "Deny"],
+        ]))
+        let prompter = HermesFakePrompter(blocksUntilCancelled: true)
+        let service = HermesProcessService(prompting: prompter)
+        let recorder = HermesEventRecorder()
+        await startRunning(fixture, service: service, recorder: recorder,
+                           options: HermesLaunchOptions(autoApprovePermissions: false))
+        await service.send(text: "hi", focusMachine: nil)
+        let asked = await waitUntil(timeout: .seconds(5)) { await prompter.asked.count >= 1 }
+        XCTAssertTrue(asked)
+        await service.stop()
+        let cancelled = await prompter.cancelled
+        XCTAssertTrue(cancelled.contains("acp-9100"))
+        let finalState = await service.state
+        if case .stopped = finalState {} else { XCTFail("expected stopped, got \(finalState)") }
+    }
+
 }
